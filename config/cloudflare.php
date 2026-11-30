@@ -8,12 +8,35 @@ foreach ($rawEnv as $envName => $rawValue) {
         continue;
     }
 
+    $trimmed = trim($rawValue);
+    if ($trimmed === '') {
+        continue;
+    }
+
+    if (preg_match('/^(?:GROQ_KEY_|GROQ)(\d+)$/i', $envName)) {
+        $envKeys[$envName] = [
+            'provider' => 'groq',
+            'name' => $envName,
+            'account_id' => 'groq',
+            'api_token' => $trimmed,
+        ];
+
+        continue;
+    }
+
     if (! preg_match('/^(?:CF_KEY_|KEY)(\d+)$/i', $envName)) {
         continue;
     }
 
-    $trimmed = trim($rawValue);
-    if ($trimmed === '') {
+    // Also allow dropping a raw gsk_ Groq key directly into KEYn without a pipe
+    if (! str_contains($trimmed, '|') && ! str_contains($trimmed, ',') && str_starts_with($trimmed, 'gsk_')) {
+        $envKeys[$envName] = [
+            'provider' => 'groq',
+            'name' => $envName,
+            'account_id' => 'groq',
+            'api_token' => $trimmed,
+        ];
+
         continue;
     }
 
@@ -30,6 +53,7 @@ foreach ($rawEnv as $envName => $rawValue) {
     }
 
     $envKeys[$envName] = [
+        'provider' => 'cloudflare',
         'name' => $envName,
         'account_id' => $accountId,
         'api_token' => $apiToken,
@@ -41,7 +65,11 @@ uksort($envKeys, 'strnatcasecmp');
 return [
     'base_url' => env('CF_AI_BASE_URL', 'https://api.cloudflare.com/client/v4'),
 
+    'groq_base_url' => env('GROQ_BASE_URL', 'https://api.groq.com/openai/v1'),
+
     'default_model' => env('CF_AI_DEFAULT_MODEL', '@cf/openai/gpt-oss-120b'),
+
+    'groq_default_model' => env('GROQ_DEFAULT_MODEL', 'openai/gpt-oss-120b'),
 
     'model_aliases' => [
         'default' => '@cf/openai/gpt-oss-120b',
@@ -57,9 +85,15 @@ return [
 
     'cooldown_seconds' => (int) env('CF_AI_COOLDOWN_SECONDS', 60),
 
-    'pool_strategy' => env('CF_AI_POOL_STRATEGY', 'least_neurons'),
+    'pool_strategy' => env('CF_AI_POOL_STRATEGY', 'smart_balance'),
 
     'daily_neurons_per_key' => (int) env('CF_AI_DAILY_NEURONS_PER_KEY', 10000),
+
+    'groq_daily_requests_per_key' => (int) env('GROQ_DAILY_REQUESTS_PER_KEY', 1000),
+
+    'groq_daily_tokens_per_key' => (int) env('GROQ_DAILY_TOKENS_PER_KEY', 200000),
+
+    'groq_max_input_tokens_per_call' => (int) env('GROQ_MAX_INPUT_TOKENS_PER_CALL', 4500),
 
     'log_requests' => filter_var(env('CF_AI_LOG_REQUESTS', true), FILTER_VALIDATE_BOOL),
 

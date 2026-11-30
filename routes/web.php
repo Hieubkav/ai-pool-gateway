@@ -30,6 +30,7 @@ Route::prefix('admin')->name('admin.')->group(function () {
         Route::get('/', [DashboardController::class, 'index'])->name('dashboard');
 
         Route::post('/pool/reset', [DashboardController::class, 'resetPool'])->name('pool.reset');
+        Route::post('/pool/strategy', [DashboardController::class, 'updateStrategy'])->name('pool.strategy');
 
         Route::post('/widgets', [DashboardController::class, 'storeWidget'])->name('widgets.store');
         Route::put('/widgets/{widget}', [DashboardController::class, 'updateWidget'])->name('widgets.update');

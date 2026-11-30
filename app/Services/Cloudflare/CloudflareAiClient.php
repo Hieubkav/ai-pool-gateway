@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\Http;
 class CloudflareAiClient
 {
     /**
-     * Resolve user-requested model or alias to an upstream Cloudflare model ID.
+     * Resolve user-requested model or alias to a Cloudflare model ID.
      */
     public function resolveModel(?string $requestedModel): string
     {
@@ -23,16 +23,54 @@ class CloudflareAiClient
     }
 
     /**
-     * Call Cloudflare Workers AI OpenAI-compatible chat completions endpoint.
+     * Resolve model ID specifically for the selected provider (Cloudflare vs Groq).
+     */
+    public function resolveModelForKey(PoolKey $key, ?string $requestedModel): string
+    {
+        $cfResolved = $this->resolveModel($requestedModel);
+
+        if (! $key->isGroq()) {
+            if ($cfResolved === 'openai/gpt-oss-120b') {
+                return '@cf/openai/gpt-oss-120b';
+            }
+            if ($cfResolved === 'openai/gpt-oss-20b') {
+                return '@cf/openai/gpt-oss-20b';
+            }
+
+            return $cfResolved;
+        }
+
+        if ($cfResolved === '@cf/openai/gpt-oss-120b' || $cfResolved === 'gpt-oss-120b') {
+            return (string) config('cloudflare.groq_default_model', 'openai/gpt-oss-120b');
+        }
+
+        if ($cfResolved === '@cf/openai/gpt-oss-20b' || $cfResolved === 'gpt-oss-20b') {
+            return 'openai/gpt-oss-20b';
+        }
+
+        if (str_starts_with($cfResolved, '@cf/')) {
+            return substr($cfResolved, 4);
+        }
+
+        return $cfResolved;
+    }
+
+    /**
+     * Call Cloudflare Workers AI or Groq OpenAI-compatible chat completions endpoint.
      *
      * @param  array<string, mixed>  $inputPayload
      */
     public function chatCompletions(PoolKey $key, array $inputPayload): Response
     {
-        $baseUrl = rtrim((string) config('cloudflare.base_url', 'https://api.cloudflare.com/client/v4'), '/');
-        $url = "{$baseUrl}/accounts/{$key->accountId}/ai/v1/chat/completions";
+        if ($key->isGroq()) {
+            $baseUrl = rtrim((string) config('cloudflare.groq_base_url', 'https://api.groq.com/openai/v1'), '/');
+            $url = "{$baseUrl}/chat/completions";
+        } else {
+            $baseUrl = rtrim((string) config('cloudflare.base_url', 'https://api.cloudflare.com/client/v4'), '/');
+            $url = "{$baseUrl}/accounts/{$key->accountId}/ai/v1/chat/completions";
+        }
 
-        $payload = $this->buildUpstreamPayload($inputPayload);
+        $payload = $this->buildUpstreamPayload($key, $inputPayload);
 
         return Http::withToken($key->apiToken)
             ->acceptJson()
@@ -42,11 +80,11 @@ class CloudflareAiClient
     }
 
     /**
-     * Classify an unsuccessful Cloudflare HTTP response so the pool reacts appropriately.
+     * Classify an unsuccessful upstream HTTP response so the pool reacts appropriately.
      *
-     * @return array{category: string, code: string, message: string, retryable: bool}
+     * @return array{category: string, code: string, message: string, retryable: bool, retry_after?: int}
      */
-    public function classifyFailure(Response $response): array
+    public function classifyFailure(Response $response, string $provider = 'cloudflare'): array
     {
         $status = $response->status();
         $json = $response->json();
@@ -55,6 +93,36 @@ class CloudflareAiClient
         $errorCode = $this->extractErrorCode($json, $status);
         $message = $this->extractErrorMessage($json, $rawBody, $status);
         $haystack = strtolower($errorCode.' '.$message.' '.$rawBody);
+
+        if ($provider === 'groq') {
+            $retryAfter = (int) ($response->header('retry-after') ?: 0);
+
+            if ($status === 429) {
+                $remainingReq = $response->header('x-ratelimit-remaining-requests');
+                $isDailyCap = ($remainingReq !== null && $remainingReq !== '' && (int) $remainingReq <= 0)
+                    || str_contains($haystack, 'tokens per day')
+                    || str_contains($haystack, 'requests per day')
+                    || str_contains($haystack, 'tpd')
+                    || str_contains($haystack, 'rpd');
+
+                return [
+                    'category' => $isDailyCap ? 'exhausted' : 'rate_limited',
+                    'code' => $errorCode ?: '429',
+                    'message' => $message,
+                    'retryable' => true,
+                    'retry_after' => $retryAfter > 0 ? $retryAfter : null,
+                ];
+            }
+
+            if ($status === 413) {
+                return [
+                    'category' => 'transient',
+                    'code' => '413',
+                    'message' => $message,
+                    'retryable' => true,
+                ];
+            }
+        }
 
         if (
             in_array($errorCode, ['4006', '3036'], true)
@@ -114,14 +182,14 @@ class CloudflareAiClient
     }
 
     /**
-     * Build a clean OpenAI-compatible payload for Cloudflare Workers AI.
+     * Build a clean OpenAI-compatible payload for Cloudflare Workers AI or Groq.
      *
      * @param  array<string, mixed>  $input
      * @return array<string, mixed>
      */
-    private function buildUpstreamPayload(array $input): array
+    private function buildUpstreamPayload(PoolKey $key, array $input): array
     {
-        $model = $this->resolveModel($input['model'] ?? null);
+        $model = $this->resolveModelForKey($key, $input['model'] ?? null);
 
         $payload = [
             'model' => $model,
@@ -197,6 +265,6 @@ class CloudflareAiClient
             }
         }
 
-        return trim($rawBody) !== '' ? $rawBody : "Cloudflare Workers AI returned HTTP {$status}";
+        return trim($rawBody) !== '' ? $rawBody : "Upstream AI returned HTTP {$status}";
     }
 }

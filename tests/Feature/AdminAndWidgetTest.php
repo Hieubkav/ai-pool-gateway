@@ -433,4 +433,146 @@ class AdminAndWidgetTest extends TestCase
         $this->postJson('/api/chat/completions', ['messages' => [['role' => 'user', 'content' => '5']]])
             ->assertOk()->assertHeader('X-CF-Pool-Key', 'KEY3');
     }
+
+    public function test_groq_key_routes_to_groq_endpoint_tracks_headers_and_fails_over_to_cloudflare(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'admin.accounts' => [
+                'admin@admin.com' => ['email' => 'admin@admin.com', 'password' => 'admin'],
+            ],
+            'cloudflare.env_keys' => [
+                ['provider' => 'groq', 'name' => 'GROQ1', 'account_id' => 'groq', 'api_token' => 'gsk_test_groq_12345678'],
+                ['provider' => 'cloudflare', 'name' => 'KEY1', 'account_id' => 'aaaa1111aaaa1111aaaa1111aaaa1111', 'api_token' => 'cfut_test_cf_12345678'],
+            ],
+        ]);
+
+        Http::fake([
+            'https://api.groq.com/openai/v1/chat/completions' => Http::sequence()
+                ->push([
+                    'id' => 'chatcmpl-groq-1',
+                    'object' => 'chat.completion',
+                    'created' => 1764468000,
+                    'model' => 'openai/gpt-oss-120b',
+                    'choices' => [['index' => 0, 'message' => ['role' => 'assistant', 'content' => 'Fast from Groq'], 'finish_reason' => 'stop']],
+                    'usage' => ['prompt_tokens' => 15, 'completion_tokens' => 8, 'total_tokens' => 23],
+                ], 200, [
+                    'x-ratelimit-limit-requests' => '1000',
+                    'x-ratelimit-remaining-requests' => '995',
+                ])
+                ->push([
+                    'error' => ['message' => 'Request too large for 8000 TPM', 'type' => 'tokens'],
+                ], 413),
+            'https://api.cloudflare.com/client/v4/accounts/aaaa1111aaaa1111aaaa1111aaaa1111/ai/v1/chat/completions' => Http::response([
+                'id' => 'chatcmpl-cf-fallback',
+                'object' => 'chat.completion',
+                'created' => 1764468000,
+                'model' => '@cf/openai/gpt-oss-120b',
+                'choices' => [['index' => 0, 'message' => ['role' => 'assistant', 'content' => 'Recovered by Cloudflare'], 'finish_reason' => 'stop']],
+                'usage' => ['prompt_tokens' => 20, 'completion_tokens' => 10, 'total_tokens' => 30, 'neurons' => 5.0],
+            ], 200),
+        ]);
+
+        // Call 1 uses GROQ1 -> maps model to openai/gpt-oss-120b and reads ratelimit headers
+        $this->postJson('/api/chat/completions', [
+            'messages' => [['role' => 'user', 'content' => 'Hi Groq']],
+        ])->assertOk()
+            ->assertHeader('X-CF-Pool-Key', 'GROQ1')
+            ->assertJsonPath('choices.0.message.content', 'Fast from Groq');
+
+        // Call 2 hits KEY1 (0% < 0.5% used on GROQ1) or if GROQ1 returns 413 it fails over to KEY1
+        $this->postJson('/api/chat/completions', [
+            'messages' => [['role' => 'user', 'content' => 'Next call']],
+        ])->assertOk()
+            ->assertHeader('X-CF-Pool-Key', 'KEY1')
+            ->assertJsonPath('choices.0.message.content', 'Recovered by Cloudflare');
+
+        $status = $this->getJson('/api/pool/status')->assertOk();
+        $status->assertJsonPath('keys.0.provider', 'groq')
+            ->assertJsonPath('keys.0.used', 5)
+            ->assertJsonPath('keys.0.limit', 1000)
+            ->assertJsonPath('keys.1.provider', 'cloudflare')
+            ->assertJsonPath('pool_usage.groq_keys', 1)
+            ->assertJsonPath('pool_usage.cloudflare_keys', 1);
+
+        $this->post('/admin/login', ['email' => 'admin@admin.com', 'password' => 'admin'])
+            ->assertRedirect('/admin');
+
+        $this->get('/admin')
+            ->assertOk()
+            ->assertSee('GROQ1')
+            ->assertSee('GROQ')
+            ->assertSee('CLOUDFLARE');
+    }
+
+    public function test_smart_balance_routes_large_prompt_to_cloudflare_and_respects_groq_tpd_and_tpm(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'admin.accounts' => [
+                'admin@admin.com' => ['email' => 'admin@admin.com', 'password' => 'admin'],
+            ],
+            'cloudflare.pool_strategy' => 'smart_balance',
+            'cloudflare.groq_daily_requests_per_key' => 1000,
+            'cloudflare.groq_daily_tokens_per_key' => 200000,
+            'cloudflare.groq_max_input_tokens_per_call' => 100,
+            'cloudflare.env_keys' => [
+                ['provider' => 'groq', 'name' => 'GROQ1', 'account_id' => 'groq', 'api_token' => 'gsk_test_groq_12345678'],
+                ['provider' => 'cloudflare', 'name' => 'KEY1', 'account_id' => 'aaaa1111aaaa1111aaaa1111aaaa1111', 'api_token' => 'cfut_test_cf_12345678'],
+            ],
+        ]);
+
+        Http::fake([
+            'https://api.groq.com/openai/v1/chat/completions' => Http::response([
+                'id' => 'chatcmpl-g-heavy',
+                'object' => 'chat.completion',
+                'created' => 1764468000,
+                'model' => 'openai/gpt-oss-120b',
+                'choices' => [['index' => 0, 'message' => ['role' => 'assistant', 'content' => 'OK'], 'finish_reason' => 'stop']],
+                'usage' => ['prompt_tokens' => 40, 'completion_tokens' => 100000, 'total_tokens' => 100040],
+            ], 200, [
+                'x-ratelimit-limit-requests' => '1000',
+                'x-ratelimit-remaining-requests' => '999',
+                'x-ratelimit-remaining-tokens' => '500',
+                'x-ratelimit-reset-tokens' => '10s',
+            ]),
+            'https://api.cloudflare.com/client/v4/accounts/aaaa1111aaaa1111aaaa1111aaaa1111/ai/v1/chat/completions' => Http::response([
+                'id' => 'chatcmpl-cf-large',
+                'object' => 'chat.completion',
+                'created' => 1764468000,
+                'model' => '@cf/openai/gpt-oss-120b',
+                'choices' => [['index' => 0, 'message' => ['role' => 'assistant', 'content' => 'Large handled by CF'], 'finish_reason' => 'stop']],
+                'usage' => ['prompt_tokens' => 500, 'completion_tokens' => 20, 'total_tokens' => 520, 'neurons' => 10.0],
+            ], 200),
+        ]);
+
+        // Oversized prompt (> 100 est. tokens) skips GROQ1 and goes straight to KEY1
+        $this->postJson('/api/chat/completions', [
+            'messages' => [['role' => 'user', 'content' => str_repeat('Noi dung rat dai ', 40)]],
+        ])->assertOk()->assertHeader('X-CF-Pool-Key', 'KEY1');
+
+        // Short prompt now picks GROQ1 (0% < 0.1% on KEY1), which burns 100,040 tokens (50.02% TPD) and triggers TPM micro-cooldown (<1500 rem)
+        $this->postJson('/api/chat/completions', [
+            'messages' => [['role' => 'user', 'content' => 'Hi']],
+        ])->assertOk()->assertHeader('X-CF-Pool-Key', 'GROQ1');
+
+        $status = $this->getJson('/api/pool/status')->assertOk();
+        $status->assertJsonPath('keys.0.status', 'cooldown')
+            ->assertJsonPath('keys.0.tokens_used', 100040)
+            ->assertJsonPath('keys.0.usage_percent', 50.02)
+            ->assertJsonPath('pool_usage.strategy', 'smart_balance');
+
+        // Admin can switch strategy to groq_first
+        $this->post('/admin/login', ['email' => 'admin@admin.com', 'password' => 'admin'])
+            ->assertRedirect('/admin');
+
+        $this->post('/admin/pool/strategy', ['strategy' => 'groq_first'])
+            ->assertRedirect('/admin');
+
+        $this->getJson('/api/pool/status')
+            ->assertOk()
+            ->assertJsonPath('pool_usage.strategy', 'groq_first');
+    }
 }

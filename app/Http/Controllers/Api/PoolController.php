@@ -56,6 +56,7 @@ class PoolController extends Controller
 
             return [
                 'id' => $key->id,
+                'provider' => $key->provider,
                 'source' => $key->source,
                 'name' => $key->name,
                 'account_id_masked' => $key->maskedAccountId(),
@@ -63,6 +64,11 @@ class PoolController extends Controller
                 'status' => $status,
                 'success_count' => $stats['success_count'],
                 'failure_count' => $stats['failure_count'],
+                'unit' => $usage['unit'],
+                'used' => $usage['used'],
+                'limit' => $usage['limit'],
+                'tokens_used' => $usage['tokens_used'],
+                'tokens_limit' => $usage['tokens_limit'],
                 'neurons_used' => $usage['neurons_used'],
                 'neurons_limit' => $usage['neurons_limit'],
                 'usage_percent' => $usage['percent'],

@@ -375,6 +375,8 @@
         .pill-err { background: var(--err-bg); color: var(--err-fg); }
         .pill-neutral { background: var(--grey-200); color: var(--grey-800); }
         .pill-env { background: var(--primary-100); color: var(--primary-900); }
+        .pill-cf { background: hsl(28, 94%, 93%); color: hsl(24, 82%, 24%); }
+        .pill-groq { background: hsl(265, 86%, 94%); color: hsl(265, 65%, 28%); }
 
         .cell-title {
             font-weight: 600;
@@ -746,17 +748,23 @@
         {{-- KPI Summary Strip --}}
         <section class="kpi-grid" aria-label="Thống kê nhanh">
             <div class="kpi-card">
-                <span class="kpi-label">Cloudflare Pool (.env)</span>
+                <span class="kpi-label">AI Key Pool (.env)</span>
                 <span class="kpi-value num">{{ $activePool }} <span style="font-size:16px;font-weight:500;color:var(--grey-500)">/ {{ $totalPool }} active</span></span>
-                <div class="prog-track" aria-label="Phần trăm đã dùng toàn bộ pool">
+                <div class="prog-track" aria-label="Phần trăm đã dùng trung bình toàn bộ pool">
                     <div
                         class="prog-fill {{ $poolUsage['percent'] >= 100 ? 'is-full' : ($poolUsage['percent'] >= 75 ? 'is-warn' : '') }}"
                         style="width: {{ max(0, min(100, $poolUsage['percent'])) }}%"
                     ></div>
                 </div>
                 <span class="kpi-sub num">
-                    Toàn pool: <strong>{{ number_format($poolUsage['neurons_used'], 1) }}</strong> / {{ number_format($poolUsage['neurons_limit']) }} Neurons (<strong>{{ $poolUsage['percent'] }}%</strong>)
-                    · {{ $poolUsage['partial_keys'] }} dùng 1 phần · {{ $poolUsage['exhausted_keys'] }} hết 100%
+                    @if ($poolUsage['cloudflare_keys'] > 0)
+                        CF ({{ $poolUsage['cloudflare_keys'] }}): <strong>{{ number_format($poolUsage['neurons_used'], 1) }}</strong>/{{ number_format($poolUsage['neurons_limit']) }} n
+                    @endif
+                    @if ($poolUsage['groq_keys'] > 0)
+                        @if ($poolUsage['cloudflare_keys'] > 0) · @endif
+                        Groq ({{ $poolUsage['groq_keys'] }}): <strong>{{ number_format($poolUsage['groq_used']) }}</strong>/{{ number_format($poolUsage['groq_limit']) }} req · {{ number_format($poolUsage['groq_tokens_used']) }}/{{ number_format($poolUsage['groq_tokens_limit']) }} tok
+                    @endif
+                    · TB <strong>{{ $poolUsage['percent'] }}%</strong>
                 </span>
             </div>
             <div class="kpi-card">
@@ -888,17 +896,26 @@
             <section class="card">
                 <div class="card-head">
                     <div>
-                        <h2>Cloudflare Pool Keys</h2>
+                        <h2>AI Pool Keys (Cloudflare &amp; Groq)</h2>
                         <p class="card-sub">
-                            Chiến lược:
-                            <strong>{{ $poolStrategy === 'least_neurons' ? 'Ưu tiên key ít Neurons nhất' : 'Xoay vòng Round-Robin' }}</strong>
-                            · Thêm <code class="inline-code">KEY1=ACCOUNT_ID|API_TOKEN</code> trong <code class="inline-code">.env</code>.
+                            <code class="inline-code">cfut_</code> = Cloudflare (10k Neurons/ngày) · <code class="inline-code">gsk_</code> = Groq (1k req &amp; 200k tok/ngày, 8k TPM)
                         </p>
                     </div>
-                    <form method="POST" action="{{ route('admin.pool.reset') }}" style="margin:0">
-                        @csrf
-                        <button type="submit" class="btn btn-secondary btn-sm">Reset Pool</button>
-                    </form>
+                    <div class="actions">
+                        <form method="POST" action="{{ route('admin.pool.strategy') }}" style="margin:0;display:flex;gap:6px;align-items:center;">
+                            @csrf
+                            <select name="strategy" class="input-well" style="width:auto;padding:5px 10px;font-size:12px;" onchange="this.form.submit()" aria-label="Chiến lược chia tải pool">
+                                <option value="smart_balance" @selected($poolStrategy === 'smart_balance')>Smart Balance (Đa hãng chuẩn)</option>
+                                <option value="groq_first" @selected($poolStrategy === 'groq_first')>Groq First (Nhanh nhất trước)</option>
+                                <option value="cloudflare_first" @selected($poolStrategy === 'cloudflare_first')>Cloudflare First (Dự phòng Groq)</option>
+                                <option value="round_robin" @selected($poolStrategy === 'round_robin')>Round-Robin (Xoay tuần tự)</option>
+                            </select>
+                        </form>
+                        <form method="POST" action="{{ route('admin.pool.reset') }}" style="margin:0">
+                            @csrf
+                            <button type="submit" class="btn btn-secondary btn-sm">Reset Pool</button>
+                        </form>
+                    </div>
                 </div>
 
                 @if ($poolKeys->isEmpty())
@@ -923,9 +940,15 @@
                                         <td>
                                             <div class="cell-title">
                                                 <span>{{ $k['name'] }}</span>
-                                                <span class="pill pill-env">{{ strtoupper($k['source']) }}</span>
+                                                <span class="pill {{ $k['provider'] === 'groq' ? 'pill-groq' : 'pill-cf' }}">{{ $k['provider_label'] }}</span>
                                             </div>
-                                            <div class="cell-meta mono">{{ $k['account_id_masked'] }} · {{ $k['token_masked'] }}</div>
+                                            <div class="cell-meta mono">
+                                                @if ($k['provider'] === 'groq')
+                                                    {{ $k['token_masked'] }}
+                                                @else
+                                                    {{ $k['account_id_masked'] }} · {{ $k['token_masked'] }}
+                                                @endif
+                                            </div>
                                         </td>
                                         <td>
                                             @if ($k['status'] === 'active')
@@ -939,9 +962,13 @@
                                                 <div class="cell-meta">Mã lỗi: {{ $k['last_error_code'] }}</div>
                                             @endif
                                         </td>
-                                        <td style="min-width:155px">
+                                        <td style="min-width:170px">
                                             <div style="display:flex;justify-content:space-between;gap:8px;font-size:12px" class="num">
-                                                <span><strong>{{ number_format($k['neurons_used'], 1) }}</strong> / {{ number_format($k['neurons_limit']) }}</span>
+                                                @if ($k['unit'] === 'requests')
+                                                    <span><strong>{{ number_format($k['used']) }}</strong> / {{ number_format($k['limit']) }} req</span>
+                                                @else
+                                                    <span><strong>{{ number_format($k['used'], 1) }}</strong> / {{ number_format($k['limit']) }} n</span>
+                                                @endif
                                                 <span style="font-weight:700">{{ $k['usage_percent'] }}%</span>
                                             </div>
                                             <div class="prog-track">
@@ -950,7 +977,10 @@
                                                     style="width: {{ max(0, min(100, $k['usage_percent'])) }}%"
                                                 ></div>
                                             </div>
-                                            <div class="cell-meta">
+                                            <div class="cell-meta num">
+                                                @if ($k['provider'] === 'groq')
+                                                    {{ number_format($k['tokens_used']) }} / {{ number_format($k['tokens_limit']) }} tok ·
+                                                @endif
                                                 @if ($k['usage_state'] === 'full')
                                                     Đã dùng hết 100%
                                                 @elseif ($k['usage_state'] === 'partial')
@@ -1108,7 +1138,14 @@
                                                 <span class="pill pill-neutral">API</span> <strong>{{ $log->token_name ?? '—' }}</strong>
                                             @endif
                                         </div>
-                                        <div class="cell-meta">Key: <code class="inline-code">{{ $log->cf_key_label ?? '—' }}</code></div>
+                                        <div class="cell-meta">
+                                            Key: <code class="inline-code">{{ $log->cf_key_label ?? '—' }}</code>
+                                            @if ($log->model && ! str_starts_with($log->model, '@cf/'))
+                                                <span class="pill pill-groq" style="padding:1px 6px;font-size:10px">GROQ</span>
+                                            @elseif ($log->cf_key_label)
+                                                <span class="pill pill-cf" style="padding:1px 6px;font-size:10px">CF</span>
+                                            @endif
+                                        </div>
                                     </td>
                                     <td>
                                         <div class="log-preview">

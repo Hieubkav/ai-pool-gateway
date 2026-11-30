@@ -28,7 +28,7 @@ class CfGatewayService
         ?WidgetClient $widgetClient = null,
     ): array {
         $maxAttempts = max((int) config('cloudflare.max_retries', 3), 1);
-        $candidates = $this->pool->pickCandidates($maxAttempts);
+        $candidates = $this->pool->pickCandidates($maxAttempts, $payload);
         $resolvedModel = $this->client->resolveModel($payload['model'] ?? null);
         $requestMessages = is_array($payload['messages'] ?? null) ? $payload['messages'] : null;
 
@@ -53,6 +53,7 @@ class CfGatewayService
         foreach ($candidates as $key) {
             /** @var PoolKey $key */
             $lastKeyName = $key->name;
+            $keyModel = $this->client->resolveModelForKey($key, $payload['model'] ?? null);
             $startedAt = hrtime(true);
 
             try {
@@ -60,11 +61,11 @@ class CfGatewayService
             } catch (ConnectionException $e) {
                 $durationMs = $this->elapsedMs($startedAt);
                 $this->pool->markTransientFailure($key, 'timeout', $e->getMessage());
-                $this->recordLog($user, $widgetClient, $tokenName, $key->dbModel?->id, $key->name, $resolvedModel, 504, null, $durationMs, $e->getMessage(), $requestMessages);
+                $this->recordLog($user, $widgetClient, $tokenName, $key->dbModel?->id, $key->name, $keyModel, 504, null, $durationMs, $e->getMessage(), $requestMessages);
 
                 $lastStatus = 504;
                 $lastError = $this->openAiError(
-                    'Cloudflare Workers AI request timed out.',
+                    'Upstream AI request timed out.',
                     'timeout_error',
                     'upstream_timeout'
                 );
@@ -73,7 +74,7 @@ class CfGatewayService
             } catch (Throwable $e) {
                 $durationMs = $this->elapsedMs($startedAt);
                 $this->pool->markTransientFailure($key, 'exception', $e->getMessage());
-                $this->recordLog($user, $widgetClient, $tokenName, $key->dbModel?->id, $key->name, $resolvedModel, 502, null, $durationMs, $e->getMessage(), $requestMessages);
+                $this->recordLog($user, $widgetClient, $tokenName, $key->dbModel?->id, $key->name, $keyModel, 502, null, $durationMs, $e->getMessage(), $requestMessages);
 
                 $lastStatus = 502;
                 $lastError = $this->openAiError($e->getMessage(), 'upstream_error', 'upstream_error');
@@ -86,11 +87,11 @@ class CfGatewayService
             if ($response->successful()) {
                 $body = $response->json();
                 if (! is_array($body) || ! isset($body['choices'])) {
-                    $this->pool->markTransientFailure($key, 'invalid_json', 'Unexpected response format from Cloudflare');
-                    $this->recordLog($user, $widgetClient, $tokenName, $key->dbModel?->id, $key->name, $resolvedModel, 502, null, $durationMs, 'Unexpected response format from Cloudflare', $requestMessages);
+                    $this->pool->markTransientFailure($key, 'invalid_json', 'Unexpected response format from upstream AI');
+                    $this->recordLog($user, $widgetClient, $tokenName, $key->dbModel?->id, $key->name, $keyModel, 502, null, $durationMs, 'Unexpected response format from upstream AI', $requestMessages);
 
                     $lastStatus = 502;
-                    $lastError = $this->openAiError('Unexpected response format from Cloudflare Workers AI.', 'upstream_error', 'invalid_response');
+                    $lastError = $this->openAiError('Unexpected response format from upstream AI.', 'upstream_error', 'invalid_response');
 
                     continue;
                 }
@@ -98,10 +99,7 @@ class CfGatewayService
                 $this->pool->markSuccess($key);
 
                 $usage = is_array($body['usage'] ?? null) ? $body['usage'] : null;
-                $neurons = is_numeric($usage['neurons'] ?? null) ? (float) $usage['neurons'] : null;
-                if ($neurons !== null && $neurons > 0) {
-                    $this->pool->recordNeuronsUsed($key, $neurons);
-                }
+                $this->pool->recordProviderUsage($key, $response, $usage);
 
                 $assistantMsg = is_array($body['choices'][0]['message'] ?? null) ? $body['choices'][0]['message'] : [];
                 $responseText = is_string($assistantMsg['content'] ?? null) ? $assistantMsg['content'] : null;
@@ -109,7 +107,7 @@ class CfGatewayService
                     ? $assistantMsg['reasoning_content']
                     : (is_string($assistantMsg['reasoning'] ?? null) ? $assistantMsg['reasoning'] : null);
 
-                $this->recordLog($user, $widgetClient, $tokenName, $key->dbModel?->id, $key->name, $resolvedModel, 200, $usage, $durationMs, null, $requestMessages, $responseText, $reasoningText);
+                $this->recordLog($user, $widgetClient, $tokenName, $key->dbModel?->id, $key->name, $keyModel, 200, $usage, $durationMs, null, $requestMessages, $responseText, $reasoningText);
 
                 return [
                     'ok' => true,
@@ -119,12 +117,12 @@ class CfGatewayService
                 ];
             }
 
-            $classified = $this->client->classifyFailure($response);
+            $classified = $this->client->classifyFailure($response, $key->provider);
             $status = $response->status();
 
             match ($classified['category']) {
                 'exhausted' => $this->pool->markExhausted($key, $classified['code'], $classified['message']),
-                'rate_limited' => $this->pool->markRateLimited($key, $classified['message']),
+                'rate_limited' => $this->pool->markRateLimited($key, $classified['message'], $classified['retry_after'] ?? null),
                 'unauthorized' => $this->pool->markUnauthorized($key, $classified['code'], $classified['message']),
                 'paid_required', 'transient' => $this->pool->markTransientFailure($key, $classified['code'], $classified['message']),
                 default => null,
@@ -136,7 +134,7 @@ class CfGatewayService
                 $tokenName,
                 $key->dbModel?->id,
                 $key->name,
-                $resolvedModel,
+                $keyModel,
                 $status,
                 null,
                 $durationMs,

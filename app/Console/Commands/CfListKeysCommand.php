@@ -25,14 +25,17 @@ class CfListKeysCommand extends Command
         $rows = $keys->map(function (PoolKey $key) use ($pool): array {
             $stats = $pool->statsOf($key);
             $usage = $pool->usageOf($key);
+            $quota = $usage['unit'] === 'requests'
+                ? number_format($usage['used'], 0).'/'.number_format($usage['limit']).' req · '.number_format($usage['tokens_used']).'/'.number_format($usage['tokens_limit'])." tok ({$usage['percent']}%)"
+                : number_format($usage['used'], 1).' / '.number_format($usage['limit'])." n ({$usage['percent']}%)";
 
             return [
-                'Source' => strtoupper($key->source),
+                'Provider' => $key->providerLabel(),
                 'Name' => $key->name,
                 'Account ID' => $key->maskedAccountId(),
                 'Token' => $key->maskedToken(),
                 'Status' => strtoupper($pool->statusOf($key)),
-                'Neurons (UTC)' => number_format($usage['neurons_used'], 1).' / '.number_format($usage['neurons_limit']).' ('.$usage['percent'].'%)',
+                'Quota (UTC)' => $quota,
                 'OK / Fail' => "{$stats['success_count']} / {$stats['failure_count']}",
                 'Last Used' => $stats['last_used_at'] ?? '-',
                 'Last Error' => $stats['last_error_code'] ?? '-',
@@ -40,7 +43,7 @@ class CfListKeysCommand extends Command
         })->all();
 
         $this->table(
-            ['Source', 'Name', 'Account ID', 'Token', 'Status', 'Neurons (UTC)', 'OK / Fail', 'Last Used', 'Last Error'],
+            ['Provider', 'Name', 'Account ID', 'Token', 'Status', 'Quota (UTC)', 'OK / Fail', 'Last Used', 'Last Error'],
             $rows
         );
 

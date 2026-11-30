@@ -13,15 +13,30 @@ readonly class PoolKey
         public string $apiToken,
         public string $source,
         public ?CfKey $dbModel = null,
+        public string $provider = 'cloudflare',
     ) {}
+
+    public function isGroq(): bool
+    {
+        return $this->provider === 'groq';
+    }
+
+    public function providerLabel(): string
+    {
+        return $this->isGroq() ? 'GROQ' : 'CLOUDFLARE';
+    }
 
     public function fingerprint(): string
     {
-        return hash('sha256', $this->accountId.'|'.$this->apiToken);
+        return hash('sha256', $this->provider.'|'.$this->accountId.'|'.$this->apiToken);
     }
 
     public function maskedAccountId(): string
     {
+        if ($this->isGroq()) {
+            return 'groq-api';
+        }
+
         return self::mask($this->accountId);
     }
 

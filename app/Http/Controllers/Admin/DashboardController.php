@@ -25,6 +25,8 @@ class DashboardController extends Controller
             $usage = $pool->usageOf($key);
 
             return [
+                'provider' => $key->provider,
+                'provider_label' => $key->providerLabel(),
                 'source' => $key->source,
                 'name' => $key->name,
                 'account_id_masked' => $key->maskedAccountId(),
@@ -32,6 +34,11 @@ class DashboardController extends Controller
                 'status' => $pool->statusOf($key),
                 'success_count' => $stats['success_count'],
                 'failure_count' => $stats['failure_count'],
+                'unit' => $usage['unit'],
+                'used' => $usage['used'],
+                'limit' => $usage['limit'],
+                'tokens_used' => $usage['tokens_used'],
+                'tokens_limit' => $usage['tokens_limit'],
                 'neurons_used' => $usage['neurons_used'],
                 'neurons_limit' => $usage['neurons_limit'],
                 'usage_percent' => $usage['percent'],
@@ -106,7 +113,7 @@ class DashboardController extends Controller
             'logPerPage' => $logPerPage,
             'baseUrl' => $baseUrl,
             'defaultModel' => config('cloudflare.default_model'),
-            'poolStrategy' => config('cloudflare.pool_strategy', 'least_neurons'),
+            'poolStrategy' => $pool->activeStrategy(),
         ]);
     }
 
@@ -204,7 +211,20 @@ class DashboardController extends Controller
 
         return redirect()
             ->route('admin.dashboard')
-            ->with('success', "Đã reset trạng thái cooldown/exhausted cho {$count} Cloudflare key.");
+            ->with('success', "Đã reset trạng thái cooldown/exhausted cho {$count} key trong pool.");
+    }
+
+    public function updateStrategy(Request $request, CfKeyPoolService $pool): RedirectResponse
+    {
+        $validated = $request->validate([
+            'strategy' => ['required', 'string', 'in:smart_balance,groq_first,cloudflare_first,round_robin'],
+        ]);
+
+        $pool->setStrategy($validated['strategy']);
+
+        return redirect()
+            ->route('admin.dashboard')
+            ->with('success', "Đã chuyển chiến lược chia tải pool sang [{$validated['strategy']}].");
     }
 
     /**
