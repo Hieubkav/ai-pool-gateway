@@ -12,12 +12,23 @@ Route::get('/', function () {
 
 Route::get('/demo', function (Request $request) {
     $requestedCode = trim((string) $request->query('code', ''));
+    $isSatekMode = $request->query('mode') === 'satek';
+
     $widget = $requestedCode !== ''
         ? WidgetClient::where('site_code', $requestedCode)->first()
         : WidgetClient::where('is_active', true)->orderBy('id')->first();
 
+    if (! $widget && $isSatekMode && $requestedCode !== '') {
+        $widget = new WidgetClient([
+            'name' => 'Satek CRM Live',
+            'site_code' => $requestedCode,
+            'is_active' => true,
+        ]);
+    }
+
     return view('demo', [
         'widget' => $widget,
+        'isSatekMode' => $isSatekMode,
     ]);
 })->name('demo');
 

@@ -134,7 +134,7 @@ class DashboardController extends Controller
 
     public function updateWidget(Request $request, WidgetClient $widget): RedirectResponse
     {
-        $data = $this->validateWidget($request);
+        $data = $this->validateWidget($request, $widget);
         $data['is_active'] = $request->boolean('is_active');
 
         $widget->update($data);
@@ -230,24 +230,56 @@ class DashboardController extends Controller
     /**
      * @return array<string, mixed>
      */
-    private function validateWidget(Request $request): array
+    private function validateWidget(Request $request, ?WidgetClient $existing = null): array
     {
+        $positionInput = (string) $request->input('position', 'bottom-right');
+        if ($positionInput === 'bottom_right') {
+            $positionInput = 'bottom-right';
+        } elseif ($positionInput === 'bottom_left') {
+            $positionInput = 'bottom-left';
+        }
+        $request->merge(['position' => $positionInput]);
+
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:120'],
             'allowed_domains' => ['nullable', 'string', 'max:2000'],
-            'bot_name' => ['required', 'string', 'max:80'],
-            'welcome_message' => ['required', 'string', 'max:500'],
+            'bot_name' => ['nullable', 'string', 'max:80'],
+            'welcome_message' => ['nullable', 'string', 'max:500'],
             'placeholder_text' => ['nullable', 'string', 'max:150'],
-            'primary_color' => ['required', 'string', 'regex:/^#[0-9a-fA-F]{6}$/'],
-            'position' => ['required', 'string', 'in:bottom-right,bottom-left'],
+            'primary_color' => ['nullable', 'string', 'regex:/^#[0-9a-fA-F]{6}$/'],
+            'position' => ['nullable', 'string', 'in:bottom-right,bottom-left'],
             'system_prompt' => ['nullable', 'string', 'max:4000'],
             'reasoning_effort' => ['required', 'string', 'in:low,medium,high'],
             'daily_limit' => ['required', 'integer', 'min:0', 'max:1000000'],
         ]);
 
-        $validated['allow_localhost'] = $request->boolean('allow_localhost');
-        $validated['placeholder_text'] = $validated['placeholder_text'] ?: 'Nhập câu hỏi của bạn...';
+        $botName = trim((string) ($validated['bot_name'] ?? '')) ?: ($existing?->bot_name ?: 'Trợ lý AI');
+        $welcomeMessage = trim((string) ($validated['welcome_message'] ?? '')) ?: ($existing?->welcome_message ?: 'Xin chào! Tôi có thể giúp gì cho bạn hôm nay?');
+        $placeholder = trim((string) ($validated['placeholder_text'] ?? '')) ?: ($existing?->placeholder_text ?: 'Nhập câu hỏi của bạn...');
+        $primaryColor = ($validated['primary_color'] ?? null) ?: ($existing?->primary_color ?: '#2563eb');
+        $position = ($validated['position'] ?? null) ?: ($existing?->position ?: 'bottom-right');
 
-        return $validated;
+        $baseChatbox = $existing?->resolvedChatboxConfig() ?? WidgetClient::defaultChatboxConfig();
+        $baseChatbox['brandColor'] = $primaryColor;
+        $baseChatbox['position'] = $position === 'bottom-left' ? 'bottom_left' : 'bottom_right';
+        $baseChatbox['assistantName'] = $botName;
+        $baseChatbox['welcomeMessage'] = $welcomeMessage;
+        $baseChatbox['inputPlaceholder'] = $placeholder;
+
+        return [
+            'name' => $validated['name'],
+            'widget_id' => $existing?->widget_id ?: (Str::slug($validated['name']) ?: null),
+            'allowed_domains' => $validated['allowed_domains'] ?? null,
+            'allow_localhost' => $request->boolean('allow_localhost'),
+            'bot_name' => $botName,
+            'welcome_message' => $welcomeMessage,
+            'placeholder_text' => $placeholder,
+            'primary_color' => $primaryColor,
+            'position' => $position,
+            'chatbox_config' => $baseChatbox,
+            'system_prompt' => $validated['system_prompt'] ?? null,
+            'reasoning_effort' => $validated['reasoning_effort'],
+            'daily_limit' => (int) $validated['daily_limit'],
+        ];
     }
 }

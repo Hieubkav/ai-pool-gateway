@@ -210,7 +210,8 @@ class AdminAndWidgetTest extends TestCase
 
         $this->get('/demo')
             ->assertOk()
-            ->assertSee('/cdn/ai-chat.js')
+            ->assertSee('/cdn/widget.iife.js')
+            ->assertSee('data-widget-id')
             ->assertSee($widget->site_code);
     }
 

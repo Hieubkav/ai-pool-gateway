@@ -191,9 +191,11 @@ class CloudflareAiClient
     {
         $model = $this->resolveModelForKey($key, $input['model'] ?? null);
 
+        $messages = $this->normalizeMessagesForModel($input['messages'], $model);
+
         $payload = [
             'model' => $model,
-            'messages' => $input['messages'],
+            'messages' => $messages,
             'stream' => false,
         ];
 
@@ -215,7 +217,8 @@ class CloudflareAiClient
             }
         }
 
-        $maxTokens = $input['max_tokens'] ?? $input['max_completion_tokens'] ?? null;
+        $defaultMaxTokens = (int) config('cloudflare.default_max_tokens', 2048);
+        $maxTokens = $input['max_tokens'] ?? $input['max_completion_tokens'] ?? ($defaultMaxTokens > 0 ? $defaultMaxTokens : null);
         if ($maxTokens !== null) {
             $payload['max_tokens'] = (int) $maxTokens;
         }
@@ -226,6 +229,53 @@ class CloudflareAiClient
         }
 
         return $payload;
+    }
+
+    /**
+     * Flatten image_url parts for text-only gpt-oss models so customer image uploads never break JSON chat turns.
+     *
+     * @param  array<int, mixed>  $messages
+     * @return array<int, mixed>
+     */
+    private function normalizeMessagesForModel(array $messages, string $model): array
+    {
+        if (! str_contains($model, 'gpt-oss')) {
+            return $messages;
+        }
+
+        $normalized = [];
+        foreach ($messages as $message) {
+            if (! is_array($message) || ! is_array($message['content'] ?? null)) {
+                $normalized[] = $message;
+
+                continue;
+            }
+
+            $textParts = [];
+            foreach ($message['content'] as $part) {
+                if (is_string($part) && trim($part) !== '') {
+                    $textParts[] = trim($part);
+
+                    continue;
+                }
+
+                if (! is_array($part)) {
+                    continue;
+                }
+
+                $type = $part['type'] ?? '';
+                if ($type === 'text' && is_string($part['text'] ?? null) && trim($part['text']) !== '') {
+                    $textParts[] = trim($part['text']);
+                } elseif ($type === 'image_url') {
+                    $textParts[] = '[Khách hàng đính kèm 1 hình ảnh]';
+                }
+            }
+
+            $message['content'] = implode("\n", $textParts);
+            $normalized[] = $message;
+        }
+
+        return $normalized;
     }
 
     private function extractErrorCode(mixed $json, int $status): string

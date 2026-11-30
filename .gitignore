@@ -1,5 +1,8 @@
 /.phpunit.cache
 /node_modules
+/resources/cdn-widget/node_modules
+/resources/cdn-widget/dist
+/resources/cdn-widget/.vite
 /public/build
 /public/hot
 /public/storage

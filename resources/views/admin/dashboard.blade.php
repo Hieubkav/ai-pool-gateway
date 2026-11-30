@@ -485,13 +485,15 @@
 
         /* Dialog Modal (Create & Edit Widget) */
         dialog.modal {
-            width: min(880px, calc(100vw - 24px));
+            width: min(820px, calc(100vw - 24px));
+            max-height: 90vh;
             border: 0;
             border-radius: 16px;
             padding: 0;
             background: var(--grey-100);
             color: var(--grey-900);
             box-shadow: var(--shadow-modal);
+            overflow: hidden;
         }
         dialog.modal::backdrop {
             background: hsla(215, 35%, 10%, 0.55);
@@ -499,37 +501,92 @@
         }
         .modal-shell {
             display: grid;
-            grid-template-columns: 270px 1fr;
+            grid-template-columns: 248px 1fr;
+            max-height: 90vh;
         }
         @media (max-width: 760px) {
-            .modal-shell { grid-template-columns: 1fr; }
+            .modal-shell { grid-template-columns: 1fr; max-height: 90vh; overflow-y: auto; }
         }
         .modal-aside {
             padding: 24px;
             background: var(--grey-100);
             display: flex;
             flex-direction: column;
-            justify-content: space-between;
+            justify-content: flex-start;
             gap: 20px;
         }
         .modal-aside h3 {
             margin: 0 0 6px;
-            font-size: 18px;
+            font-size: 17px;
             font-weight: 700;
             letter-spacing: -0.015em;
         }
         .modal-aside p {
             margin: 0;
             font-size: 13px;
+            line-height: 1.5;
             color: var(--grey-700);
         }
         .modal-main {
             background: var(--surface);
             padding: 24px;
             border-radius: 0 16px 16px 0;
+            max-height: 90vh;
+            overflow-y: auto;
+        }
+        .f-advanced {
+            grid-column: 1 / -1;
+            background: var(--well);
+            border-radius: 10px;
+            padding: 12px 14px;
+        }
+        .f-advanced summary {
+            cursor: pointer;
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--grey-700);
+            user-select: none;
+            list-style: none;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        .f-advanced summary::-webkit-details-marker { display: none; }
+        .f-advanced summary::after {
+            content: '▾';
+            font-size: 12px;
+            color: var(--grey-500);
+            transition: transform 0.15s ease;
+        }
+        .f-advanced[open] summary::after { transform: rotate(180deg); }
+        .f-advanced-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 14px 16px;
+            margin-top: 14px;
+            padding-top: 14px;
+            border-top: 1px solid var(--grey-200);
+        }
+        @media (max-width: 560px) {
+            .f-advanced-grid { grid-template-columns: 1fr; }
+        }
+        .swatch-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            margin-top: 4px;
+        }
+        .swatch-btn {
+            width: 18px;
+            height: 18px;
+            border-radius: 50%;
+            border: 2px solid #ffffff;
+            box-shadow: 0 0 0 1px var(--grey-300);
+            cursor: pointer;
+            padding: 0;
         }
         @media (max-width: 760px) {
-            .modal-main { border-radius: 0 0 16px 16px; }
+            .modal-main { border-radius: 0 0 16px 16px; max-height: none; overflow-y: visible; }
         }
         .form-grid {
             display: grid;
@@ -812,7 +869,9 @@
                         <tbody>
                             @foreach ($widgets as $w)
                                 @php
-                                    $snippet = '<script src="'.$baseUrl.'/cdn/ai-chat.js" data-code="'.$w->site_code.'"></script>';
+                                    $widgetId = $w->resolvedWidgetId();
+                                    $compactSnippet = '<script src="'.$baseUrl.'/cdn/widget.iife.js" data-code="'.$w->site_code.'" async></script>';
+                                    $snippet = $compactSnippet;
                                     $widgetPayload = [
                                         'id' => $w->id,
                                         'name' => $w->name,
@@ -820,7 +879,6 @@
                                         'allow_localhost' => $w->allow_localhost,
                                         'bot_name' => $w->bot_name,
                                         'welcome_message' => $w->welcome_message,
-                                        'placeholder_text' => $w->placeholder_text,
                                         'primary_color' => $w->primary_color,
                                         'position' => $w->position,
                                         'system_prompt' => $w->system_prompt,
@@ -843,8 +901,8 @@
                                     </td>
                                     <td>
                                         <div class="snippet-bar">
-                                            <span class="snippet-text mono" title="{{ $snippet }}">{{ $snippet }}</span>
-                                            <button type="button" class="btn btn-secondary btn-sm" onclick="copyText(@js($snippet), this)">Copy</button>
+                                            <span class="snippet-text mono" title="{{ $snippet }}">{{ $compactSnippet }}</span>
+                                            <button type="button" class="btn btn-secondary btn-sm" onclick="copyText(@js($snippet), this)">Copy JS</button>
                                         </div>
                                         <div class="cell-meta">
                                             Code: <code class="inline-code">{{ $w->site_code }}</code>
@@ -1005,11 +1063,15 @@
             <section class="card">
                 <div class="card-head">
                     <div>
-                        <h2>Server API Tokens</h2>
-                        <p class="card-sub">Cấp Bearer token cho <code class="inline-code">POST /api/chat/completions</code>.</p>
+                        <h2>Server API Tokens (Add-on thay Gemini cho Satek-Manage-BE)</h2>
+                        <p class="card-sub">Tạo token dán vào <code class="inline-code">AiConfig.api_key</code> bên Satek để gọi Cloudflare/Groq pool.</p>
                     </div>
                 </div>
                 <div class="card-body">
+                    <div style="background:var(--well);border-radius:10px;padding:12px 14px;font-size:12.5px;line-height:1.65;margin-bottom:14px;color:var(--grey-700);">
+                        <div><strong>Cách 1 — Thay thẳng Gemini (không đổi provider):</strong> <code class="inline-code">GEMINI_API={{ $baseUrl }}/v1beta</code></div>
+                        <div><strong>Cách 2 — Dùng driver ChatGPT/OpenAI sẵn có:</strong> <code class="inline-code">CHATGPT_API={{ $baseUrl }}/api/v1</code> · Model: <code class="inline-code">@cf/openai/gpt-oss-120b</code></div>
+                    </div>
                     <form method="POST" action="{{ route('admin.tokens.store') }}" class="inline-form">
                         @csrf
                         <input type="text" name="token_name" class="input-well" placeholder="Tên ứng dụng (vd: n8n, mobile-app)" required>
@@ -1217,7 +1279,7 @@
                 </div>
 
                 <div class="preview-box">
-                    <div class="preview-label">Xem trước widget</div>
+                    <div class="preview-label">Xem trước</div>
                     <div class="pv-chat">
                         <div class="pv-hdr" id="pv-hdr" style="background:#2563eb">Trợ lý AI</div>
                         <div class="pv-body">
@@ -1233,49 +1295,26 @@
 
                 <div class="form-grid">
                     <div class="f-group">
-                        <label for="f-name">Tên Website / Dự án *</label>
-                        <input id="f-name" type="text" name="name" class="input-well" placeholder="Ví dụ: Shop Cà Phê A" required>
+                        <label for="f-name">Tên Website *</label>
+                        <input id="f-name" type="text" name="name" class="input-well" placeholder="Ví dụ: vitrasau.info.vn" required>
                     </div>
 
                     <div class="f-group">
-                        <label for="f-domains">Allowed Domains</label>
-                        <input id="f-domains" type="text" name="allowed_domains" class="input-well" placeholder="shopa.vn, *.shopa.vn">
-                    </div>
-
-                    <div class="f-group">
-                        <label for="f-bot-name">Tên Bot hiển thị *</label>
-                        <input id="f-bot-name" type="text" name="bot_name" class="input-well" value="Trợ lý AI" required oninput="syncPreview()">
-                    </div>
-
-                    <div class="f-group">
-                        <label for="f-color">Màu chủ đạo</label>
-                        <input id="f-color" type="color" name="primary_color" class="input-well" value="#2563eb" oninput="syncPreview()">
+                        <label for="f-domains">Domain được phép</label>
+                        <input id="f-domains" type="text" name="allowed_domains" class="input-well" placeholder="vitrasau.info.vn, *.vitrasau.info.vn">
                     </div>
 
                     <div class="f-group full">
-                        <label for="f-welcome">Lời chào đầu *</label>
-                        <input id="f-welcome" type="text" name="welcome_message" class="input-well" value="Xin chào! Tôi có thể giúp gì cho bạn hôm nay?" required oninput="syncPreview()">
+                        <label for="f-prompt">System Prompt cho AI</label>
+                        <textarea id="f-prompt" name="system_prompt" class="input-well" placeholder="Vai trò, cách xưng hô, thông tin sản phẩm/dịch vụ để AI trả lời đúng ngữ cảnh..."></textarea>
                     </div>
 
                     <div class="f-group">
-                        <label for="f-placeholder">Placeholder ô nhập</label>
-                        <input id="f-placeholder" type="text" name="placeholder_text" class="input-well" value="Nhập câu hỏi của bạn...">
-                    </div>
-
-                    <div class="f-group">
-                        <label for="f-position">Vị trí nút chat</label>
-                        <select id="f-position" name="position" class="input-well">
-                            <option value="bottom-right">Góc phải dưới</option>
-                            <option value="bottom-left">Góc trái dưới</option>
-                        </select>
-                    </div>
-
-                    <div class="f-group">
-                        <label for="f-effort">Mức suy luận (gpt-oss-120b)</label>
+                        <label for="f-effort">Mức suy luận</label>
                         <select id="f-effort" name="reasoning_effort" class="input-well">
-                            <option value="low">low (nhanh, tiết kiệm Neurons)</option>
-                            <option value="medium">medium (cân bằng)</option>
-                            <option value="high">high (suy luận sâu)</option>
+                            <option value="low">low — nhanh, tiết kiệm quota</option>
+                            <option value="medium">medium — cân bằng</option>
+                            <option value="high">high — suy luận sâu</option>
                         </select>
                     </div>
 
@@ -1285,21 +1324,51 @@
                         <span class="f-hint">Nhập 0 để không giới hạn</span>
                     </div>
 
-                    <div class="f-group full">
-                        <label for="f-prompt">System Prompt riêng cho website</label>
-                        <textarea id="f-prompt" name="system_prompt" class="input-well" placeholder="Ví dụ: Bạn là tư vấn viên của Shop Cà Phê A, trả lời ngắn gọn và lịch sự bằng tiếng Việt."></textarea>
-                    </div>
-
                     <div class="f-group full" style="flex-direction:row;flex-wrap:wrap;gap:20px;">
                         <label class="check-row">
                             <input type="checkbox" id="f-localhost" name="allow_localhost" value="1" checked>
-                            <span>Cho phép nhúng thử trên localhost / 127.0.0.1</span>
+                            <span>Cho phép test trên localhost / 127.0.0.1</span>
                         </label>
                         <label class="check-row" id="active-row" style="display:none">
                             <input type="checkbox" id="f-active" name="is_active" value="1" checked>
                             <span>Đang bật hoạt động</span>
                         </label>
                     </div>
+
+                    <details class="f-advanced" id="f-advanced">
+                        <summary>Tùy chỉnh hiển thị khi nhúng độc lập (tùy chọn)</summary>
+                        <div class="f-advanced-grid">
+                            <div class="f-group">
+                                <label for="f-bot-name">Tên Bot hiển thị</label>
+                                <input id="f-bot-name" type="text" name="bot_name" class="input-well" value="Trợ lý AI" oninput="syncPreview()">
+                            </div>
+
+                            <div class="f-group">
+                                <label for="f-color">Màu chủ đạo</label>
+                                <input id="f-color" type="color" name="primary_color" class="input-well" value="#2563eb" oninput="syncPreview()">
+                                <div class="swatch-row">
+                                    <button type="button" class="swatch-btn" style="background:#2563eb" title="#2563eb" onclick="setBrandPreset('#2563eb')"></button>
+                                    <button type="button" class="swatch-btn" style="background:#10b981" title="#10b981" onclick="setBrandPreset('#10b981')"></button>
+                                    <button type="button" class="swatch-btn" style="background:#f59e0b" title="#f59e0b" onclick="setBrandPreset('#f59e0b')"></button>
+                                    <button type="button" class="swatch-btn" style="background:#e11d48" title="#e11d48" onclick="setBrandPreset('#e11d48')"></button>
+                                    <button type="button" class="swatch-btn" style="background:#8b5cf6" title="#8b5cf6" onclick="setBrandPreset('#8b5cf6')"></button>
+                                </div>
+                            </div>
+
+                            <div class="f-group full">
+                                <label for="f-welcome">Lời chào đầu</label>
+                                <input id="f-welcome" type="text" name="welcome_message" class="input-well" value="Xin chào! Tôi có thể giúp gì cho bạn hôm nay?" oninput="syncPreview()">
+                            </div>
+
+                            <div class="f-group">
+                                <label for="f-position">Vị trí nút chat</label>
+                                <select id="f-position" name="position" class="input-well">
+                                    <option value="bottom-right">Góc phải dưới</option>
+                                    <option value="bottom-left">Góc trái dưới</option>
+                                </select>
+                            </div>
+                        </div>
+                    </details>
                 </div>
 
                 <div class="modal-footer">
@@ -1362,32 +1431,38 @@
             });
         }
 
+        function setBrandPreset(color) {
+            document.getElementById('f-color').value = color;
+            syncPreview();
+        }
+
         function syncPreview() {
+            var color = document.getElementById('f-color').value || '#2563eb';
             document.getElementById('pv-hdr').textContent = document.getElementById('f-bot-name').value || 'Trợ lý AI';
-            document.getElementById('pv-hdr').style.background = document.getElementById('f-color').value || '#2563eb';
+            document.getElementById('pv-hdr').style.background = color;
             document.getElementById('pv-welcome').textContent = document.getElementById('f-welcome').value || 'Xin chào!';
         }
 
         function openCreateModal() {
             document.getElementById('modal-title').textContent = 'Tạo Key CDN mới';
-            document.getElementById('modal-desc').textContent = 'Cấp mã nhúng cho một website, giới hạn domain được phép gọi và tùy chỉnh giao diện khung chat.';
+            document.getElementById('modal-desc').textContent = 'Cấp mã nhúng dán thẳng vào website hoặc FE, sử dụng pool Cloudflare + Groq của server này.';
             document.getElementById('modal-submit').textContent = 'Tạo Key CDN';
             form.action = @json(route('admin.widgets.store'));
             document.getElementById('form-method').value = 'POST';
             document.getElementById('active-row').style.display = 'none';
+            document.getElementById('f-advanced').open = false;
 
             document.getElementById('f-name').value = '';
             document.getElementById('f-domains').value = '';
+            document.getElementById('f-prompt').value = '';
+            document.getElementById('f-effort').value = 'low';
+            document.getElementById('f-limit').value = '500';
+            document.getElementById('f-localhost').checked = true;
+            document.getElementById('f-active').checked = true;
             document.getElementById('f-bot-name').value = 'Trợ lý AI';
             document.getElementById('f-color').value = '#2563eb';
             document.getElementById('f-welcome').value = 'Xin chào! Tôi có thể giúp gì cho bạn hôm nay?';
-            document.getElementById('f-placeholder').value = 'Nhập câu hỏi của bạn...';
             document.getElementById('f-position').value = 'bottom-right';
-            document.getElementById('f-effort').value = 'low';
-            document.getElementById('f-limit').value = '500';
-            document.getElementById('f-prompt').value = '';
-            document.getElementById('f-localhost').checked = true;
-            document.getElementById('f-active').checked = true;
 
             syncPreview();
             modal.showModal();
@@ -1395,24 +1470,24 @@
 
         function openEditModal(w) {
             document.getElementById('modal-title').textContent = 'Sửa cấu hình: ' + w.name;
-            document.getElementById('modal-desc').textContent = 'Cập nhật domain whitelist, màu sắc, prompt hoặc giới hạn câu hỏi mỗi ngày.';
+            document.getElementById('modal-desc').textContent = 'Cập nhật domain được phép, prompt AI hoặc giới hạn câu hỏi trong ngày.';
             document.getElementById('modal-submit').textContent = 'Lưu thay đổi';
             form.action = @json(url('/admin/widgets')) + '/' + w.id;
             document.getElementById('form-method').value = 'PUT';
             document.getElementById('active-row').style.display = 'flex';
+            document.getElementById('f-advanced').open = false;
 
             document.getElementById('f-name').value = w.name || '';
             document.getElementById('f-domains').value = w.allowed_domains || '';
-            document.getElementById('f-bot-name').value = w.bot_name || 'Trợ lý AI';
-            document.getElementById('f-color').value = w.primary_color || '#2563eb';
-            document.getElementById('f-welcome').value = w.welcome_message || '';
-            document.getElementById('f-placeholder').value = w.placeholder_text || '';
-            document.getElementById('f-position').value = w.position || 'bottom-right';
+            document.getElementById('f-prompt').value = w.system_prompt || '';
             document.getElementById('f-effort').value = w.reasoning_effort || 'low';
             document.getElementById('f-limit').value = w.daily_limit ?? 500;
-            document.getElementById('f-prompt').value = w.system_prompt || '';
             document.getElementById('f-localhost').checked = !!w.allow_localhost;
             document.getElementById('f-active').checked = !!w.is_active;
+            document.getElementById('f-bot-name').value = w.bot_name || 'Trợ lý AI';
+            document.getElementById('f-color').value = w.primary_color || '#2563eb';
+            document.getElementById('f-welcome').value = w.welcome_message || 'Xin chào! Tôi có thể giúp gì cho bạn hôm nay?';
+            document.getElementById('f-position').value = w.position === 'bottom-left' ? 'bottom-left' : 'bottom-right';
 
             syncPreview();
             modal.showModal();

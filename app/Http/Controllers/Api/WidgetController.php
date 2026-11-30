@@ -105,6 +105,7 @@ class WidgetController extends Controller
         return response()->json([
             'reply' => $reply,
             'model' => $result['data']['model'] ?? config('cloudflare.default_model'),
+            'pool_key' => $result['key_name'] ?? null,
             'usage' => $result['data']['usage'] ?? null,
         ]);
     }

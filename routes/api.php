@@ -39,3 +39,6 @@ Route::middleware('auth:sanctum')->group(function () {
 
     Route::get('/pool/status', [PoolController::class, 'status']);
 });
+
+Route::prefix('v1')->group(base_path('routes/v1.php'));
+Route::prefix('v1beta')->group(base_path('routes/v1beta.php'));

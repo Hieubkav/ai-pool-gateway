@@ -11,6 +11,7 @@ class WidgetClient extends Model
     protected $fillable = [
         'name',
         'site_code',
+        'widget_id',
         'allowed_domains',
         'allow_localhost',
         'bot_name',
@@ -18,6 +19,7 @@ class WidgetClient extends Model
         'placeholder_text',
         'primary_color',
         'position',
+        'chatbox_config',
         'system_prompt',
         'reasoning_effort',
         'daily_limit',
@@ -30,6 +32,7 @@ class WidgetClient extends Model
     {
         return [
             'allow_localhost' => 'boolean',
+            'chatbox_config' => 'array',
             'daily_limit' => 'integer',
             'is_active' => 'boolean',
             'request_count' => 'integer',
@@ -45,6 +48,105 @@ class WidgetClient extends Model
     public function requestLogs(): HasMany
     {
         return $this->hasMany(CfRequestLog::class);
+    }
+
+    public function chats(): HasMany
+    {
+        return $this->hasMany(Chat::class);
+    }
+
+    /**
+     * Resolve the public widget identifier exposed in embed scripts.
+     */
+    public function resolvedWidgetId(): string
+    {
+        $configured = trim((string) $this->widget_id);
+        if ($configured !== '') {
+            return $configured;
+        }
+
+        $slug = Str::slug($this->name);
+
+        return $slug !== '' ? $slug : 'widget-'.$this->id;
+    }
+
+    /**
+     * Normalized default Satek chatbox payload compatible with CDN mapChatboxToWidgetConfig.
+     *
+     * @return array<string, mixed>
+     */
+    public static function defaultChatboxConfig(): array
+    {
+        return [
+            'brandColor' => '#3b82f6',
+            'secondaryColor' => '#8b5cf6',
+            'headerColor' => '#1e293b',
+            'position' => 'bottom_right',
+            'assistantName' => 'Trợ lý AI',
+            'avatarUrl' => '',
+            'welcomeMessage' => 'Xin chào! Tôi có thể giúp gì cho bạn hôm nay?',
+            'subtitle' => 'Sẵn sàng hỗ trợ 24/7',
+            'inputPlaceholder' => 'Nhập câu hỏi của bạn...',
+            'tooltipText' => 'Bạn cần tư vấn? Chat ngay với AI!',
+            'tooltipDelaySeconds' => 5,
+            'bottom' => 20,
+            'left' => 20,
+            'right' => 20,
+            'suggestions' => [],
+            'autoOpenAfter5s' => false,
+            'persistSession' => true,
+            'zalo' => '',
+            'messenger' => '',
+            'aiErrorBehavior' => 'phone',
+            'aiErrorMessage' => 'Hiện trợ lý AI chưa trả lời được. Bạn vui lòng để lại số điện thoại, nhân viên sẽ liên hệ lại.',
+            'showSearch' => false,
+            'autoResumeBot' => false,
+            'autoResumeBotMinutes' => 5,
+            'showSenderLabels' => true,
+            'staffLabel' => 'Nhân viên tư vấn',
+        ];
+    }
+
+    /**
+     * Build merged Satek-compatible chatbox configuration for /v1/shared/chats/config and /admin.
+     *
+     * @return array<string, mixed>
+     */
+    public function resolvedChatboxConfig(): array
+    {
+        $stored = is_array($this->chatbox_config) ? $this->chatbox_config : [];
+        $legacyPosition = $this->position === 'bottom-left' ? 'bottom_left' : 'bottom_right';
+
+        $merged = array_merge(
+            self::defaultChatboxConfig(),
+            [
+                'brandColor' => $this->primary_color ?: '#3b82f6',
+                'position' => $legacyPosition,
+                'assistantName' => $this->bot_name ?: 'Trợ lý AI',
+                'welcomeMessage' => $this->welcome_message ?: 'Xin chào! Tôi có thể giúp gì cho bạn hôm nay?',
+                'inputPlaceholder' => $this->placeholder_text ?: 'Nhập câu hỏi của bạn...',
+            ],
+            $stored,
+        );
+
+        $merged['suggestions'] = array_values(array_filter(
+            array_map(fn ($item) => is_string($item) ? trim($item) : '', (array) ($merged['suggestions'] ?? [])),
+            fn (string $item) => $item !== '',
+        ));
+        $merged['tooltipDelaySeconds'] = max(0, (int) ($merged['tooltipDelaySeconds'] ?? 10));
+        $merged['bottom'] = max(0, (int) ($merged['bottom'] ?? 20));
+        $merged['left'] = max(0, (int) ($merged['left'] ?? 20));
+        $merged['right'] = max(0, (int) ($merged['right'] ?? 20));
+        $merged['autoOpenAfter5s'] = (bool) ($merged['autoOpenAfter5s'] ?? false);
+        $merged['persistSession'] = array_key_exists('persistSession', $merged) ? (bool) $merged['persistSession'] : true;
+        $merged['showSearch'] = (bool) ($merged['showSearch'] ?? false);
+        $merged['autoResumeBot'] = (bool) ($merged['autoResumeBot'] ?? false);
+        $merged['autoResumeBotMinutes'] = max(1, (int) ($merged['autoResumeBotMinutes'] ?? 5));
+        $merged['showSenderLabels'] = array_key_exists('showSenderLabels', $merged) ? (bool) $merged['showSenderLabels'] : true;
+        $merged['aiErrorBehavior'] = ($merged['aiErrorBehavior'] ?? 'phone') === 'message' ? 'message' : 'phone';
+        $merged['position'] = ($merged['position'] ?? 'bottom_right') === 'bottom_left' ? 'bottom_left' : 'bottom_right';
+
+        return $merged;
     }
 
     /**
@@ -68,15 +170,24 @@ class WidgetClient extends Model
             return true;
         }
 
-        foreach ($patterns as $pattern) {
-            if ($pattern === $host) {
-                return true;
-            }
+        $hostVariants = [$host];
+        if (str_starts_with($host, 'www.')) {
+            $hostVariants[] = substr($host, 4);
+        } else {
+            $hostVariants[] = 'www.'.$host;
+        }
 
-            if (str_starts_with($pattern, '*.')) {
-                $base = substr($pattern, 2);
-                if ($host === $base || str_ends_with($host, '.'.$base)) {
+        foreach ($patterns as $pattern) {
+            foreach ($hostVariants as $candidate) {
+                if ($pattern === $candidate) {
                     return true;
+                }
+
+                if (str_starts_with($pattern, '*.')) {
+                    $base = substr($pattern, 2);
+                    if ($candidate === $base || str_ends_with($candidate, '.'.$base)) {
+                        return true;
+                    }
                 }
             }
         }

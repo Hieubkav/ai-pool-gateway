@@ -79,6 +79,8 @@ return [
 
     'default_reasoning_effort' => env('CF_AI_DEFAULT_REASONING_EFFORT', 'low'),
 
+    'default_max_tokens' => (int) env('CF_AI_DEFAULT_MAX_TOKENS', 2048),
+
     'timeout' => (int) env('CF_AI_TIMEOUT', 60),
 
     'max_retries' => (int) env('CF_AI_MAX_RETRIES', 3),
