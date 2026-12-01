@@ -848,10 +848,14 @@
         @php
             $diag = $localAi['diagnostics'];
             $vietnixInstallCmd = "mkdir -p storage/app/local-ai/bin storage/app/local-ai/models storage/app/local-ai/tmp && \\\n"
-                ."ASSET=$(curl -fsSL 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=5' | /opt/alt/python311/bin/python3 -c 'import sys,json; print(next(a[\"browser_download_url\"] for r in json.load(sys.stdin) for a in r.get(\"assets\",[]) if a[\"name\"].endswith(\"-bin-ubuntu-x64.tar.gz\") and \"cuda\" not in a[\"name\"] and \"vulkan\" not in a[\"name\"] and \"rocm\" not in a[\"name\"] and \"sycl\" not in a[\"name\"] and \"openvino\" not in a[\"name\"] and \"zdnn\" not in a[\"name\"]))') && \\\n"
-                ."curl -fL -o storage/app/local-ai/tmp/llama.tar.gz \"\$ASSET\" && tar -xzf storage/app/local-ai/tmp/llama.tar.gz -C storage/app/local-ai/bin && rm -f storage/app/local-ai/tmp/llama.tar.gz && \\\n"
-                ."ln -sf \"\$(find storage/app/local-ai/bin -name llama-cli -type f | head -n 1)\" storage/app/local-ai/bin/llama-cli && \\\n"
-                ."chmod +x storage/app/local-ai/bin/llama-cli && \\\n"
+                ."cd storage/app/local-ai/tmp && \\\n"
+                ."curl -fsSL -o cmake.tar.gz https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-linux-x86_64.tar.gz && \\\n"
+                ."mkdir -p cmake && tar -xzf cmake.tar.gz -C cmake --strip-components=1 && rm -f cmake.tar.gz && \\\n"
+                ."git clone --depth 1 https://github.com/ggml-org/llama.cpp.git src && \\\n"
+                ."./cmake/bin/cmake -S src -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=ON -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX512=ON && \\\n"
+                ."./cmake/bin/cmake --build build --target llama-cli -j 2 && \\\n"
+                ."cp build/bin/llama-cli ../bin/llama-cli && chmod +x ../bin/llama-cli && \\\n"
+                ."cd ../../../.. && rm -rf storage/app/local-ai/tmp/* && \\\n"
                 ."curl -fL -o storage/app/local-ai/models/model.gguf https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf";
         @endphp
         <section class="card" id="local-ai-section">

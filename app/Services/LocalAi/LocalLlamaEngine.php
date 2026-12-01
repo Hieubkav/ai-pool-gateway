@@ -38,14 +38,15 @@ class LocalLlamaEngine
         $parsed = $this->parser->parse($messages, $defaultKnowledge);
         $query = trim($parsed['latest_user_message']);
         $ranked = $this->rag->rankMatches($query, $parsed);
-        $prompt = $this->buildCompactPrompt($parsed, $ranked, $query);
+        $systemPrompt = $this->buildSystemPrompt($parsed);
+        $userPrompt = $this->buildUserPrompt($ranked, $query);
 
         $bin = $diag['binary_path'];
         $model = $diag['model_path'];
         $threads = max(1, min(8, (int) config('cloudflare.local_llama_threads', 2)));
         $ctx = max(256, min(4096, (int) config('cloudflare.local_llama_ctx', 1024)));
         $maxTokens = max(32, min(1024, (int) config('cloudflare.local_llama_max_tokens', 220)));
-        $timeout = max(5, min(120, (int) config('cloudflare.local_llama_timeout', 25)));
+        $timeout = max(5, min(180, (int) config('cloudflare.local_llama_timeout', 60)));
 
         $safeTmp = storage_path('app/local-ai/tmp');
         File::ensureDirectoryExists($safeTmp);
@@ -55,23 +56,38 @@ class LocalLlamaEngine
         $existingLd = (string) getenv('LD_LIBRARY_PATH');
         $ldPath = $existingLd !== '' ? $binDir.PATH_SEPARATOR.$existingLd : $binDir;
 
+        $env = [
+            'TMPDIR' => $safeTmp,
+            'LD_LIBRARY_PATH' => $ldPath,
+            'OMP_NUM_THREADS' => (string) $threads,
+        ];
+
+        $capShim = $this->findCap2CpuShim($bin, $binDir);
+        if ($capShim !== null) {
+            $existingPreload = (string) getenv('LD_PRELOAD');
+            $env['LD_PRELOAD'] = $existingPreload !== '' ? $capShim.PATH_SEPARATOR.$existingPreload : $capShim;
+        }
+
         $command = [
             $realBin,
             '-m', $model,
-            '-p', $prompt,
+            '-sys', $systemPrompt,
+            '-p', $userPrompt,
+            '--temp', '0.2',
             '-t', (string) $threads,
+            '-tb', (string) $threads,
             '-c', (string) $ctx,
             '-n', (string) $maxTokens,
-            '--single-turn',
+            '-st',
+            '--no-warmup',
             '--no-display-prompt',
+            '--no-show-timings',
+            '--simple-io',
             '--log-disable',
         ];
 
         try {
-            $process = new Process($command, $binDir, [
-                'TMPDIR' => $safeTmp,
-                'LD_LIBRARY_PATH' => $ldPath,
-            ]);
+            $process = new Process($command, $binDir, $env);
             $process->setTimeout((float) $timeout);
             $process->run();
 
@@ -86,12 +102,21 @@ class LocalLlamaEngine
                 ];
             }
 
-            $output = $this->cleanOutput($process->getOutput());
+            $output = $this->cleanOutput($process->getOutput(), $userPrompt);
             if ($output === '') {
                 return [
                     'ok' => false,
                     'text' => '',
                     'error' => 'llama-cli returned empty output.',
+                    'duration_ms' => $this->elapsedMs($startedAt),
+                ];
+            }
+
+            if (preg_match('/[\x{4E00}-\x{9FFF}]{2,}/u', $output)) {
+                return [
+                    'ok' => false,
+                    'text' => '',
+                    'error' => 'llama-cli output leaked non-Vietnamese CJK text.',
                     'duration_ms' => $this->elapsedMs($startedAt),
                 ];
             }
@@ -120,41 +145,83 @@ class LocalLlamaEngine
     }
 
     /**
-     * Compress Satek system instructions + top retrieved snippets so 2-vCPU prompt eval stays fast.
+     * Keep system framing factual and Vietnamese-strict so tiny 0.5B models avoid refusal/CJK drift.
      *
      * @param  array<string, mixed>  $parsed
+     */
+    private function buildSystemPrompt(array $parsed): string
+    {
+        return "Bạn là Trợ lý AI hữu ích ({$parsed['role']}). Bắt buộc chỉ viết 100% tiếng Việt, tuyệt đối không dùng chữ Hán/Trung Quốc. Dùng đúng thông tin trong tài liệu để trả lời ngắn gọn, lịch sự, xưng {$parsed['bot_pronoun']} và gọi khách là {$parsed['user_pronoun']}.";
+    }
+
+    /**
+     * Compress top retrieved Satek Q&A / KB snippets alongside the latest query for fast 2-vCPU eval.
+     *
      * @param  array{qna: list<array{question: string, answer: string, score: float}>, chunks: list<array{source: string, title: string, content: string, score: float}>}  $ranked
      */
-    private function buildCompactPrompt(array $parsed, array $ranked, string $query): string
+    private function buildUserPrompt(array $ranked, string $query): string
     {
-        $lines = [
-            "Bạn là {$parsed['role']}. Xưng hô: {$parsed['dialogue_tone']}.",
-            'Trả lời ngắn gọn, lịch sự bằng tiếng Việt (Markdown). Chỉ dùng dữ liệu dưới đây nếu có.',
-        ];
-
+        $parts = [];
         $contextParts = [];
+
         if (isset($ranked['qna'][0])) {
             $qa = $ranked['qna'][0];
-            $contextParts[] = "Q&A: {$qa['question']} => {$qa['answer']}";
+            $contextParts[] = "- {$qa['question']}: {$qa['answer']}";
         }
         if (isset($ranked['chunks'][0])) {
             $chunk = $ranked['chunks'][0];
-            $contextParts[] = "{$chunk['title']}: ".mb_substr($chunk['content'], 0, 750);
+            $contextParts[] = $chunk['title'].":\n".mb_substr($chunk['content'], 0, 750);
         }
 
         if ($contextParts !== []) {
-            $lines[] = "Dữ liệu tham khảo:\n".implode("\n", $contextParts);
+            $parts[] = "Tài liệu tham khảo:\n".implode("\n", $contextParts);
         }
 
-        $lines[] = 'Khách hàng: '.($query !== '' ? $query : 'Xin chào');
-        $lines[] = 'Trợ lý:';
+        $parts[] = 'Câu hỏi của khách: '.($query !== '' ? $query : 'Xin chào');
 
-        return implode("\n\n", $lines);
+        return implode("\n\n", $parts);
     }
 
-    private function cleanOutput(string $raw): string
+    private function findCap2CpuShim(string $configuredBin, string $realBinDir): ?string
     {
-        $clean = str_replace(["\r\n", "\r"], "\n", trim($raw));
+        $candidates = [
+            dirname($configuredBin).DIRECTORY_SEPARATOR.'libcap2cpu.so',
+            $realBinDir.DIRECTORY_SEPARATOR.'libcap2cpu.so',
+        ];
+
+        foreach ($candidates as $path) {
+            if (is_file($path)) {
+                return realpath($path) ?: $path;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Strip llama-cli 1.1.0-dev interactive banner, echoed prompt, timings block, and Exiting footer.
+     */
+    public function cleanOutput(string $raw, string $userPrompt = ''): string
+    {
+        $clean = str_replace(["\r\n", "\r"], "\n", $raw);
+
+        if ($userPrompt !== '') {
+            $normPrompt = str_replace(["\r\n", "\r"], "\n", trim($userPrompt));
+            $needle = "\n> ".$normPrompt."\n";
+            $pos = strrpos($clean, $needle);
+            if ($pos !== false) {
+                $clean = substr($clean, $pos + strlen($needle));
+            } else {
+                $posPlain = strrpos($clean, $normPrompt);
+                if ($posPlain !== false) {
+                    $clean = substr($clean, $posPlain + strlen($normPrompt));
+                }
+            }
+        }
+
+        $clean = preg_replace('/^.*?available commands:.*?\/glob\b[^\n]*\n+/su', '', $clean) ?? $clean;
+        $clean = preg_replace('/\n+\[\s*Prompt:\s*[\d.]+\s*t\/s.*$/su', '', $clean) ?? $clean;
+        $clean = preg_replace('/\n+Exiting\.{0,3}\s*$/u', '', $clean) ?? $clean;
         $clean = preg_replace('/\n+>\s*$/u', '', $clean) ?? $clean;
 
         return trim($clean);

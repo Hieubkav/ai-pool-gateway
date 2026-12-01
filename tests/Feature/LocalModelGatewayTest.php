@@ -6,6 +6,7 @@ use App\Models\CfKey;
 use App\Models\User;
 use App\Services\Cloudflare\CfKeyPoolService;
 use App\Services\LocalAi\LocalAiSettingsService;
+use App\Services\LocalAi\LocalLlamaEngine;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -355,5 +356,16 @@ EOT;
         $this->assertTrue(mb_check_encoding($content, 'UTF-8'));
         $this->assertStringContainsString('vĩnh viễn', $content);
         $this->assertStringContainsString('4.900.000đ', $content);
+    }
+
+    public function test_llama_clean_output_strips_interactive_banner_prompt_echo_and_footer(): void
+    {
+        $engine = app(LocalLlamaEngine::class);
+        $prompt = "Tài liệu:\n- Web0: 99k\n\nCâu hỏi của khách: có web k";
+        $raw = "Loading model...\n\n▄▄ ▄▄\nbuild: b1\navailable commands:\n  /glob <pattern> add files\n\n> {$prompt}\nChào anh/chị, Satek có gói **Web0** chỉ 99k/tháng ạ.\n\n[ Prompt: 101.7 t/s | Generation: 19.1 t/s ]\n\nExiting...\n";
+
+        $cleaned = $engine->cleanOutput($raw, $prompt);
+
+        $this->assertSame('Chào anh/chị, Satek có gói **Web0** chỉ 99k/tháng ạ.', $cleaned);
     }
 }
