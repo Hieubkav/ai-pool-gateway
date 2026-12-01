@@ -76,6 +76,7 @@ class LocalLlamaEngine
             '-sys', $systemPrompt,
             '-p', $userPrompt,
             '--temp', '0.2',
+            '--repeat-penalty', '1.12',
             '-t', (string) $threads,
             '-tb', (string) $threads,
             '-c', (string) $ctx,
@@ -147,7 +148,7 @@ class LocalLlamaEngine
     }
 
     /**
-     * Put Vietnamese instructions + compact RAG snippets into -sys so -p stays short and never echoes truncated docs.
+     * Put Vietnamese instructions + compact RAG snippets into -sys so -p stays a clean user turn without prompt echoes.
      *
      * @param  array<string, mixed>  $parsed
      * @param  array{qna: list<array{question: string, answer: string, score: float}>, chunks: list<array{source: string, title: string, content: string, score: float}>}  $ranked
@@ -155,8 +156,8 @@ class LocalLlamaEngine
     private function buildSystemPrompt(array $parsed, array $ranked): string
     {
         $lines = [
-            "Bạn là Trợ lý AI hữu ích ({$parsed['role']}).",
-            "Bắt buộc chỉ viết 100% tiếng Việt (tuyệt đối không viết chữ Hán/Trung Quốc). Dùng đúng thông tin trong Tài liệu bên dưới để trả lời câu hỏi của khách ngắn gọn, rõ ràng, xưng {$parsed['bot_pronoun']} và gọi khách là {$parsed['user_pronoun']}.",
+            "Bạn là {$parsed['role']}.",
+            "Bắt buộc chỉ trả lời 100% tiếng Việt (không viết chữ Hán, không lặp lại câu hỏi). Dựa đúng thông tin trong Tài liệu bên dưới để trả lời ngắn gọn, rõ ràng, nêu đúng giá nếu có, xưng {$parsed['bot_pronoun']} và gọi khách là {$parsed['user_pronoun']}.",
         ];
 
         $contextParts = [];
@@ -166,7 +167,7 @@ class LocalLlamaEngine
         }
         if (isset($ranked['chunks'][0])) {
             $chunk = $ranked['chunks'][0];
-            $contextParts[] = $chunk['title'].":\n".mb_substr($chunk['content'], 0, 850);
+            $contextParts[] = $chunk['title'].":\n".$this->clipOnLineBoundary($chunk['content'], 1050);
         }
 
         if ($contextParts !== []) {
@@ -178,9 +179,23 @@ class LocalLlamaEngine
 
     private function buildUserPrompt(string $query): string
     {
-        $safeQuery = $query !== '' ? mb_substr($query, 0, 260) : 'Xin chào';
+        return $query !== '' ? mb_substr($query, 0, 260) : 'Xin chào';
+    }
 
-        return 'Câu hỏi của khách: '.$safeQuery;
+    private function clipOnLineBoundary(string $text, int $maxLength): string
+    {
+        $trimmed = trim($text);
+        if (mb_strlen($trimmed, 'UTF-8') <= $maxLength) {
+            return $trimmed;
+        }
+
+        $slice = mb_substr($trimmed, 0, $maxLength, 'UTF-8');
+        $lastNewline = strrpos($slice, "\n");
+        if ($lastNewline !== false && $lastNewline > (int) ($maxLength * 0.4)) {
+            return trim(substr($slice, 0, $lastNewline));
+        }
+
+        return trim($slice);
     }
 
     private function findCap2CpuShim(string $configuredBin, string $realBinDir): ?string
@@ -233,6 +248,7 @@ class LocalLlamaEngine
         $clean = preg_replace('/\n+\[\s*Prompt:\s*[\d.]+\s*t\/s.*$/su', '', $clean) ?? $clean;
         $clean = preg_replace('/\n+Exiting\.{0,3}\s*$/u', '', $clean) ?? $clean;
         $clean = preg_replace('/\n+>\s*$/u', '', $clean) ?? $clean;
+        $clean = preg_replace('/^(?:Trả lời(?:\s+ngắn gọn)?|Trợ lý(?:\s+AI)?)\s*:\s*/ui', '', trim($clean)) ?? $clean;
 
         return trim($clean);
     }

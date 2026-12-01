@@ -9,6 +9,7 @@ class LeadAndSummaryExtractor
         'gi', 'sao', 'nao', 'bao nhieu', 'tu van', 'ho tro', 'gia', 'goi',
         'dich vu', 'website', 'web', 'crm', 'hosting', 'ten', 'khach', 'ban',
         'minh', 'toi', 'em', 'anh', 'chi', 'shop', 'admin', 'bot', 'ai', 'satek',
+        'mien', 'domain', 'cong', 'ty', 'san', 'pham', 'hang', 'tai', 'khoan', 'dn',
     ];
 
     public function __construct(private readonly VietnameseTextHelper $text) {}
@@ -47,6 +48,7 @@ class LeadAndSummaryExtractor
         $patterns = [
             '/(?:tên\s+(?:của\s+)?(?:mình|tôi|em|anh|chị|khách)\s*(?:là|:)|họ\s*(?:và\s*)?tên\s*(?:là|:)|(?:mình|tôi|em)\s+tên(?:\s+là)?)\s+([^\d,.!?\n;:]{2,40})/ui',
             '/(?:^|[,.!?]\s*)(?:mình|tôi|em)\s+là\s+([^\d,.!?\n;:]{2,35})/ui',
+            '/(?:^|[,.!?]\s*|\b(?:chào|alo|shop|ad|bạn|em|anh|chị)\s*,?\s*)tên(?:\s+là)?\s+([^\d,.!?\n;:]{2,35})/ui',
         ];
 
         foreach ($patterns as $pattern) {

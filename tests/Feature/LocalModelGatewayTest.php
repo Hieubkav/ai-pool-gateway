@@ -368,4 +368,73 @@ EOT;
 
         $this->assertSame('Chào anh/chị, Satek có gói **Web0** chỉ 99k/tháng ạ.', $cleaned);
     }
+
+    public function test_short_tu_van_web_query_with_name_extracts_name_and_ranks_web_above_contact(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config(['cloudflare.pool_strategy' => 'local_only']);
+
+        $prompt = "Bạn là Trợ lý AI chính thức của CÔNG TY TNHH SATEK (https://satek.vn). Tư vấn chính xác.\n\n"
+            ."# CÔNG TY & LIÊN HỆ\n"
+            ."- Hotline: 0933.902.502 | Zalo: 0933902502 | Email: contact@satek.vn\n\n"
+            ."# BẢNG GIÁ & DỊCH VỤ (satek.vn)\n"
+            ."4. THIẾT KẾ WEB, LANDING PAGE & WEB APP:\n"
+            ."• Web0: 99k/tháng | Web Giới thiệu: 4.900.000đ.\n";
+
+        $res = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'messages' => [
+                ['role' => 'system', 'content' => $prompt],
+                ['role' => 'user', 'content' => 'chào shop, tên Hùng 0912345678 tư vấn web'],
+            ],
+            'response_format' => [
+                'type' => 'json_schema',
+                'json_schema' => [
+                    'name' => 'chat_response',
+                    'schema' => [
+                        'type' => 'object',
+                        'properties' => [
+                            'reply' => ['type' => 'string'],
+                            'name' => ['type' => 'string'],
+                            'phone' => ['type' => 'string'],
+                            'summary' => ['type' => 'string'],
+                        ],
+                        'required' => ['reply'],
+                    ],
+                ],
+            ],
+        ])->assertOk();
+
+        $json = json_decode((string) $res->json('choices.0.message.content'), true);
+        $this->assertSame('Hùng', $json['name']);
+        $this->assertSame('0912345678', $json['phone']);
+        $this->assertStringContainsString('Web0', (string) $json['reply']);
+        $this->assertStringNotContainsString('Đã phản hồi: CÔNG TY & LIÊN HỆ', (string) $json['summary']);
+
+        $domainRes = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'messages' => [
+                ['role' => 'system', 'content' => $prompt],
+                ['role' => 'user', 'content' => 'cho hỏi tên miền .vn giá sao'],
+            ],
+            'response_format' => [
+                'type' => 'json_schema',
+                'json_schema' => [
+                    'name' => 'chat_response',
+                    'schema' => [
+                        'type' => 'object',
+                        'properties' => [
+                            'reply' => ['type' => 'string'],
+                            'name' => ['type' => 'string'],
+                        ],
+                        'required' => ['reply'],
+                    ],
+                ],
+            ],
+        ])->assertOk();
+
+        $domainJson = json_decode((string) $domainRes->json('choices.0.message.content'), true);
+        $this->assertNull($domainJson['name']);
+    }
 }

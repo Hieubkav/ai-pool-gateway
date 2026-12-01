@@ -39,13 +39,15 @@ class VietnameseTextHelper
         'la', 'cua', 'va', 'cho', 'voi', 'thi', 'ma', 'a', 'nha', 'nhe',
         'oi', 'da', 'vang', 'ah', 'uhm', 'minh', 'toi', 'ban', 'em', 'anh',
         'chi', 'shop', 'ad', 'vay', 'nay', 'kia', 'do', 'co', 'duoc', 'khong',
-        'ko', 'k', 'giup', 'voi', 'nhe', 'ne', 'dc', 'duoc', 'the', 'nao',
+        'ko', 'k', 'giup', 'ne', 'dc', 'the', 'nao', 'chao', 'hello', 'hi',
+        'alo', 'xin', 'ten', 'tu', 'van', 'hoi', 'can', 'muon', 'tim', 'xem',
+        'biet', 'nho',
     ];
 
     /** @var list<list<string>> */
     private const SYNONYM_GROUPS = [
         ['gia', 'chi phi', 'bang gia', 'bao gia', 'phi', 'tien', 'gia ca', 'goi'],
-        ['lien he', 'hotline', 'sdt', 'dien thoai', 'zalo', 'email', 'tu van'],
+        ['lien he', 'hotline', 'sdt', 'dien thoai', 'zalo', 'email'],
         ['dang ky', 'mua', 'dat hang', 'su dung', 'trien khai', 'dung thu'],
         ['bao hanh', 'ho tro', 'support', 'cham soc', 'khac phuc', 'sua'],
         ['tinh nang', 'chuc nang', 'uu diem', 'giai phap', 'dich vu'],

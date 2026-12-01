@@ -270,6 +270,10 @@ class SatekPromptParser
 
         $flush();
 
+        if (count($chunks) > 1 && $chunks[0]['title'] === $source && preg_match('/^\s*Bạn là\b/ui', $chunks[0]['content'])) {
+            array_shift($chunks);
+        }
+
         return $chunks;
     }
 
@@ -331,8 +335,11 @@ class SatekPromptParser
 
     private function matchUncolonizedRole(string $text): string
     {
-        if (preg_match('/^\s*Bạn là\s+([^\r\n.]{3,90})/mu', $text, $m)) {
-            return trim(preg_replace('/\s*\(https?:\/\/[^)]+\)/u', '', $m[1]) ?? $m[1]);
+        if (preg_match('/^\s*Bạn là\s+([^\r\n]{3,160})/mu', $text, $m)) {
+            $clean = trim(preg_replace('/\s*\(https?:\/\/[^)]+\)/u', '', $m[1]) ?? $m[1]);
+            $sentence = preg_split('/\.\s+/u', $clean, 2)[0] ?? $clean;
+
+            return trim(mb_substr($sentence, 0, 90), " \t\n\r\0\x0B.");
         }
 
         return '';
