@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Services\Cloudflare\CfKeyPoolService;
 use App\Services\LocalAi\LocalAiSettingsService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
@@ -264,6 +265,11 @@ EOT;
             'default_knowledge' => "# Bảng giá tên miền\nTên miền .vn phí đăng ký 750.000đ/năm tại VitraSau.",
         ])->assertRedirect('/admin');
 
+        $this->assertSame('local_only', app(CfKeyPoolService::class)->activeStrategy());
+        $this->assertStringContainsString('750.000đ', app(LocalAiSettingsService::class)->defaultKnowledge());
+
+        // Clearing runtime cache must NOT erase DB-persisted gateway settings
+        Cache::flush();
         $this->assertSame('local_only', app(CfKeyPoolService::class)->activeStrategy());
         $this->assertStringContainsString('750.000đ', app(LocalAiSettingsService::class)->defaultKnowledge());
 

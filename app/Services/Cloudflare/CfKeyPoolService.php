@@ -3,6 +3,7 @@
 namespace App\Services\Cloudflare;
 
 use App\Models\CfKey;
+use App\Models\GatewaySetting;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Http\Client\Response;
@@ -28,9 +29,14 @@ class CfKeyPoolService
 
     public function activeStrategy(): string
     {
-        $cached = $this->cache()->get(self::STRATEGY_KEY);
-        $raw = is_string($cached) && $cached !== ''
-            ? $cached
+        $stored = GatewaySetting::getValue(self::STRATEGY_KEY);
+        if (! is_string($stored) || $stored === '') {
+            $cached = $this->cache()->get(self::STRATEGY_KEY);
+            $stored = is_string($cached) ? $cached : '';
+        }
+
+        $raw = $stored !== ''
+            ? $stored
             : (string) config('cloudflare.pool_strategy', 'smart_balance');
 
         if ($raw === 'least_neurons') {
@@ -50,6 +56,7 @@ class CfKeyPoolService
             throw new \InvalidArgumentException("Unsupported pool strategy [{$strategy}].");
         }
 
+        GatewaySetting::setValue(self::STRATEGY_KEY, $strategy);
         $this->cache()->forever(self::STRATEGY_KEY, $strategy);
     }
 

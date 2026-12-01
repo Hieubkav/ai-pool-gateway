@@ -2,6 +2,7 @@
 
 namespace App\Services\LocalAi;
 
+use App\Models\GatewaySetting;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Support\Facades\Cache;
 
@@ -27,9 +28,14 @@ class LocalAiSettingsService
 
     public function activeEngine(): string
     {
-        $cached = $this->cache()->get(self::CACHE_ENGINE_KEY);
-        $raw = is_string($cached) && $cached !== ''
-            ? $cached
+        $stored = GatewaySetting::getValue(self::CACHE_ENGINE_KEY);
+        if (! is_string($stored) || $stored === '') {
+            $cached = $this->cache()->get(self::CACHE_ENGINE_KEY);
+            $stored = is_string($cached) ? $cached : '';
+        }
+
+        $raw = $stored !== ''
+            ? $stored
             : (string) config('cloudflare.local_engine', self::ENGINE_PHP_RAG);
 
         return in_array($raw, self::ENGINES, true) ? $raw : self::ENGINE_PHP_RAG;
@@ -41,11 +47,17 @@ class LocalAiSettingsService
             throw new \InvalidArgumentException("Unsupported local engine [{$engine}].");
         }
 
+        GatewaySetting::setValue(self::CACHE_ENGINE_KEY, $engine);
         $this->cache()->forever(self::CACHE_ENGINE_KEY, $engine);
     }
 
     public function defaultKnowledge(): string
     {
+        $stored = GatewaySetting::getValue(self::CACHE_KNOWLEDGE_KEY);
+        if (is_string($stored)) {
+            return trim($stored);
+        }
+
         $cached = $this->cache()->get(self::CACHE_KNOWLEDGE_KEY);
         if (is_string($cached)) {
             return trim($cached);
@@ -58,16 +70,24 @@ class LocalAiSettingsService
     {
         $trimmed = trim($knowledge);
         if ($trimmed === '') {
+            GatewaySetting::forgetValue(self::CACHE_KNOWLEDGE_KEY);
             $this->cache()->forget(self::CACHE_KNOWLEDGE_KEY);
 
             return;
         }
 
-        $this->cache()->forever(self::CACHE_KNOWLEDGE_KEY, mb_substr($trimmed, 0, 20000));
+        $clipped = mb_substr($trimmed, 0, 20000);
+        GatewaySetting::setValue(self::CACHE_KNOWLEDGE_KEY, $clipped);
+        $this->cache()->forever(self::CACHE_KNOWLEDGE_KEY, $clipped);
     }
 
     public function llamaBinaryPath(): string
     {
+        $stored = GatewaySetting::getValue(self::CACHE_LLAMA_BIN_KEY);
+        if (is_string($stored) && trim($stored) !== '') {
+            return trim($stored);
+        }
+
         $cached = $this->cache()->get(self::CACHE_LLAMA_BIN_KEY);
         if (is_string($cached) && trim($cached) !== '') {
             return trim($cached);
@@ -78,6 +98,11 @@ class LocalAiSettingsService
 
     public function llamaModelPath(): string
     {
+        $stored = GatewaySetting::getValue(self::CACHE_LLAMA_MODEL_KEY);
+        if (is_string($stored) && trim($stored) !== '') {
+            return trim($stored);
+        }
+
         $cached = $this->cache()->get(self::CACHE_LLAMA_MODEL_KEY);
         if (is_string($cached) && trim($cached) !== '') {
             return trim($cached);
@@ -92,14 +117,18 @@ class LocalAiSettingsService
         $model = trim((string) $modelPath);
 
         if ($bin === '') {
+            GatewaySetting::forgetValue(self::CACHE_LLAMA_BIN_KEY);
             $this->cache()->forget(self::CACHE_LLAMA_BIN_KEY);
         } else {
+            GatewaySetting::setValue(self::CACHE_LLAMA_BIN_KEY, $bin);
             $this->cache()->forever(self::CACHE_LLAMA_BIN_KEY, $bin);
         }
 
         if ($model === '') {
+            GatewaySetting::forgetValue(self::CACHE_LLAMA_MODEL_KEY);
             $this->cache()->forget(self::CACHE_LLAMA_MODEL_KEY);
         } else {
+            GatewaySetting::setValue(self::CACHE_LLAMA_MODEL_KEY, $model);
             $this->cache()->forever(self::CACHE_LLAMA_MODEL_KEY, $model);
         }
     }

@@ -9,7 +9,7 @@ const SSH_HOST = process.env.DEPLOY_SSH_HOST || 'vietnix-host69';
 const REMOTE_DIR = process.env.DEPLOY_REMOTE_DIR || '~/free-api.vitrasau.info.vn';
 const TARGET_BRANCH = process.env.DEPLOY_BRANCH || 'master';
 const ZERO_SHA = '0000000000000000000000000000000000000000';
-const REMOTE_CMD = `cd ${REMOTE_DIR} && git pull origin ${TARGET_BRANCH} && php artisan optimize:clear`;
+const REMOTE_CMD = `cd ${REMOTE_DIR} && git pull origin ${TARGET_BRANCH} && php artisan migrate --force && php artisan config:clear && php artisan route:clear && php artisan view:clear`;
 
 function logLine(message) {
     mkdirSync(dirname(LOG_FILE), { recursive: true });
