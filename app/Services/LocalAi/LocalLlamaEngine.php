@@ -38,8 +38,8 @@ class LocalLlamaEngine
         $parsed = $this->parser->parse($messages, $defaultKnowledge);
         $query = trim($parsed['latest_user_message']);
         $ranked = $this->rag->rankMatches($query, $parsed);
-        $systemPrompt = $this->buildSystemPrompt($parsed);
-        $userPrompt = $this->buildUserPrompt($ranked, $query);
+        $systemPrompt = $this->buildSystemPrompt($parsed, $ranked);
+        $userPrompt = $this->buildUserPrompt($query);
 
         $bin = $diag['binary_path'];
         $model = $diag['model_path'];
@@ -147,42 +147,40 @@ class LocalLlamaEngine
     }
 
     /**
-     * Keep system framing factual and Vietnamese-strict so tiny 0.5B models avoid refusal/CJK drift.
+     * Put Vietnamese instructions + compact RAG snippets into -sys so -p stays short and never echoes truncated docs.
      *
      * @param  array<string, mixed>  $parsed
-     */
-    private function buildSystemPrompt(array $parsed): string
-    {
-        return "Bạn là Trợ lý AI hữu ích ({$parsed['role']}). Bắt buộc chỉ viết 100% tiếng Việt, tuyệt đối không dùng chữ Hán/Trung Quốc. Dùng đúng thông tin trong tài liệu để trả lời ngắn gọn, lịch sự, xưng {$parsed['bot_pronoun']} và gọi khách là {$parsed['user_pronoun']}.";
-    }
-
-    /**
-     * Compress top retrieved Satek Q&A / KB snippets alongside the latest query for fast 2-vCPU eval.
-     *
      * @param  array{qna: list<array{question: string, answer: string, score: float}>, chunks: list<array{source: string, title: string, content: string, score: float}>}  $ranked
      */
-    private function buildUserPrompt(array $ranked, string $query): string
+    private function buildSystemPrompt(array $parsed, array $ranked): string
     {
-        $parts = [];
-        $contextParts = [];
+        $lines = [
+            "Bạn là Trợ lý AI hữu ích ({$parsed['role']}).",
+            "Bắt buộc chỉ viết 100% tiếng Việt (tuyệt đối không viết chữ Hán/Trung Quốc). Dùng đúng thông tin trong Tài liệu bên dưới để trả lời câu hỏi của khách ngắn gọn, rõ ràng, xưng {$parsed['bot_pronoun']} và gọi khách là {$parsed['user_pronoun']}.",
+        ];
 
+        $contextParts = [];
         if (isset($ranked['qna'][0])) {
             $qa = $ranked['qna'][0];
             $contextParts[] = "- {$qa['question']}: {$qa['answer']}";
         }
         if (isset($ranked['chunks'][0])) {
             $chunk = $ranked['chunks'][0];
-            $contextParts[] = $chunk['title'].":\n".mb_substr($chunk['content'], 0, 380);
+            $contextParts[] = $chunk['title'].":\n".mb_substr($chunk['content'], 0, 850);
         }
 
         if ($contextParts !== []) {
-            $parts[] = "Tài liệu:\n".implode("\n", $contextParts);
+            $lines[] = "Tài liệu tham khảo:\n".implode("\n", $contextParts);
         }
 
-        $safeQuery = $query !== '' ? mb_substr($query, 0, 220) : 'Xin chào';
-        $parts[] = 'Câu hỏi của khách: '.$safeQuery;
+        return implode("\n\n", $lines);
+    }
 
-        return implode("\n\n", $parts);
+    private function buildUserPrompt(string $query): string
+    {
+        $safeQuery = $query !== '' ? mb_substr($query, 0, 260) : 'Xin chào';
+
+        return 'Câu hỏi của khách: '.$safeQuery;
     }
 
     private function findCap2CpuShim(string $configuredBin, string $realBinDir): ?string
@@ -207,6 +205,13 @@ class LocalLlamaEngine
     public function cleanOutput(string $raw, string $userPrompt = ''): string
     {
         $clean = mb_scrub(str_replace(["\r\n", "\r"], "\n", $raw), 'UTF-8');
+
+        $truncatedMarker = '... (truncated)';
+        $truncPos = strrpos($clean, $truncatedMarker);
+        if ($truncPos !== false) {
+            $afterNewline = strpos($clean, "\n", $truncPos);
+            $clean = $afterNewline !== false ? substr($clean, $afterNewline + 1) : '';
+        }
 
         if ($userPrompt !== '') {
             $normPrompt = str_replace(["\r\n", "\r"], "\n", trim($userPrompt));
