@@ -848,13 +848,11 @@
         @php
             $diag = $localAi['diagnostics'];
             $vietnixInstallCmd = "mkdir -p storage/app/local-ai/bin storage/app/local-ai/models storage/app/local-ai/tmp && \\\n"
-                ."ASSET=$(curl -fsSL https://api.github.com/repos/ggml-org/llama.cpp/releases/latest | /opt/alt/python311/bin/python3 -c 'import sys,json; print(next(a[\"browser_download_url\"] for a in json.load(sys.stdin)[\"assets\"] if \"bin-ubuntu-x64\" in a[\"browser_download_url\"] and \"vulkan\" not in a[\"browser_download_url\"] and \"cuda\" not in a[\"browser_download_url\"]))') && \\\n"
-                ."curl -fL -o storage/app/local-ai/tmp/pkg \"\$ASSET\" && \\\n"
-                ."if [[ \"\$ASSET\" == *.zip ]]; then /opt/alt/python311/bin/python3 -m zipfile -e storage/app/local-ai/tmp/pkg storage/app/local-ai/bin; else tar -xzf storage/app/local-ai/tmp/pkg -C storage/app/local-ai/bin; fi && \\\n"
-                ."rm -f storage/app/local-ai/tmp/pkg && \\\n"
+                ."ASSET=$(curl -fsSL 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=5' | /opt/alt/python311/bin/python3 -c 'import sys,json; print(next(a[\"browser_download_url\"] for r in json.load(sys.stdin) for a in r.get(\"assets\",[]) if a[\"name\"].endswith(\"-bin-ubuntu-x64.tar.gz\") and \"cuda\" not in a[\"name\"] and \"vulkan\" not in a[\"name\"] and \"rocm\" not in a[\"name\"] and \"sycl\" not in a[\"name\"] and \"openvino\" not in a[\"name\"] and \"zdnn\" not in a[\"name\"]))') && \\\n"
+                ."curl -fL -o storage/app/local-ai/tmp/llama.tar.gz \"\$ASSET\" && tar -xzf storage/app/local-ai/tmp/llama.tar.gz -C storage/app/local-ai/bin && rm -f storage/app/local-ai/tmp/llama.tar.gz && \\\n"
                 ."ln -sf \"\$(find storage/app/local-ai/bin -name llama-cli -type f | head -n 1)\" storage/app/local-ai/bin/llama-cli && \\\n"
                 ."chmod +x storage/app/local-ai/bin/llama-cli && \\\n"
-                ."curl -fL -o storage/app/local-ai/models/model.gguf https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q4_K_M.gguf";
+                ."curl -fL -o storage/app/local-ai/models/model.gguf https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf";
         @endphp
         <section class="card" id="local-ai-section">
             <div class="card-head">
@@ -920,7 +918,7 @@
                                 <span class="f-hint">Trạng thái: {{ $diag['model_exists'] ? '✓ '.$diag['model_size_mb'].' MB' : '✕ Chưa tải model' }}</span>
                             </div>
                             <div class="f-group full">
-                                <label>Lệnh cài nhanh <code class="inline-code">llama-cli</code> + <code class="inline-code">SmolLM2-135M</code> (~105 MB) trên Terminal Vietnix</label>
+                                <label>Lệnh cài nhanh <code class="inline-code">llama-cli</code> + <code class="inline-code">Qwen2.5-0.5B</code> (~400–490 MB) trên Terminal Vietnix</label>
                                 <div class="token-reveal" style="align-items:flex-start;">
                                     <code class="mono" id="vietnix-llama-cmd" style="white-space:pre-wrap;word-break:break-all;font-size:11px;">{{ $vietnixInstallCmd }}</code>
                                     <button type="button" class="btn btn-secondary btn-sm" onclick="copyText(document.getElementById('vietnix-llama-cmd').textContent, this)">Copy Lệnh</button>

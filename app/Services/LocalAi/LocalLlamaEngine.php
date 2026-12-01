@@ -50,12 +50,13 @@ class LocalLlamaEngine
         $safeTmp = storage_path('app/local-ai/tmp');
         File::ensureDirectoryExists($safeTmp);
 
-        $binDir = dirname($bin);
+        $realBin = realpath($bin) ?: $bin;
+        $binDir = dirname($realBin);
         $existingLd = (string) getenv('LD_LIBRARY_PATH');
         $ldPath = $existingLd !== '' ? $binDir.PATH_SEPARATOR.$existingLd : $binDir;
 
         $command = [
-            $bin,
+            $realBin,
             '-m', $model,
             '-p', $prompt,
             '-t', (string) $threads,
@@ -138,7 +139,7 @@ class LocalLlamaEngine
         }
         if (isset($ranked['chunks'][0])) {
             $chunk = $ranked['chunks'][0];
-            $contextParts[] = "{$chunk['title']}: ".mb_substr($chunk['content'], 0, 450);
+            $contextParts[] = "{$chunk['title']}: ".mb_substr($chunk['content'], 0, 750);
         }
 
         if ($contextParts !== []) {
