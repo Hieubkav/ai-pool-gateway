@@ -362,7 +362,7 @@ EOT;
     {
         $engine = app(LocalLlamaEngine::class);
         $prompt = "Tài liệu:\n- Web0: 99k\n\nCâu hỏi của khách: có web k";
-        $raw = "Loading model...\n\n▄▄ ▄▄\nbuild: b1\navailable commands:\n  /glob <pattern> add files\n\n> {$prompt}\nChào anh/chị, Satek có gói **Web0** chỉ 99k/tháng ạ.\n\n[ Prompt: 101.7 t/s | Generation: 19.1 t/s ]\n\nExiting...\n";
+        $raw = "Loading model...\n\n▄▄ ▄▄\nbuild: b1\navailable commands:\n  /glob <pattern> add files\n\n> Tài liệu:\n- Web0: 99k (m\xE1\xBA... (truncated)\nCâu hỏi của khách: có web k\nChào anh/chị, Satek có gói **Web0** chỉ 99k/tháng ạ.\n\n[ Prompt: 101.7 t/s | Generation: 19.1 t/s ]\n\nExiting...\n";
 
         $cleaned = $engine->cleanOutput($raw, $prompt);
 

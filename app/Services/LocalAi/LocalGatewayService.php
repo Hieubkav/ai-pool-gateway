@@ -164,7 +164,7 @@ class LocalGatewayService
                 $structured['response'] = $replyText;
             }
 
-            return json_encode($structured, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
+            return json_encode($structured, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) ?: '{}';
         }
 
         return json_encode([
@@ -172,7 +172,7 @@ class LocalGatewayService
             'name' => $ragResult['name'],
             'phone' => $ragResult['phone'],
             'summary' => $ragResult['summary'],
-        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) ?: '{}';
     }
 
     private function estimateTokens(string $text): int

@@ -60,6 +60,8 @@ class LocalLlamaEngine
             'TMPDIR' => $safeTmp,
             'LD_LIBRARY_PATH' => $ldPath,
             'OMP_NUM_THREADS' => (string) $threads,
+            'LANG' => 'C.UTF-8',
+            'LC_ALL' => 'C.UTF-8',
         ];
 
         $capShim = $this->findCap2CpuShim($bin, $binDir);
@@ -170,14 +172,15 @@ class LocalLlamaEngine
         }
         if (isset($ranked['chunks'][0])) {
             $chunk = $ranked['chunks'][0];
-            $contextParts[] = $chunk['title'].":\n".mb_substr($chunk['content'], 0, 750);
+            $contextParts[] = $chunk['title'].":\n".mb_substr($chunk['content'], 0, 380);
         }
 
         if ($contextParts !== []) {
-            $parts[] = "Tài liệu tham khảo:\n".implode("\n", $contextParts);
+            $parts[] = "Tài liệu:\n".implode("\n", $contextParts);
         }
 
-        $parts[] = 'Câu hỏi của khách: '.($query !== '' ? $query : 'Xin chào');
+        $safeQuery = $query !== '' ? mb_substr($query, 0, 220) : 'Xin chào';
+        $parts[] = 'Câu hỏi của khách: '.$safeQuery;
 
         return implode("\n\n", $parts);
     }
@@ -199,22 +202,24 @@ class LocalLlamaEngine
     }
 
     /**
-     * Strip llama-cli 1.1.0-dev interactive banner, echoed prompt, timings block, and Exiting footer.
+     * Strip llama-cli 1.1.0-dev interactive banner, echoed prompt (even if truncated mid-UTF8), timings, and footer.
      */
     public function cleanOutput(string $raw, string $userPrompt = ''): string
     {
-        $clean = str_replace(["\r\n", "\r"], "\n", $raw);
+        $clean = mb_scrub(str_replace(["\r\n", "\r"], "\n", $raw), 'UTF-8');
 
         if ($userPrompt !== '') {
             $normPrompt = str_replace(["\r\n", "\r"], "\n", trim($userPrompt));
-            $needle = "\n> ".$normPrompt."\n";
-            $pos = strrpos($clean, $needle);
+            $lines = explode("\n", $normPrompt);
+            $lastLine = trim((string) end($lines));
+
+            $pos = strrpos($clean, "\n> ".$normPrompt."\n");
             if ($pos !== false) {
-                $clean = substr($clean, $pos + strlen($needle));
-            } else {
-                $posPlain = strrpos($clean, $normPrompt);
-                if ($posPlain !== false) {
-                    $clean = substr($clean, $posPlain + strlen($normPrompt));
+                $clean = substr($clean, $pos + strlen("\n> ".$normPrompt."\n"));
+            } elseif ($lastLine !== '') {
+                $posLast = strrpos($clean, $lastLine."\n");
+                if ($posLast !== false) {
+                    $clean = substr($clean, $posLast + strlen($lastLine."\n"));
                 }
             }
         }
