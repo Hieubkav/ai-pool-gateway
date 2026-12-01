@@ -322,4 +322,32 @@ EOT;
         $parsed = json_decode((string) $res->json('candidates.0.content.parts.0.text'), true);
         $this->assertStringContainsString('8h00 đến 17h30', $parsed['reply']);
     }
+
+    public function test_plain_satek_prompt_with_vietnamese_bytes_like_vinh_vien_never_corrupts_utf8_on_split(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config(['cloudflare.pool_strategy' => 'local_only']);
+
+        $prompt = "Bạn là Trợ lý AI chính thức của CÔNG TY TNHH SATEK (https://satek.vn).\n\n"
+            ."# BẢNG GIÁ & DỊCH VỤ (satek.vn)\n"
+            ."1. TÊN MIỀN: .com 245k/năm.\n\n"
+            ."4. THIẾT KẾ WEB, LANDING PAGE & WEB APP (Chuẩn SEO, bảo hành 12 tháng hoặc vĩnh viễn khi dùng Hosting Satek):\n"
+            ."• Web0: 99k/tháng | Web Giới thiệu: 4.900.000đ.\n\n"
+            ."# NGUYÊN TẮC TRẢ LỜI\n"
+            .'- Xưng "mình" hoặc "Satek", gọi khách "anh/chị".';
+
+        $res = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'messages' => [
+                ['role' => 'system', 'content' => $prompt],
+                ['role' => 'user', 'content' => 'có web k'],
+            ],
+        ])->assertOk()->assertHeader('X-CF-Pool-Key', 'local:php_rag');
+
+        $content = (string) $res->json('choices.0.message.content');
+        $this->assertTrue(mb_check_encoding($content, 'UTF-8'));
+        $this->assertStringContainsString('vĩnh viễn', $content);
+        $this->assertStringContainsString('4.900.000đ', $content);
+    }
 }

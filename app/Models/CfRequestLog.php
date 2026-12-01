@@ -81,24 +81,56 @@ class CfRequestLog extends Model
 
         $storeContent = (bool) config('cloudflare.log_content', true);
 
-        self::create([
-            'user_id' => $user?->id,
-            'widget_client_id' => $widgetClient?->id,
-            'token_name' => $tokenName,
-            'cf_key_id' => $cfKeyId,
-            'cf_key_label' => $cfKeyLabel,
-            'model' => $model,
-            'request_messages' => $storeContent ? $requestMessages : null,
-            'response_text' => $storeContent ? $responseText : null,
-            'reasoning_text' => $storeContent ? $reasoningText : null,
-            'status_code' => $statusCode,
-            'prompt_tokens' => isset($usage['prompt_tokens']) ? (int) $usage['prompt_tokens'] : null,
-            'completion_tokens' => isset($usage['completion_tokens']) ? (int) $usage['completion_tokens'] : null,
-            'total_tokens' => isset($usage['total_tokens']) ? (int) $usage['total_tokens'] : null,
-            'neurons' => is_numeric($usage['neurons'] ?? null) ? (float) $usage['neurons'] : null,
-            'duration_ms' => $durationMs,
-            'error_message' => $errorMessage ? mb_substr($errorMessage, 0, 2000) : null,
-        ]);
+        try {
+            self::create([
+                'user_id' => $user?->id,
+                'widget_client_id' => $widgetClient?->id,
+                'token_name' => self::scrubUtf8($tokenName),
+                'cf_key_id' => $cfKeyId,
+                'cf_key_label' => self::scrubUtf8($cfKeyLabel),
+                'model' => self::scrubUtf8($model) ?? 'unknown',
+                'request_messages' => $storeContent ? self::scrubUtf8Array($requestMessages) : null,
+                'response_text' => $storeContent ? self::scrubUtf8($responseText) : null,
+                'reasoning_text' => $storeContent ? self::scrubUtf8($reasoningText) : null,
+                'status_code' => $statusCode,
+                'prompt_tokens' => isset($usage['prompt_tokens']) ? (int) $usage['prompt_tokens'] : null,
+                'completion_tokens' => isset($usage['completion_tokens']) ? (int) $usage['completion_tokens'] : null,
+                'total_tokens' => isset($usage['total_tokens']) ? (int) $usage['total_tokens'] : null,
+                'neurons' => is_numeric($usage['neurons'] ?? null) ? (float) $usage['neurons'] : null,
+                'duration_ms' => $durationMs,
+                'error_message' => $errorMessage ? mb_substr((string) self::scrubUtf8($errorMessage), 0, 2000) : null,
+            ]);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+    }
+
+    private static function scrubUtf8(?string $value): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        return mb_scrub($value, 'UTF-8');
+    }
+
+    /**
+     * @param  array<int, mixed>|null  $items
+     * @return array<int, mixed>|null
+     */
+    private static function scrubUtf8Array(?array $items): ?array
+    {
+        if ($items === null) {
+            return null;
+        }
+
+        array_walk_recursive($items, static function (mixed &$item): void {
+            if (is_string($item)) {
+                $item = mb_scrub($item, 'UTF-8');
+            }
+        });
+
+        return $items;
     }
 
     /**

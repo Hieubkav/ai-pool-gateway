@@ -55,8 +55,12 @@ class SatekPromptParser
             || str_contains($systemPrompt, '<knowledge_base>')
             || str_contains($systemPrompt, '# VAI TRÒ');
 
-        $botRole = $this->matchLineValue($systemPrompt, 'Bạn là') ?: 'Trợ lý AI';
-        $dialogueTone = $this->matchLineValue($systemPrompt, 'Cách xưng hô với khách hàng') ?: 'Em - Anh/Chị';
+        $botRole = $this->matchLineValue($systemPrompt, 'Bạn là')
+            ?: $this->matchUncolonizedRole($systemPrompt)
+            ?: 'Trợ lý AI';
+        $dialogueTone = $this->matchLineValue($systemPrompt, 'Cách xưng hô với khách hàng')
+            ?: $this->extractCustomDialogueTone($systemPrompt)
+            ?: 'Em - Anh/Chị';
         [$botPronoun, $userPronoun] = $this->resolvePronouns($dialogueTone);
 
         $fallbackRaw = $this->extractSection($systemPrompt, 'HÀNH VI KHI KHÔNG TÌM THẤY DỮ LIỆU');
@@ -204,7 +208,7 @@ class SatekPromptParser
      */
     private function chunkPlainText(string $text, string $source, int $maxChunkLen): array
     {
-        $lines = preg_split('/\R/', trim($text)) ?: [];
+        $lines = preg_split('/\R/u', trim($text)) ?: [];
         $chunks = [];
         $currentTitle = $source;
         $buffer = [];
@@ -226,7 +230,7 @@ class SatekPromptParser
                 return;
             }
 
-            $paragraphs = preg_split('/\R{2,}/', $body) ?: [$body];
+            $paragraphs = preg_split('/\R{2,}/u', $body) ?: [$body];
             $sub = '';
             foreach ($paragraphs as $para) {
                 $para = trim($para);
@@ -320,6 +324,33 @@ class SatekPromptParser
         $quoted = preg_quote($heading, '/');
         if (preg_match('/#\s*'.$quoted.'\R(.*?)(?=\R#\s|\z)/su', $text, $m)) {
             return trim($m[1]);
+        }
+
+        return '';
+    }
+
+    private function matchUncolonizedRole(string $text): string
+    {
+        if (preg_match('/^\s*Bạn là\s+([^\r\n.]{3,90})/mu', $text, $m)) {
+            return trim(preg_replace('/\s*\(https?:\/\/[^)]+\)/u', '', $m[1]) ?? $m[1]);
+        }
+
+        return '';
+    }
+
+    private function extractCustomDialogueTone(string $text): string
+    {
+        $bot = '';
+        $user = '';
+        if (preg_match('/Xưng\s+"([^"]{1,20})"/ui', $text, $m)) {
+            $bot = trim($m[1]);
+        }
+        if (preg_match('/gọi khách\s+"([^"]{1,20})"/ui', $text, $m)) {
+            $user = trim($m[1]);
+        }
+
+        if ($bot !== '' && $user !== '') {
+            return "{$bot} - {$user}";
         }
 
         return '';

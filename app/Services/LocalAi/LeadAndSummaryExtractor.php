@@ -24,7 +24,7 @@ class LeadAndSummaryExtractor
         }
 
         foreach ($matches[0] as $raw) {
-            $digits = preg_replace('/\D+/', '', $raw) ?? '';
+            $digits = preg_replace('/\D+/u', '', $raw) ?? '';
             if (str_starts_with($digits, '84')) {
                 $digits = '0'.substr($digits, 2);
             }
@@ -97,7 +97,7 @@ class LeadAndSummaryExtractor
             $segments[] = 'Khách: '.implode(' - ', $leadParts);
         }
 
-        $cleanQuestion = preg_replace('/\s+/', ' ', trim($latestUserMessage)) ?? '';
+        $cleanQuestion = preg_replace('/\s+/u', ' ', trim($latestUserMessage)) ?? '';
         if ($cleanQuestion !== '') {
             $segments[] = 'Nhu cầu mới nhất: '.mb_substr($cleanQuestion, 0, 120);
         }

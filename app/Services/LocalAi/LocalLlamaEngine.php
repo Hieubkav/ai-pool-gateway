@@ -154,7 +154,7 @@ class LocalLlamaEngine
     private function cleanOutput(string $raw): string
     {
         $clean = str_replace(["\r\n", "\r"], "\n", trim($raw));
-        $clean = preg_replace('/\n+>\s*$/', '', $clean) ?? $clean;
+        $clean = preg_replace('/\n+>\s*$/u', '', $clean) ?? $clean;
 
         return trim($clean);
     }

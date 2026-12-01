@@ -143,6 +143,7 @@ class LocalRagEngine
         $bot = ucfirst($parsed['bot_pronoun']);
         $botLow = $parsed['bot_pronoun'];
         $userLow = $parsed['user_pronoun'];
+        $userCap = mb_strtoupper(mb_substr($userLow, 0, 1, 'UTF-8'), 'UTF-8').mb_substr($userLow, 1, null, 'UTF-8');
         $role = $parsed['role'];
         $displayUser = $extractedName ?: ($parsed['known_name'] ?: $userLow);
 
@@ -155,7 +156,7 @@ class LocalRagEngine
 
         if ($this->isPromptInjectionOrOffTopic($query, $parsed['is_satek_structured'], $ranked['top_score'])) {
             return [
-                'reply' => "{$bot} xin phép chỉ hỗ trợ các thông tin liên quan đến **{$role}**, sản phẩm và dịch vụ của hệ thống ạ. {$userLow} cần tư vấn nội dung nào có thể nhắn lại để {$botLow} hỗ trợ ngay nhé!",
+                'reply' => "{$bot} xin phép chỉ hỗ trợ các thông tin liên quan đến **{$role}**, sản phẩm và dịch vụ của hệ thống ạ. {$userCap} cần tư vấn nội dung nào có thể nhắn lại để {$botLow} hỗ trợ ngay nhé!",
                 'topic' => 'Từ chối yêu cầu ngoài phạm vi',
             ];
         }
@@ -181,7 +182,7 @@ class LocalRagEngine
             }
 
             return [
-                'reply' => "Dạ {$botLow} đã ghi nhận ".implode(' và ', $captured)." của {$userLow} rồi ạ.\n\n{$userLow} đang quan tâm đến sản phẩm, bảng giá hay cần tư vấn chi tiết nội dung nào để {$botLow} hỗ trợ luôn nhé?",
+                'reply' => "Dạ {$botLow} đã ghi nhận ".implode(' và ', $captured)." của {$userLow} rồi ạ.\n\n{$userCap} đang quan tâm đến sản phẩm, bảng giá hay cần tư vấn chi tiết nội dung nào để {$botLow} hỗ trợ luôn nhé?",
                 'topic' => 'Ghi nhận thông tin liên hệ',
             ];
         }
@@ -220,7 +221,7 @@ class LocalRagEngine
         // 3. Pure greeting without product question
         if ($this->isGreeting($query)) {
             return [
-                'reply' => "Chào {$displayUser}! {$bot} là **{$role}**. {$userLow} đang cần {$botLow} hỗ trợ thông tin, bảng giá hay dịch vụ nào ạ?",
+                'reply' => "Chào {$displayUser}! {$bot} là **{$role}**. {$userCap} đang cần {$botLow} hỗ trợ thông tin, bảng giá hay dịch vụ nào ạ?",
                 'topic' => 'Chào hỏi khách hàng',
             ];
         }
@@ -241,7 +242,7 @@ class LocalRagEngine
         // 5. Fallback behavior matching Satek rule
         return match ($parsed['fallback_mode']) {
             'staff' => [
-                'reply' => "Dạ vấn đề của {$displayUser} đã được {$botLow} ghi nhận lại. {$userLow} vui lòng để lại **họ tên và số điện thoại** (nếu chưa cung cấp) và chờ nhân viên hỗ trợ liên hệ lại tư vấn chi tiết giúp mình trong thời gian sớm nhất nhé ạ!",
+                'reply' => "Dạ vấn đề của {$displayUser} đã được {$botLow} ghi nhận lại. {$userCap} vui lòng để lại **họ tên và số điện thoại** (nếu chưa cung cấp) và chờ nhân viên hỗ trợ liên hệ lại tư vấn chi tiết giúp mình trong thời gian sớm nhất nhé ạ!",
                 'topic' => 'Chuyển nhân viên hỗ trợ',
             ],
             'qa' => [
@@ -249,7 +250,7 @@ class LocalRagEngine
                 'topic' => 'Gợi ý Q&A hệ thống',
             ],
             default => [
-                'reply' => "Dạ thông tin {$userLow} hỏi hiện chưa thật sự rõ hoặc chưa có sẵn trong tài liệu hỗ trợ của {$botLow}. {$userLow} vui lòng chia sẻ chi tiết hơn nhu cầu cụ thể để {$botLow} kiểm tra và hỗ trợ chính xác nhất nhé ạ!",
+                'reply' => "Dạ thông tin {$userLow} hỏi hiện chưa thật sự rõ hoặc chưa có sẵn trong tài liệu hỗ trợ của {$botLow}. {$userCap} vui lòng chia sẻ chi tiết hơn nhu cầu cụ thể để {$botLow} kiểm tra và hỗ trợ chính xác nhất nhé ạ!",
                 'topic' => 'Xin thêm thông tin chi tiết',
             ],
         };

@@ -127,7 +127,7 @@ return [
 
     'local_llama_max_tokens' => (int) env('LOCAL_LLAMA_MAX_TOKENS', 220),
 
-    'local_llama_timeout' => (int) env('LOCAL_LLAMA_TIMEOUT', 25),
+    'local_llama_timeout' => (int) env('LOCAL_LLAMA_TIMEOUT', 60),
 
     'env_keys' => array_values($envKeys),
 ];

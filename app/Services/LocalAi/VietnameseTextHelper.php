@@ -63,8 +63,8 @@ class VietnameseTextHelper
     public function normalizeForSearch(string $text): string
     {
         $plain = $this->stripAccents($text);
-        $plain = preg_replace('/[^a-z0-9\s]+/i', ' ', $plain) ?? $plain;
-        $plain = preg_replace('/\s+/', ' ', trim($plain)) ?? '';
+        $plain = preg_replace('/[^a-z0-9\s]+/iu', ' ', $plain) ?? $plain;
+        $plain = preg_replace('/\s+/u', ' ', trim($plain)) ?? '';
 
         return $plain;
     }
