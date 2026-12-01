@@ -48,13 +48,14 @@ class VietnameseTextHelper
     private const SYNONYM_GROUPS = [
         ['gia', 'chi phi', 'bang gia', 'bao gia', 'phi', 'tien', 'gia ca', 'goi'],
         ['lien he', 'hotline', 'sdt', 'dien thoai', 'zalo', 'email'],
-        ['mua', 'dat hang', 'su dung', 'thue', 'trien khai', 'dung thu'],
+        ['mua', 'dat hang', 'dat lich', 'su dung', 'thue', 'trien khai', 'dung thu'],
         ['dang ky', 'tao tai khoan', 'mo dich vu'],
         ['web', 'website', 'landing page', 'web app', 'thiet ke web'],
+        ['khuyen mai', 'uu dai', 'giam gia', 'voucher', 'sale', 'khuyen mai'],
         ['bao hanh', 'ho tro', 'support', 'cham soc', 'khac phuc', 'sua'],
-        ['tinh nang', 'chuc nang', 'uu diem', 'giai phap', 'dich vu'],
-        ['dia chi', 'van phong', 'tru so', 'o dau'],
-        ['thoi gian', 'gio lam viec', 'khi nao', 'bao lau'],
+        ['tinh nang', 'chuc nang', 'uu diem', 'giai phap', 'dich vu', 'san pham', 'menu', 'mat hang'],
+        ['dia chi', 'van phong', 'tru so', 'chi nhanh', 'cua hang', 'o dau'],
+        ['thoi gian', 'gio lam viec', 'mo cua', 'khi nao', 'bao lau'],
     ];
 
     public function stripAccents(string $text): string

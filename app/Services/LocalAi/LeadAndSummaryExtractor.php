@@ -7,9 +7,11 @@ class LeadAndSummaryExtractor
     /** @var list<string> */
     private const INVALID_NAME_KEYWORDS = [
         'gi', 'sao', 'nao', 'bao nhieu', 'tu van', 'ho tro', 'gia', 'goi',
-        'dich vu', 'website', 'web', 'crm', 'hosting', 'ten', 'khach', 'ban',
-        'minh', 'toi', 'em', 'anh', 'chi', 'shop', 'admin', 'bot', 'ai', 'satek',
-        'mien', 'domain', 'cong', 'ty', 'san', 'pham', 'hang', 'tai', 'khoan', 'dn',
+        'dich', 'vu', 'dich vu', 'san', 'pham', 'san pham', 'website', 'web',
+        'crm', 'hosting', 'ten', 'khach', 'ban', 'minh', 'toi', 'em', 'anh',
+        'chi', 'shop', 'admin', 'bot', 'ai', 'mien', 'domain', 'cong', 'ty',
+        'hang', 'cua', 'tai', 'khoan', 'dn', 'khoa', 'hoc', 'du', 'an',
+        'mon', 'phong', 'thuoc', 'xe', 'thuong', 'hieu', 'benh', 'vien',
     ];
 
     public function __construct(private readonly VietnameseTextHelper $text) {}

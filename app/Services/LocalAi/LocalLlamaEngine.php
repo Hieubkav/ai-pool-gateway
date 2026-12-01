@@ -158,17 +158,27 @@ class LocalLlamaEngine
     }
 
     /**
-     * Put Vietnamese instructions + compact RAG snippets into -sys so -p stays a clean user turn without prompt echoes.
+     * Pass the tenant's own role, rules, and compact RAG context into -sys so any industry system prompt works natively.
      *
      * @param  array<string, mixed>  $parsed
      * @param  array{qna: list<array{question: string, answer: string, score: float}>, chunks: list<array{source: string, title: string, content: string, score: float}>, top_score: float}  $ranked
      */
     private function buildSystemPrompt(array $parsed, array $ranked): string
     {
+        $hasVietnamese = (bool) preg_match('/[àáạảãâấầậẩẫăắằặẳẵèéẹẻẽêếềệểễìíịỉĩòóọỏõôốồộổỗơớờợởỡùúụủũưứừựửữỳýỵỷỹđ]/ui', $parsed['system_prompt'].$parsed['latest_user_message']);
+        $languageRule = $hasVietnamese
+            ? "Trả lời ngắn gọn, tự nhiên bằng 100% tiếng Việt (xưng {$parsed['bot_pronoun']}, gọi khách là {$parsed['user_pronoun']})."
+            : "Reply concisely in the user's language (role: {$parsed['role']}).";
+
         $lines = [
-            "Trợ lý tư vấn bán hàng ({$parsed['role']}).",
-            "Hãy dùng đúng dữ liệu bên dưới để trả lời và báo giá ngắn gọn 100% tiếng Việt cho khách (xưng {$parsed['bot_pronoun']}, gọi khách là {$parsed['user_pronoun']}), liệt kê ngắn gọn tối đa 5 ý kèm đúng mức giá.",
+            "Vai trò: {$parsed['role']}.",
+            "{$languageRule} Chỉ dựa vào Tài liệu bên dưới để trả lời trực tiếp câu hỏi của khách, không tự bịa số liệu ngoài tài liệu.",
         ];
+
+        $customRules = trim((string) ($parsed['compact_instructions'] ?? ''));
+        if ($customRules !== '') {
+            $lines[] = 'Yêu cầu bổ sung: '.$customRules;
+        }
 
         $contextParts = [];
         if (isset($ranked['qna'][0])) {
@@ -177,18 +187,27 @@ class LocalLlamaEngine
         }
         if (isset($ranked['chunks'][0])) {
             $topChunk = $ranked['chunks'][0];
-            $snippet = $topChunk['source'].': '.$topChunk['title']."\n".$topChunk['content'];
+            $header = in_array($topChunk['title'], ['System Prompt', 'Kho kiến thức', 'Kiến thức mặc định'], true)
+                ? ''
+                : ($topChunk['source'] !== '' && $topChunk['source'] !== $topChunk['title'] ? "{$topChunk['source']} - {$topChunk['title']}\n" : "{$topChunk['title']}\n");
+            $snippet = $header.$topChunk['content'];
 
             $secondChunk = $ranked['chunks'][1] ?? null;
             if ($secondChunk !== null && $secondChunk['source'] === $topChunk['source']) {
-                $snippet .= "\n\n".$secondChunk['title']."\n".$secondChunk['content'];
+                $snippet .= "\n\n{$secondChunk['title']}\n{$secondChunk['content']}";
             }
 
             $contextParts[] = $this->clipOnLineBoundary($snippet, 950);
+        } elseif ($parsed['knowledge_chunks'] !== []) {
+            $overviewParts = [];
+            foreach (array_slice($parsed['knowledge_chunks'], 0, 3) as $chunk) {
+                $overviewParts[] = $this->clipOnLineBoundary($chunk['title'].":\n".$chunk['content'], 280);
+            }
+            $contextParts[] = implode("\n\n", $overviewParts);
         }
 
         if ($contextParts !== []) {
-            $lines[] = "Dữ liệu bảng giá:\n".implode("\n", $contextParts);
+            $lines[] = "Tài liệu tham khảo:\n".implode("\n", $contextParts);
         }
 
         return implode("\n\n", $lines);

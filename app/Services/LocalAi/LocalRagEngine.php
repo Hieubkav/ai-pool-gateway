@@ -205,11 +205,11 @@ class LocalRagEngine
         // 2. Next check Knowledge Base chunks
         if ($topChunk !== null && $topChunk['score'] >= 0.75) {
             $sections = [];
-            $sections[] = "**{$topChunk['title']}**\n{$topChunk['content']}";
+            $sections[] = $this->formatChunkBlock($topChunk['title'], $topChunk['content']);
 
             $secondChunk = $ranked['chunks'][1] ?? null;
             if ($secondChunk !== null && $secondChunk['score'] >= $topChunk['score'] * 0.72 && mb_strlen($sections[0]) < 600) {
-                $sections[] = "**{$secondChunk['title']}**\n{$secondChunk['content']}";
+                $sections[] = $this->formatChunkBlock($secondChunk['title'], $secondChunk['content']);
             }
 
             $leadNote = $this->buildLeadAckSuffix($extractedName, $extractedPhone, $botLow);
@@ -226,6 +226,16 @@ class LocalRagEngine
             return [
                 'reply' => "Chào {$displayUser}! {$bot} là **{$role}**. {$userCap} đang cần {$botLow} hỗ trợ thông tin, bảng giá hay dịch vụ nào ạ?",
                 'topic' => 'Chào hỏi khách hàng',
+            ];
+        }
+
+        // 3b. Broad catalog / overview query ("bạn có bán gì", "có dịch vụ gì", "menu có gì") for any tenant prompt
+        if ($this->isOverviewQuery($query) && ($parsed['knowledge_chunks'] !== [] || $parsed['qna_items'] !== [])) {
+            $overview = $this->buildCatalogOverviewReply($parsed, $bot, $userLow, $displayUser);
+
+            return [
+                'reply' => $overview.$this->buildLeadAckSuffix($extractedName, $extractedPhone, $botLow),
+                'topic' => 'Tổng quan thông tin & dịch vụ',
             ];
         }
 
@@ -321,5 +331,60 @@ class LocalRagEngine
         }
 
         return false;
+    }
+
+    private function formatChunkBlock(string $title, string $content): string
+    {
+        if (in_array($title, ['System Prompt', 'Kho kiến thức', 'Kiến thức mặc định'], true)) {
+            return $content;
+        }
+
+        return "**{$title}**\n{$content}";
+    }
+
+    private function isOverviewQuery(string $query): bool
+    {
+        $norm = $this->text->normalizeForSearch($query);
+
+        return (bool) preg_match('/\b(?:ban gi|co gi|lam gi|dich vu gi|dich vu nao|san pham gi|san pham nao|menu|bang gia|tat ca goi|ho tro gi|tu van gi|gioi thieu ve)\b/u', $norm);
+    }
+
+    /**
+     * @param  array<string, mixed>  $parsed
+     */
+    private function buildCatalogOverviewReply(array $parsed, string $bot, string $userLow, string $displayUser): string
+    {
+        $botLow = (string) ($parsed['bot_pronoun'] ?? mb_strtolower($bot, 'UTF-8'));
+        $chunks = $parsed['knowledge_chunks'] ?? [];
+        foreach ($chunks as $chunk) {
+            $label = mb_strtolower(($chunk['source'] ?? '').' '.($chunk['title'] ?? ''), 'UTF-8');
+            if (str_contains($label, 'tổng quan') || str_contains($label, 'giới thiệu')) {
+                return "Chào {$displayUser}! {$this->formatChunkBlock($chunk['title'], $chunk['content'])}\n\nNếu {$userLow} quan tâm chi tiết mục nào cứ nhắn lại để {$botLow} hỗ trợ cụ thể nhé ạ!";
+            }
+        }
+
+        if (count($chunks) === 1) {
+            return "Chào {$displayUser}! {$this->formatChunkBlock($chunks[0]['title'], $chunks[0]['content'])}";
+        }
+
+        $topics = [];
+        foreach ($chunks as $chunk) {
+            $name = ! in_array($chunk['source'], ['System Prompt', 'Kho kiến thức', 'Kiến thức mặc định', ''], true)
+                ? $chunk['source']
+                : $chunk['title'];
+            if (! in_array($name, ['System Prompt', 'Kho kiến thức', 'Kiến thức mặc định', ''], true)) {
+                $topics[$name] = true;
+            }
+        }
+
+        if ($topics !== []) {
+            $bullets = array_map(static fn (string $t): string => "- **{$t}**", array_slice(array_keys($topics), 0, 6));
+
+            return "Chào {$displayUser}! Hiện bên {$botLow} đang hỗ trợ các nhóm thông tin/dịch vụ sau:\n\n".implode("\n", $bullets)."\n\n{$displayUser} đang quan tâm nhóm nào để {$botLow} gửi chi tiết ạ?";
+        }
+
+        $qnaSample = array_map(static fn (array $item): string => '- '.$item['question'], array_slice($parsed['qna_items'] ?? [], 0, 4));
+
+        return "Chào {$displayUser}! {$bot} có thể hỗ trợ các nội dung sau:\n\n".implode("\n", $qnaSample);
     }
 }

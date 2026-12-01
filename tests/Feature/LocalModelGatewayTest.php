@@ -494,4 +494,69 @@ EOT;
             ['top_score' => 2.5],
         ));
     }
+
+    public function test_universal_system_prompt_works_across_unrelated_industries_without_hardcoding(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+        config(['cloudflare.pool_strategy' => 'local_only']);
+
+        $spaPrompt = "Bạn là lễ tân Spa Hoa Hồng tại Quận 1. Xưng em, gọi khách là chị.\n"
+            ."Mở cửa 9h-21h hàng ngày. Luôn nhắc đặt lịch trước 2 tiếng.\n\n"
+            ."- Trị mụn chuyên sâu: 350.000đ/buổi\n"
+            ."- Gội đầu dưỡng sinh: 120.000đ/lượt\n"
+            .'- Tắm trắng phi thuyền: 890.000đ/buổi';
+
+        $menuRes = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'messages' => [
+                ['role' => 'system', 'content' => $spaPrompt],
+                ['role' => 'user', 'content' => 'bên mình có dịch vụ gì vậy em?'],
+            ],
+        ])->assertOk();
+
+        $menuContent = (string) $menuRes->json('choices.0.message.content');
+        $this->assertStringContainsString('350.000đ', $menuContent);
+        $this->assertStringNotContainsString('**System Prompt**', $menuContent);
+
+        $priceRes = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'messages' => [
+                ['role' => 'system', 'content' => $spaPrompt],
+                ['role' => 'user', 'content' => 'trị mụn giá bao nhiêu?'],
+            ],
+        ])->assertOk();
+        $this->assertStringContainsString('350.000đ', (string) $priceRes->json('choices.0.message.content'));
+
+        $phoneShopPrompt = "Vai trò: Tư vấn sửa chữa Điện thoại Minh Tuấn\n\n"
+            ."# Thay pin iPhone\n"
+            ."- Pin iPhone 13 chính hãng: 650.000đ (bảo hành 12 tháng)\n\n"
+            ."# Ép kính màn hình\n"
+            .'- Ép kính iPhone 14 Pro: 950.000đ';
+
+        $shopOverview = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'messages' => [
+                ['role' => 'system', 'content' => $phoneShopPrompt],
+                ['role' => 'user', 'content' => 'shop bán gì thế?'],
+            ],
+        ])->assertOk();
+
+        $shopOverviewText = (string) $shopOverview->json('choices.0.message.content');
+        $this->assertStringContainsString('Thay pin iPhone', $shopOverviewText);
+        $this->assertStringContainsString('Ép kính màn hình', $shopOverviewText);
+
+        $batteryRes = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'messages' => [
+                ['role' => 'system', 'content' => $phoneShopPrompt],
+                ['role' => 'user', 'content' => 'mình tên Vy 0909888777 hỏi thay pin iPhone'],
+            ],
+            'response_format' => ['type' => 'json_object'],
+        ])->assertOk();
+
+        $batteryJson = json_decode((string) $batteryRes->json('choices.0.message.content'), true);
+        $this->assertSame('Vy', $batteryJson['name']);
+        $this->assertSame('0909888777', $batteryJson['phone']);
+        $this->assertStringContainsString('650.000đ', (string) $batteryJson['reply']);
+    }
 }

@@ -16,6 +16,7 @@ class SatekPromptParser
      *     fallback_mode: string,
      *     fallback_raw: string,
      *     instructions: string,
+     *     compact_instructions: string,
      *     known_name: ?string,
      *     known_phone: ?string,
      *     previous_summary: ?string,
@@ -56,9 +57,11 @@ class SatekPromptParser
             || str_contains($systemPrompt, '# VAI TRÒ');
 
         $botRole = $this->matchLineValue($systemPrompt, 'Bạn là')
+            ?: $this->matchLineValue($systemPrompt, 'Vai trò')
             ?: $this->matchUncolonizedRole($systemPrompt)
             ?: 'Trợ lý AI';
         $dialogueTone = $this->matchLineValue($systemPrompt, 'Cách xưng hô với khách hàng')
+            ?: $this->matchLineValue($systemPrompt, 'Xưng hô')
             ?: $this->extractCustomDialogueTone($systemPrompt)
             ?: 'Em - Anh/Chị';
         [$botPronoun, $userPronoun] = $this->resolvePronouns($dialogueTone);
@@ -67,6 +70,7 @@ class SatekPromptParser
         $fallbackMode = $this->detectFallbackMode($fallbackRaw);
 
         $instructions = $this->matchBulletValue($systemPrompt, 'Hướng dẫn cụ thể');
+        $compactInstructions = $this->extractCompactInstructions($systemPrompt, $instructions);
         $knownSection = $this->extractSection($systemPrompt, 'THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT');
         $knownName = $this->matchBulletValue($knownSection, 'Tên khách hàng') ?: null;
         $knownPhone = $this->matchBulletValue($knownSection, 'Số điện thoại') ?: null;
@@ -93,6 +97,7 @@ class SatekPromptParser
             'fallback_mode' => $fallbackMode,
             'fallback_raw' => $fallbackRaw,
             'instructions' => $instructions,
+            'compact_instructions' => $compactInstructions,
             'known_name' => $knownName,
             'known_phone' => $knownPhone,
             'previous_summary' => $prevSummary,
@@ -335,7 +340,7 @@ class SatekPromptParser
 
     private function matchUncolonizedRole(string $text): string
     {
-        if (preg_match('/^\s*Bạn là\s+([^\r\n]{3,160})/mu', $text, $m)) {
+        if (preg_match('/^\s*(?:Bạn là|Tôi là|Em là|You are)\s+([^\r\n]{3,160})/imu', $text, $m)) {
             $clean = trim(preg_replace('/\s*\(https?:\/\/[^)]+\)/u', '', $m[1]) ?? $m[1]);
             $sentence = preg_split('/\.\s+/u', $clean, 2)[0] ?? $clean;
 
@@ -349,11 +354,11 @@ class SatekPromptParser
     {
         $bot = '';
         $user = '';
-        if (preg_match('/Xưng\s+"([^"]{1,20})"/ui', $text, $m)) {
-            $bot = trim($m[1]);
+        if (preg_match('/Xưng(?:\s+hô)?\s*(?:là\s*)?(?:"([^"]{1,20})"|([\p{L}\/]{1,15}))/ui', $text, $m)) {
+            $bot = trim($m[1] !== '' ? $m[1] : ($m[2] ?? ''));
         }
-        if (preg_match('/gọi khách\s+"([^"]{1,20})"/ui', $text, $m)) {
-            $user = trim($m[1]);
+        if (preg_match('/gọi\s*(?:khách(?:\s+hàng)?\s*)?(?:là\s*)?(?:"([^"]{1,20})"|([\p{L}\/]{1,15}))/ui', $text, $m)) {
+            $user = trim($m[1] !== '' ? $m[1] : ($m[2] ?? ''));
         }
 
         if ($bot !== '' && $user !== '') {
@@ -361,6 +366,34 @@ class SatekPromptParser
         }
 
         return '';
+    }
+
+    private function extractCompactInstructions(string $systemPrompt, string $explicitInstructions): string
+    {
+        $trimmedExplicit = trim($explicitInstructions);
+        if ($trimmedExplicit !== '') {
+            return mb_substr($trimmedExplicit, 0, 260);
+        }
+
+        $beforeKb = preg_split('/<(?:qna_list|knowledge_base)>|#\s*KHO KIẾN THỨC/ui', $systemPrompt, 2)[0] ?? $systemPrompt;
+        $lines = preg_split('/\R/u', trim($beforeKb)) ?: [];
+        $kept = [];
+
+        foreach ($lines as $line) {
+            $t = trim($line);
+            if ($t === '' || str_starts_with($t, '#')) {
+                continue;
+            }
+            if (preg_match('/^(?:Bạn là|Vai trò|Cách xưng hô|Xưng hô|Phong cách phản hồi|Định dạng độ dài|Định dạng trình bày)\s*:/ui', $t)) {
+                continue;
+            }
+            $kept[] = ltrim($t, "-•* \t");
+            if (mb_strlen(implode(' ', $kept)) >= 240) {
+                break;
+            }
+        }
+
+        return mb_substr(trim(implode(' ', $kept)), 0, 260);
     }
 
     private function detectFallbackMode(string $fallbackRaw): string
