@@ -13,6 +13,7 @@ class LocalLlamaEngine
         private readonly LocalAiSettingsService $settings,
         private readonly SatekPromptParser $parser,
         private readonly LocalRagEngine $rag,
+        private readonly VietnameseTextHelper $text,
     ) {}
 
     /**
@@ -124,6 +125,15 @@ class LocalLlamaEngine
                 ];
             }
 
+            if ($this->isUnhelpfulRefusalOrGreeting($output, $query, $ranked)) {
+                return [
+                    'ok' => false,
+                    'text' => '',
+                    'error' => 'llama-cli returned generic greeting or refusal despite matched knowledge.',
+                    'duration_ms' => $this->elapsedMs($startedAt),
+                ];
+            }
+
             return [
                 'ok' => true,
                 'text' => $output,
@@ -151,13 +161,13 @@ class LocalLlamaEngine
      * Put Vietnamese instructions + compact RAG snippets into -sys so -p stays a clean user turn without prompt echoes.
      *
      * @param  array<string, mixed>  $parsed
-     * @param  array{qna: list<array{question: string, answer: string, score: float}>, chunks: list<array{source: string, title: string, content: string, score: float}>}  $ranked
+     * @param  array{qna: list<array{question: string, answer: string, score: float}>, chunks: list<array{source: string, title: string, content: string, score: float}>, top_score: float}  $ranked
      */
     private function buildSystemPrompt(array $parsed, array $ranked): string
     {
         $lines = [
-            "Bạn là {$parsed['role']}.",
-            "Bắt buộc chỉ trả lời 100% tiếng Việt (không viết chữ Hán, không lặp lại câu hỏi). Dựa đúng thông tin trong Tài liệu bên dưới để trả lời ngắn gọn, rõ ràng, nêu đúng giá nếu có, xưng {$parsed['bot_pronoun']} và gọi khách là {$parsed['user_pronoun']}.",
+            "Trợ lý tư vấn bán hàng ({$parsed['role']}).",
+            "Hãy dùng đúng dữ liệu bên dưới để trả lời và báo giá ngắn gọn 100% tiếng Việt cho khách (xưng {$parsed['bot_pronoun']}, gọi khách là {$parsed['user_pronoun']}), liệt kê ngắn gọn tối đa 5 ý kèm đúng mức giá.",
         ];
 
         $contextParts = [];
@@ -166,15 +176,45 @@ class LocalLlamaEngine
             $contextParts[] = "- {$qa['question']}: {$qa['answer']}";
         }
         if (isset($ranked['chunks'][0])) {
-            $chunk = $ranked['chunks'][0];
-            $contextParts[] = $chunk['title'].":\n".$this->clipOnLineBoundary($chunk['content'], 1050);
+            $topChunk = $ranked['chunks'][0];
+            $snippet = $topChunk['source'].': '.$topChunk['title']."\n".$topChunk['content'];
+
+            $secondChunk = $ranked['chunks'][1] ?? null;
+            if ($secondChunk !== null && $secondChunk['source'] === $topChunk['source']) {
+                $snippet .= "\n\n".$secondChunk['title']."\n".$secondChunk['content'];
+            }
+
+            $contextParts[] = $this->clipOnLineBoundary($snippet, 950);
         }
 
         if ($contextParts !== []) {
-            $lines[] = "Tài liệu tham khảo:\n".implode("\n", $contextParts);
+            $lines[] = "Dữ liệu bảng giá:\n".implode("\n", $contextParts);
         }
 
         return implode("\n\n", $lines);
+    }
+
+    /**
+     * Detect canned greetings or false AI refusals when RAG already matched relevant pricing/service facts.
+     *
+     * @param  array{qna?: list<mixed>, chunks?: list<mixed>, top_score?: float}  $ranked
+     */
+    public function isUnhelpfulRefusalOrGreeting(string $output, string $query, array $ranked): bool
+    {
+        $topScore = (float) ($ranked['top_score'] ?? 0.0);
+        if ($topScore < 0.85 || $this->text->tokenize($query, true) === []) {
+            return false;
+        }
+
+        $lower = mb_strtolower($output, 'UTF-8');
+
+        if (preg_match('/(?:không có khả năng bán|không thể tiếp tục dịch vụ|không có thông tin cụ thể|chưa có thông tin cụ thể|không thể cung cấp thông tin)/ui', $lower)) {
+            return true;
+        }
+
+        return mb_strlen($output, 'UTF-8') <= 140
+            && ! preg_match('/\d/u', $output)
+            && preg_match('/(?:xin\s+chào|chào\s+bạn|có\s+thể\s+giúp\s+gì|hỗ\s+trợ\s+gì|tư\s+vấn\s+(?:về\s+)?sản\s+phẩm\s+nào)/ui', $lower) === 1;
     }
 
     private function buildUserPrompt(string $query): string

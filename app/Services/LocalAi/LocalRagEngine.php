@@ -88,7 +88,10 @@ class LocalRagEngine
 
         $chunkMatches = [];
         foreach ($parsed['knowledge_chunks'] as $chunk) {
-            $score = $this->text->scoreDocument($query, $chunk['content'], $chunk['title']);
+            $docTitle = $chunk['source'] !== '' && $chunk['source'] !== $chunk['title']
+                ? $chunk['source'].' - '.$chunk['title']
+                : $chunk['title'];
+            $score = $this->text->scoreDocument($query, $chunk['content'], $docTitle);
             if ($score > 0.25) {
                 $chunkMatches[] = [
                     'source' => $chunk['source'],

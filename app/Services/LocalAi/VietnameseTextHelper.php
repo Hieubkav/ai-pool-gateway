@@ -48,7 +48,9 @@ class VietnameseTextHelper
     private const SYNONYM_GROUPS = [
         ['gia', 'chi phi', 'bang gia', 'bao gia', 'phi', 'tien', 'gia ca', 'goi'],
         ['lien he', 'hotline', 'sdt', 'dien thoai', 'zalo', 'email'],
-        ['dang ky', 'mua', 'dat hang', 'su dung', 'trien khai', 'dung thu'],
+        ['mua', 'dat hang', 'su dung', 'thue', 'trien khai', 'dung thu'],
+        ['dang ky', 'tao tai khoan', 'mo dich vu'],
+        ['web', 'website', 'landing page', 'web app', 'thiet ke web'],
         ['bao hanh', 'ho tro', 'support', 'cham soc', 'khac phuc', 'sua'],
         ['tinh nang', 'chuc nang', 'uu diem', 'giai phap', 'dich vu'],
         ['dia chi', 'van phong', 'tru so', 'o dau'],

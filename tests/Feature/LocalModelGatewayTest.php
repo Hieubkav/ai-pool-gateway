@@ -437,4 +437,61 @@ EOT;
         $domainJson = json_decode((string) $domainRes->json('choices.0.message.content'), true);
         $this->assertNull($domainJson['name']);
     }
+
+    public function test_mua_website_matches_website_knowledge_file_not_domain_registration_and_rejects_empty_llama_greetings(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+        config(['cloudflare.pool_strategy' => 'local_only']);
+
+        $prompt = "# VAI TRÒ VÀ ĐỊNH DANH\n"
+            ."Bạn là: Chuyên viên tư vấn sản phẩm & giải pháp.\n"
+            ."Cách xưng hô với khách hàng: Tôi/ Bạn.\n\n"
+            ."# KHO KIẾN THỨC NGUỒN\n"
+            ."<knowledge_base>\n"
+            ."<file name=\"Dịch vụ tên miền của satek\">\n"
+            ."### 2. Lợi ích khi đăng ký\n"
+            ."* Tên miền giúp khách hàng truy cập website của bạn dễ dàng và bảo vệ thương hiệu khi đăng ký.\n"
+            ."</file>\n\n"
+            ."<file name=\"Dịch vụ website của Satek\">\n"
+            ."### 1. Bảng giá & Các gói thiết kế trọn gói\n"
+            ."* Landing Page: 900.000 đ — Tặng domain quốc tế.\n"
+            ."* Website Giới thiệu: 7.900.000 đ.\n"
+            ."* Website Bán hàng: 14.900.000 đ.\n"
+            ."</file>\n"
+            .'</knowledge_base>';
+
+        $res = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'messages' => [
+                ['role' => 'system', 'content' => $prompt],
+                ['role' => 'user', 'content' => 'tôi muốn mua website'],
+            ],
+        ])->assertOk();
+
+        $content = (string) $res->json('choices.0.message.content');
+        $this->assertStringContainsString('7.900.000', $content);
+        $this->assertStringNotContainsString('Lợi ích khi đăng ký', $content);
+
+        $llama = app(LocalLlamaEngine::class);
+        $this->assertTrue($llama->isUnhelpfulRefusalOrGreeting(
+            'Xin chào! Tôi có thể giúp gì cho bạn?',
+            'tôi muốn mua website',
+            ['top_score' => 2.5],
+        ));
+        $this->assertTrue($llama->isUnhelpfulRefusalOrGreeting(
+            'Tôi là trợ lý AI và không có khả năng bán sản phẩm hoặc dịch vụ.',
+            'bạn có bán web không',
+            ['top_score' => 2.1],
+        ));
+        $this->assertFalse($llama->isUnhelpfulRefusalOrGreeting(
+            'Xin chào! Tôi là trợ lý AI của Satek, tôi có thể giúp gì cho bạn?',
+            'chào shop',
+            ['top_score' => 1.0],
+        ));
+        $this->assertFalse($llama->isUnhelpfulRefusalOrGreeting(
+            'Satek có gói Website Giới thiệu giá 7.900.000 đ và Landing Page 900.000 đ.',
+            'tôi muốn mua website',
+            ['top_score' => 2.5],
+        ));
+    }
 }
