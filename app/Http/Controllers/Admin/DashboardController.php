@@ -8,17 +8,21 @@ use App\Models\User;
 use App\Models\WidgetClient;
 use App\Services\Cloudflare\CfKeyPoolService;
 use App\Services\Cloudflare\PoolKey;
+use App\Services\LocalAi\LocalAiSettingsService;
+use App\Services\LocalAi\LocalGatewayService;
 use Carbon\CarbonImmutable;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 use Laravel\Sanctum\PersonalAccessToken;
 
 class DashboardController extends Controller
 {
-    public function index(Request $request, CfKeyPoolService $pool): View
+    public function index(Request $request, CfKeyPoolService $pool, LocalAiSettingsService $localSettings): View
     {
         $poolKeys = $pool->allKeys()->map(function (PoolKey $key) use ($pool): array {
             $stats = $pool->statsOf($key);
@@ -114,6 +118,12 @@ class DashboardController extends Controller
             'baseUrl' => $baseUrl,
             'defaultModel' => config('cloudflare.default_model'),
             'poolStrategy' => $pool->activeStrategy(),
+            'localAi' => [
+                'model_id' => config('cloudflare.local_model_id', 'vitrasau-local'),
+                'engine' => $localSettings->activeEngine(),
+                'default_knowledge' => $localSettings->defaultKnowledge(),
+                'diagnostics' => $localSettings->diagnostics(),
+            ],
         ]);
     }
 
@@ -217,7 +227,7 @@ class DashboardController extends Controller
     public function updateStrategy(Request $request, CfKeyPoolService $pool): RedirectResponse
     {
         $validated = $request->validate([
-            'strategy' => ['required', 'string', 'in:smart_balance,groq_first,cloudflare_first,round_robin'],
+            'strategy' => ['required', 'string', Rule::in(CfKeyPoolService::STRATEGIES)],
         ]);
 
         $pool->setStrategy($validated['strategy']);
@@ -225,6 +235,102 @@ class DashboardController extends Controller
         return redirect()
             ->route('admin.dashboard')
             ->with('success', "Đã chuyển chiến lược chia tải pool sang [{$validated['strategy']}].");
+    }
+
+    public function updateLocalAi(
+        Request $request,
+        CfKeyPoolService $pool,
+        LocalAiSettingsService $localSettings,
+    ): RedirectResponse {
+        $validated = $request->validate([
+            'strategy' => ['nullable', 'string', Rule::in(CfKeyPoolService::STRATEGIES)],
+            'engine' => ['required', 'string', Rule::in(LocalAiSettingsService::ENGINES)],
+            'default_knowledge' => ['nullable', 'string', 'max:20000'],
+            'llama_bin' => ['nullable', 'string', 'max:500'],
+            'llama_model' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        if (! empty($validated['strategy'])) {
+            $pool->setStrategy($validated['strategy']);
+        }
+
+        $localSettings->setEngine($validated['engine']);
+        $localSettings->setDefaultKnowledge((string) ($validated['default_knowledge'] ?? ''));
+
+        if ($request->hasAny(['llama_bin', 'llama_model'])) {
+            $localSettings->setLlamaPaths(
+                $validated['llama_bin'] ?? null,
+                $validated['llama_model'] ?? null,
+            );
+        }
+
+        return redirect()
+            ->route('admin.dashboard')
+            ->with('success', 'Đã lưu cấu hình điều phối chủ động & Model Nhà Làm.');
+    }
+
+    public function testLocalAi(
+        Request $request,
+        LocalGatewayService $localGateway,
+    ): JsonResponse {
+        $validated = $request->validate([
+            'message' => ['required', 'string', 'max:2000'],
+            'engine' => ['nullable', 'string', Rule::in(LocalAiSettingsService::ENGINES)],
+            'system_prompt' => ['nullable', 'string', 'max:20000'],
+            'simulate_satek' => ['nullable', 'boolean'],
+        ]);
+
+        $messages = [];
+        $systemPrompt = trim((string) ($validated['system_prompt'] ?? ''));
+        if ($systemPrompt !== '') {
+            $messages[] = ['role' => 'system', 'content' => $systemPrompt];
+        }
+        $messages[] = ['role' => 'user', 'content' => $validated['message']];
+
+        $payload = [
+            'model' => 'default',
+            'messages' => $messages,
+        ];
+
+        $simulateSatek = $request->boolean('simulate_satek', true);
+        if ($simulateSatek) {
+            $payload['response_format'] = [
+                'type' => 'json_schema',
+                'json_schema' => [
+                    'name' => 'chat_response',
+                    'strict' => true,
+                    'schema' => [
+                        'type' => 'object',
+                        'properties' => [
+                            'reply' => ['type' => 'string'],
+                            'name' => ['type' => ['string', 'null']],
+                            'phone' => ['type' => ['string', 'null']],
+                            'summary' => ['type' => ['string', 'null']],
+                        ],
+                        'required' => ['reply', 'name', 'phone', 'summary'],
+                        'additionalProperties' => false,
+                    ],
+                ],
+            ];
+        }
+
+        $result = $localGateway->chatCompletions(
+            payload: $payload,
+            tokenName: 'admin-local-test',
+            forcedEngine: $validated['engine'] ?? null,
+        );
+
+        $rawContent = (string) ($result['data']['choices'][0]['message']['content'] ?? '');
+        $parsedJson = $simulateSatek ? json_decode($rawContent, true) : null;
+
+        return response()->json([
+            'ok' => $result['ok'],
+            'key_name' => $result['key_name'],
+            'model' => $result['data']['model'] ?? null,
+            'raw_content' => $rawContent,
+            'parsed' => is_array($parsedJson) ? $parsedJson : null,
+            'usage' => $result['data']['usage'] ?? null,
+        ]);
     }
 
     /**

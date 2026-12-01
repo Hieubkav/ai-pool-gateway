@@ -756,7 +756,15 @@
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
                 </div>
                 <span class="brand-title">Workers AI Gateway</span>
-                <span class="model-pill">{{ $defaultModel }}</span>
+                <span class="model-pill">
+                    @if ($poolStrategy === 'local_only')
+                        🏠 {{ $localAi['model_id'] }} ({{ $localAi['engine'] }})
+                    @elseif ($poolStrategy === 'smart_balance_fallback')
+                        🛡️ {{ $defaultModel }} + Local Fallback
+                    @else
+                        {{ $defaultModel }}
+                    @endif
+                </span>
             </div>
 
             <div class="topbar-right">
@@ -833,6 +841,133 @@
                 <span class="kpi-label">Server API Tokens</span>
                 <span class="kpi-value num">{{ $apiTokens->count() }}</span>
                 <span class="kpi-sub">Endpoint <code class="inline-code">POST /api/chat/completions</code></span>
+            </div>
+        </section>
+
+        {{-- Section 0: Proactive Gateway Control & Self-Hosted Local Model --}}
+        @php
+            $diag = $localAi['diagnostics'];
+            $vietnixInstallCmd = "mkdir -p storage/app/local-ai/bin storage/app/local-ai/models storage/app/local-ai/tmp && \\\n"
+                ."ASSET=$(curl -fsSL https://api.github.com/repos/ggml-org/llama.cpp/releases/latest | /opt/alt/python311/bin/python3 -c 'import sys,json; print(next(a[\"browser_download_url\"] for a in json.load(sys.stdin)[\"assets\"] if \"bin-ubuntu-x64\" in a[\"browser_download_url\"] and \"vulkan\" not in a[\"browser_download_url\"] and \"cuda\" not in a[\"browser_download_url\"]))') && \\\n"
+                ."curl -fL -o storage/app/local-ai/tmp/pkg \"\$ASSET\" && \\\n"
+                ."if [[ \"\$ASSET\" == *.zip ]]; then /opt/alt/python311/bin/python3 -m zipfile -e storage/app/local-ai/tmp/pkg storage/app/local-ai/bin; else tar -xzf storage/app/local-ai/tmp/pkg -C storage/app/local-ai/bin; fi && \\\n"
+                ."rm -f storage/app/local-ai/tmp/pkg && \\\n"
+                ."ln -sf \"\$(find storage/app/local-ai/bin -name llama-cli -type f | head -n 1)\" storage/app/local-ai/bin/llama-cli && \\\n"
+                ."chmod +x storage/app/local-ai/bin/llama-cli && \\\n"
+                ."curl -fL -o storage/app/local-ai/models/model.gguf https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q4_K_M.gguf";
+        @endphp
+        <section class="card" id="local-ai-section">
+            <div class="card-head">
+                <div>
+                    <h2>Chủ động Điều Phối &amp; Model Nhà Làm ({{ $localAi['model_id'] }})</h2>
+                    <p class="card-sub">
+                        CRM chỉ cần giữ nguyên <code class="inline-code">model: default</code> — toàn quyền chuyển giữa <strong>Pool Cloudflare/Groq</strong> và <strong>Model Nhà Làm</strong> tại đây, gọi thoải mái không giới hạn quota.
+                    </p>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                    @if ($poolStrategy === 'local_only')
+                        <span class="pill pill-ok">● Đang chạy: Model Nhà Làm 100%</span>
+                    @elseif ($poolStrategy === 'smart_balance_fallback')
+                        <span class="pill pill-cf">● Pool + Tự cứu Nhà Làm</span>
+                    @else
+                        <span class="pill pill-neutral">● Đang chạy: {{ $poolStrategy }}</span>
+                    @endif
+                    <span class="pill {{ $diag['llama_ready'] ? 'pill-ok' : 'pill-warn' }}">
+                        {{ $diag['llama_ready'] ? 'llama.cpp: Sẵn sàng ('.$diag['model_size_mb'].' MB)' : 'llama.cpp: Chưa cài (dùng Pure-PHP)' }}
+                    </span>
+                </div>
+            </div>
+
+            <div class="card-body two-col">
+                <form method="POST" action="{{ route('admin.local.update') }}" style="display:flex;flex-direction:column;gap:14px;">
+                    @csrf
+                    <div class="f-group">
+                        <label for="local-strategy">Chế độ nhận request từ CRM (<code class="inline-code">model=default</code>)</label>
+                        <select id="local-strategy" name="strategy" class="input-well">
+                            <option value="local_only" @selected($poolStrategy === 'local_only')>🏠 Chỉ dùng Model Nhà Làm (Không tốn 1 key CF/Groq nào)</option>
+                            <option value="smart_balance_fallback" @selected($poolStrategy === 'smart_balance_fallback')>🛡️ Pool CF/Groq trước -> Tự cứu sang Nhà Làm khi hết key</option>
+                            <option value="smart_balance" @selected($poolStrategy === 'smart_balance')>Smart Balance (Chỉ Pool CF + Groq)</option>
+                            <option value="groq_first" @selected($poolStrategy === 'groq_first')>Groq First (Nhanh nhất trước)</option>
+                            <option value="cloudflare_first" @selected($poolStrategy === 'cloudflare_first')>Cloudflare First (Dự phòng Groq)</option>
+                            <option value="round_robin" @selected($poolStrategy === 'round_robin')>Round-Robin (Xoay tuần tự)</option>
+                        </select>
+                        <span class="f-hint">Hoặc CRM có thể gọi trực tiếp tên model <code class="inline-code">{{ $localAi['model_id'] }}</code>, <code class="inline-code">local-php</code>, <code class="inline-code">local-llama</code> bất cứ lúc nào.</span>
+                    </div>
+
+                    <div class="f-group">
+                        <label for="local-engine">Lõi Model Nhà Làm (Engine nội bộ)</label>
+                        <select id="local-engine" name="engine" class="input-well">
+                            <option value="php_rag" @selected($localAi['engine'] === 'php_rag')>⚡ Pure-PHP Satek Engine (&lt;30ms, RAM ~5MB, chuẩn Q&amp;A + RAG + Lead JSON)</option>
+                            <option value="llama_cpp" @selected($localAi['engine'] === 'llama_cpp')>🧠 Local C++ llama.cpp trên Host Vietnix (Tự fallback về PHP nếu thiếu binary/GGUF)</option>
+                        </select>
+                    </div>
+
+                    <details class="f-advanced">
+                        <summary>Cấu hình nâng cao: Kiến thức dự phòng &amp; Đường dẫn llama.cpp</summary>
+                        <div class="f-advanced-grid">
+                            <div class="f-group full">
+                                <label for="local-knowledge">Kiến thức mặc định (dùng khi caller không gửi &lt;knowledge_base&gt;)</label>
+                                <textarea id="local-knowledge" name="default_knowledge" class="input-well" rows="4" placeholder="# Bảng giá dịch vụ&#10;Gói Starter 299k/tháng...">{{ $localAi['default_knowledge'] }}</textarea>
+                            </div>
+                            <div class="f-group">
+                                <label for="local-bin">Đường dẫn <code class="inline-code">llama-cli</code></label>
+                                <input id="local-bin" type="text" name="llama_bin" class="input-well mono" value="{{ $diag['binary_path'] }}">
+                                <span class="f-hint">Trạng thái: {{ $diag['binary_executable'] ? '✓ Có file thực thi' : '✕ Chưa thấy file' }} · proc_open: {{ $diag['proc_open_enabled'] ? 'Mở' : 'Bị khóa' }}</span>
+                            </div>
+                            <div class="f-group">
+                                <label for="local-model">Đường dẫn Model <code class="inline-code">.gguf</code></label>
+                                <input id="local-model" type="text" name="llama_model" class="input-well mono" value="{{ $diag['model_path'] }}">
+                                <span class="f-hint">Trạng thái: {{ $diag['model_exists'] ? '✓ '.$diag['model_size_mb'].' MB' : '✕ Chưa tải model' }}</span>
+                            </div>
+                            <div class="f-group full">
+                                <label>Lệnh cài nhanh <code class="inline-code">llama-cli</code> + <code class="inline-code">SmolLM2-135M</code> (~105 MB) trên Terminal Vietnix</label>
+                                <div class="token-reveal" style="align-items:flex-start;">
+                                    <code class="mono" id="vietnix-llama-cmd" style="white-space:pre-wrap;word-break:break-all;font-size:11px;">{{ $vietnixInstallCmd }}</code>
+                                    <button type="button" class="btn btn-secondary btn-sm" onclick="copyText(document.getElementById('vietnix-llama-cmd').textContent, this)">Copy Lệnh</button>
+                                </div>
+                            </div>
+                        </div>
+                    </details>
+
+                    <div>
+                        <button type="submit" class="btn btn-primary btn-md">Lưu cấu hình chủ động</button>
+                    </div>
+                </form>
+
+                <div style="background:var(--well);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:12px;">
+                    <div>
+                        <strong style="font-size:14px;">Test thử Model Nhà Làm (giả lập CRM gọi <code class="inline-code">model=default</code>)</strong>
+                        <p class="card-sub" style="margin-top:2px;">Kiểm tra bóc tách Q&amp;A, bắt tên/SĐT và JSON Schema <code class="inline-code">chat_response</code> ngay tại đây.</p>
+                    </div>
+
+                    <div class="f-group">
+                        <label for="test-local-msg">Tin nhắn khách hàng</label>
+                        <input id="test-local-msg" type="text" class="input-well" value="Chào shop, mình tên Hùng SĐT 0912345678, bên bạn giá gói thiết kế web thế nào?">
+                    </div>
+
+                    <div class="f-group">
+                        <label for="test-local-sys">System Prompt giả lập từ CRM (tùy chọn)</label>
+                        <textarea id="test-local-sys" class="input-well mono" rows="4" style="font-size:11.5px;">Bạn là: Trợ lý tư vấn Satek.
+Cách xưng hô với khách hàng: Em - Anh/Chị
+# HÀNH VI KHI KHÔNG TÌM THẤY DỮ LIỆU
+- Nếu không tìm thấy thông tin phù hợp, hãy thông báo lịch sự và chờ nhân viên hỗ trợ liên hệ lại.
+# CÂU HỎI THƯỜNG GẶP (Q&A)
+<qna_list>
+- Q: Giá gói thiết kế website bên bạn thế nào?
+  A: Gói thiết kế web chuẩn SEO bên em hiện từ 4.900.000đ trọn gói năm đầu ạ.
+</qna_list></textarea>
+                    </div>
+
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                        <label class="check-row">
+                            <input type="checkbox" id="test-local-satek" checked>
+                            <span>Trả chuẩn JSON Schema CRM</span>
+                        </label>
+                        <button type="button" class="btn btn-secondary btn-sm" id="test-local-btn" onclick="runLocalAiTest()">Chạy Test Ngay →</button>
+                    </div>
+
+                    <pre id="test-local-output" class="mono" style="margin:0;background:#0f172a;color:#e2e8f0;padding:12px;border-radius:8px;font-size:11.5px;white-space:pre-wrap;word-break:break-word;display:none;"></pre>
+                </div>
             </div>
         </section>
 
@@ -964,6 +1099,8 @@
                             @csrf
                             <select name="strategy" class="input-well" style="width:auto;padding:5px 10px;font-size:12px;" onchange="this.form.submit()" aria-label="Chiến lược chia tải pool">
                                 <option value="smart_balance" @selected($poolStrategy === 'smart_balance')>Smart Balance (Đa hãng chuẩn)</option>
+                                <option value="smart_balance_fallback" @selected($poolStrategy === 'smart_balance_fallback')>Pool + Tự cứu Nhà Làm</option>
+                                <option value="local_only" @selected($poolStrategy === 'local_only')>Chỉ Model Nhà Làm (100%)</option>
                                 <option value="groq_first" @selected($poolStrategy === 'groq_first')>Groq First (Nhanh nhất trước)</option>
                                 <option value="cloudflare_first" @selected($poolStrategy === 'cloudflare_first')>Cloudflare First (Dự phòng Groq)</option>
                                 <option value="round_robin" @selected($poolStrategy === 'round_robin')>Round-Robin (Xoay tuần tự)</option>
@@ -1202,7 +1339,9 @@
                                         </div>
                                         <div class="cell-meta">
                                             Key: <code class="inline-code">{{ $log->cf_key_label ?? '—' }}</code>
-                                            @if ($log->model && ! str_starts_with($log->model, '@cf/'))
+                                            @if ($log->cf_key_label && str_starts_with($log->cf_key_label, 'local:'))
+                                                <span class="pill pill-ok" style="padding:1px 6px;font-size:10px">LOCAL</span>
+                                            @elseif ($log->model && ! str_starts_with($log->model, '@cf/'))
                                                 <span class="pill pill-groq" style="padding:1px 6px;font-size:10px">GROQ</span>
                                             @elseif ($log->cf_key_label)
                                                 <span class="pill pill-cf" style="padding:1px 6px;font-size:10px">CF</span>
@@ -1571,6 +1710,39 @@
             }
 
             logModal.showModal();
+        }
+
+        async function runLocalAiTest() {
+            var btn = document.getElementById('test-local-btn');
+            var out = document.getElementById('test-local-output');
+            btn.disabled = true;
+            btn.textContent = 'Đang chạy...';
+            out.style.display = 'block';
+            out.textContent = 'Đang gọi LocalGatewayService...';
+
+            try {
+                var res = await fetch(@json(route('admin.local.test')), {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': @json(csrf_token()),
+                    },
+                    body: JSON.stringify({
+                        message: document.getElementById('test-local-msg').value,
+                        system_prompt: document.getElementById('test-local-sys').value,
+                        engine: document.getElementById('local-engine').value,
+                        simulate_satek: document.getElementById('test-local-satek').checked,
+                    }),
+                });
+                var data = await res.json();
+                out.textContent = JSON.stringify(data, null, 2);
+            } catch (err) {
+                out.textContent = 'Lỗi test: ' + (err && err.message ? err.message : String(err));
+            } finally {
+                btn.disabled = false;
+                btn.textContent = 'Chạy Test Ngay →';
+            }
         }
     </script>
 </body>

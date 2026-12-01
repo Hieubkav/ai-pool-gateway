@@ -5,6 +5,8 @@ namespace App\Services\Cloudflare;
 use App\Models\CfRequestLog;
 use App\Models\User;
 use App\Models\WidgetClient;
+use App\Services\LocalAi\LocalAiSettingsService;
+use App\Services\LocalAi\LocalGatewayService;
 use Illuminate\Http\Client\ConnectionException;
 use Throwable;
 
@@ -13,10 +15,12 @@ class CfGatewayService
     public function __construct(
         private readonly CfKeyPoolService $pool,
         private readonly CloudflareAiClient $client,
+        private readonly LocalAiSettingsService $localSettings,
+        private readonly LocalGatewayService $localGateway,
     ) {}
 
     /**
-     * Execute a chat completion request across the Cloudflare key pool with automatic failover.
+     * Execute a chat completion request across local self-hosted AI or Cloudflare/Groq pool with failover.
      *
      * @param  array<string, mixed>  $payload
      * @return array{ok: bool, status: int, data: array<string, mixed>, key_name?: string}
@@ -27,12 +31,22 @@ class CfGatewayService
         ?string $tokenName = null,
         ?WidgetClient $widgetClient = null,
     ): array {
+        $strategy = $this->pool->activeStrategy();
+
+        if ($this->localSettings->isExplicitLocalModel($payload['model'] ?? null) || $strategy === 'local_only') {
+            return $this->localGateway->chatCompletions($payload, $user, $tokenName, $widgetClient);
+        }
+
         $maxAttempts = max((int) config('cloudflare.max_retries', 3), 1);
         $candidates = $this->pool->pickCandidates($maxAttempts, $payload);
         $resolvedModel = $this->client->resolveModel($payload['model'] ?? null);
         $requestMessages = is_array($payload['messages'] ?? null) ? $payload['messages'] : null;
 
         if ($candidates->isEmpty()) {
+            if ($strategy === 'smart_balance_fallback') {
+                return $this->localGateway->chatCompletions($payload, $user, $tokenName, $widgetClient);
+            }
+
             $this->recordLog($user, $widgetClient, $tokenName, null, null, $resolvedModel, 503, null, 0, 'No active Cloudflare keys available in pool', $requestMessages);
 
             return [
@@ -150,6 +164,10 @@ class CfGatewayService
             );
 
             if (! $classified['retryable']) {
+                if ($strategy === 'smart_balance_fallback') {
+                    return $this->localGateway->chatCompletions($payload, $user, $tokenName, $widgetClient);
+                }
+
                 return [
                     'ok' => false,
                     'status' => $status,
@@ -157,6 +175,10 @@ class CfGatewayService
                     'key_name' => $key->name,
                 ];
             }
+        }
+
+        if ($strategy === 'smart_balance_fallback') {
+            return $this->localGateway->chatCompletions($payload, $user, $tokenName, $widgetClient);
         }
 
         return [
@@ -186,30 +208,21 @@ class CfGatewayService
         ?string $responseText = null,
         ?string $reasoningText = null,
     ): void {
-        if (! config('cloudflare.log_requests', true)) {
-            return;
-        }
-
-        $storeContent = (bool) config('cloudflare.log_content', true);
-
-        CfRequestLog::create([
-            'user_id' => $user?->id,
-            'widget_client_id' => $widgetClient?->id,
-            'token_name' => $tokenName,
-            'cf_key_id' => $cfKeyId,
-            'cf_key_label' => $cfKeyLabel,
-            'model' => $model,
-            'request_messages' => $storeContent ? $requestMessages : null,
-            'response_text' => $storeContent ? $responseText : null,
-            'reasoning_text' => $storeContent ? $reasoningText : null,
-            'status_code' => $statusCode,
-            'prompt_tokens' => isset($usage['prompt_tokens']) ? (int) $usage['prompt_tokens'] : null,
-            'completion_tokens' => isset($usage['completion_tokens']) ? (int) $usage['completion_tokens'] : null,
-            'total_tokens' => isset($usage['total_tokens']) ? (int) $usage['total_tokens'] : null,
-            'neurons' => is_numeric($usage['neurons'] ?? null) ? (float) $usage['neurons'] : null,
-            'duration_ms' => $durationMs,
-            'error_message' => $errorMessage ? mb_substr($errorMessage, 0, 2000) : null,
-        ]);
+        CfRequestLog::recordGatewayCall(
+            $user,
+            $widgetClient,
+            $tokenName,
+            $cfKeyId,
+            $cfKeyLabel,
+            $model,
+            $statusCode,
+            $usage,
+            $durationMs,
+            $errorMessage,
+            $requestMessages,
+            $responseText,
+            $reasoningText,
+        );
     }
 
     /**

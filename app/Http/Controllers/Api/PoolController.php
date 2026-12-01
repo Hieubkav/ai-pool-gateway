@@ -6,13 +6,15 @@ use App\Http\Controllers\Controller;
 use App\Services\Cloudflare\CfKeyPoolService;
 use App\Services\Cloudflare\CloudflareAiClient;
 use App\Services\Cloudflare\PoolKey;
+use App\Services\LocalAi\LocalAiSettingsService;
 use Illuminate\Http\JsonResponse;
 
 class PoolController extends Controller
 {
-    public function models(CloudflareAiClient $client): JsonResponse
+    public function models(CloudflareAiClient $client, LocalAiSettingsService $localSettings): JsonResponse
     {
         $defaultModel = $client->resolveModel(null);
+        $localModelId = (string) config('cloudflare.local_model_id', 'vitrasau-local');
 
         return response()->json([
             'object' => 'list',
@@ -29,11 +31,29 @@ class PoolController extends Controller
                     'owned_by' => 'cloudflare-workers-ai',
                     'alias_for' => $defaultModel,
                 ],
+                [
+                    'id' => $localModelId,
+                    'object' => 'model',
+                    'owned_by' => 'vitrasau-local',
+                    'engine' => $localSettings->activeEngine(),
+                ],
+                [
+                    'id' => 'local-php',
+                    'object' => 'model',
+                    'owned_by' => 'vitrasau-local',
+                    'engine' => LocalAiSettingsService::ENGINE_PHP_RAG,
+                ],
+                [
+                    'id' => 'local-llama',
+                    'object' => 'model',
+                    'owned_by' => 'vitrasau-local',
+                    'engine' => LocalAiSettingsService::ENGINE_LLAMA_CPP,
+                ],
             ],
         ]);
     }
 
-    public function status(CfKeyPoolService $pool): JsonResponse
+    public function status(CfKeyPoolService $pool, LocalAiSettingsService $localSettings): JsonResponse
     {
         $keys = $pool->allKeys();
 
@@ -80,9 +100,11 @@ class PoolController extends Controller
 
         return response()->json([
             'default_model' => config('cloudflare.default_model'),
+            'local_model_id' => config('cloudflare.local_model_id'),
             'cache_store' => config('cloudflare.cache_store') ?: config('cache.default'),
             'summary' => $summary,
             'pool_usage' => $pool->poolUsageSummary(),
+            'local_ai' => $localSettings->diagnostics(),
             'keys' => $items,
         ]);
     }

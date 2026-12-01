@@ -43,6 +43,9 @@ Route::prefix('admin')->name('admin.')->group(function () {
         Route::post('/pool/reset', [DashboardController::class, 'resetPool'])->name('pool.reset');
         Route::post('/pool/strategy', [DashboardController::class, 'updateStrategy'])->name('pool.strategy');
 
+        Route::post('/local-ai', [DashboardController::class, 'updateLocalAi'])->name('local.update');
+        Route::post('/local-ai/test', [DashboardController::class, 'testLocalAi'])->name('local.test');
+
         Route::post('/widgets', [DashboardController::class, 'storeWidget'])->name('widgets.store');
         Route::put('/widgets/{widget}', [DashboardController::class, 'updateWidget'])->name('widgets.update');
         Route::post('/widgets/{widget}/toggle', [DashboardController::class, 'toggleWidget'])->name('widgets.toggle');

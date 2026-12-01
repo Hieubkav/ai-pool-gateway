@@ -1,0 +1,325 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\CfKey;
+use App\Models\User;
+use App\Services\Cloudflare\CfKeyPoolService;
+use App\Services\LocalAi\LocalAiSettingsService;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
+use Laravel\Sanctum\Sanctum;
+use Tests\TestCase;
+
+class LocalModelGatewayTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_local_only_strategy_intercepts_default_model_and_answers_satek_crm_contract_without_upstream_calls(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.pool_strategy' => 'local_only',
+            'cloudflare.env_keys' => [
+                ['name' => 'KEY1', 'account_id' => 'aaaa1111aaaa1111aaaa1111aaaa1111', 'api_token' => 'env-token-1'],
+            ],
+        ]);
+
+        Http::fake();
+
+        $systemPrompt = <<<'EOT'
+# VAI TRÒ VÀ ĐỊNH DANH
+Bạn là: Chuyên viên tư vấn Satek.
+Cách xưng hô với khách hàng: Em - Anh/Chị
+
+# HÀNH VI KHI KHÔNG TÌM THẤY DỮ LIỆU
+- Nếu không tìm thấy thông tin phù hợp, hãy thông báo lịch sự rằng vấn đề đã được ghi nhận và yêu cầu khách hàng chờ nhân viên hỗ trợ liên hệ lại.
+
+# CÂU HỎI THƯỜNG GẶP (Q&A)
+<qna_list>
+- Q: Giá gói thiết kế website chuẩn SEO bao nhiêu?
+  A: Gói thiết kế website chuẩn SEO bên Satek hiện có giá từ 4.900.000đ trọn gói năm đầu (tặng tên miền và hosting NVMe).
+</qna_list>
+
+# KHO KIẾN THỨC NGUỒN
+<knowledge_base>
+<file name="satek-crm.txt">
+## Giải pháp Satek CRM
+Satek CRM giúp quản lý khách hàng đa kênh, tự động chăm sóc lead và tích hợp chatbot AI trên website.
+</file>
+</knowledge_base>
+EOT;
+
+        $response = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'temperature' => 0.2,
+            'messages' => [
+                ['role' => 'system', 'content' => $systemPrompt],
+                [
+                    'role' => 'user',
+                    'content' => [
+                        ['type' => 'text', 'text' => 'Chào shop, mình tên Nguyễn Văn Hùng sđt 0912.345.678, chi phi lam website chuan seo ben ban the nao?'],
+                    ],
+                ],
+            ],
+            'response_format' => [
+                'type' => 'json_schema',
+                'json_schema' => [
+                    'name' => 'chat_response',
+                    'strict' => true,
+                    'schema' => [
+                        'type' => 'object',
+                        'properties' => [
+                            'reply' => ['type' => 'string'],
+                            'name' => ['type' => ['string', 'null']],
+                            'phone' => ['type' => ['string', 'null']],
+                            'summary' => ['type' => ['string', 'null']],
+                        ],
+                        'required' => ['reply', 'name', 'phone', 'summary'],
+                        'additionalProperties' => false,
+                    ],
+                ],
+            ],
+        ]);
+
+        $response->assertOk()
+            ->assertHeader('X-CF-Pool-Key', 'local:php_rag')
+            ->assertJsonPath('model', 'vitrasau-local');
+
+        Http::assertNothingSent();
+
+        $rawContent = (string) $response->json('choices.0.message.content');
+        $parsed = json_decode($rawContent, true);
+
+        $this->assertIsArray($parsed);
+        $this->assertStringContainsString('4.900.000đ', $parsed['reply']);
+        $this->assertSame('Nguyễn Văn Hùng', $parsed['name']);
+        $this->assertSame('0912345678', $parsed['phone']);
+        $this->assertNotEmpty($parsed['summary']);
+        $this->assertGreaterThan(0, (int) $response->json('usage.total_tokens'));
+
+        $this->assertDatabaseHas('cf_request_logs', [
+            'cf_key_label' => 'local:php_rag',
+            'model' => 'vitrasau-local',
+            'status_code' => 200,
+        ]);
+    }
+
+    public function test_local_engine_handles_knowledge_base_fallback_and_non_lead_questions_cleanly(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config(['cloudflare.pool_strategy' => 'local_only']);
+
+        $systemPrompt = <<<'EOT'
+# VAI TRÒ VÀ ĐỊNH DANH
+Bạn là: Trợ lý Satek.
+Cách xưng hô với khách hàng: Em - Anh/Chị
+
+# HÀNH VI KHI KHÔNG TÌM THẤY DỮ LIỆU
+- Nếu không tìm thấy thông tin phù hợp, hãy thông báo lịch sự rằng vấn đề đã được ghi nhận và yêu cầu khách hàng chờ nhân viên hỗ trợ liên hệ lại.
+
+# KHO KIẾN THỨC NGUỒN
+<knowledge_base>
+<file name="guide.md">
+## Bảo hành trọn đời
+Hệ thống website được bảo hành kỹ thuật trọn đời và hỗ trợ backup dữ liệu hằng ngày.
+</file>
+</knowledge_base>
+EOT;
+
+        // Knowledge base match without false-positive name extraction
+        $kbRes = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'messages' => [
+                ['role' => 'system', 'content' => $systemPrompt],
+                ['role' => 'user', 'content' => 'Chính sách bảo hành website bên bạn là gì vậy?'],
+            ],
+            'response_format' => [
+                'type' => 'json_schema',
+                'json_schema' => [
+                    'name' => 'chat_response',
+                    'strict' => true,
+                    'schema' => [
+                        'type' => 'object',
+                        'properties' => [
+                            'reply' => ['type' => 'string'],
+                            'name' => ['type' => ['string', 'null']],
+                            'phone' => ['type' => ['string', 'null']],
+                            'summary' => ['type' => ['string', 'null']],
+                        ],
+                    ],
+                ],
+            ],
+        ])->assertOk();
+
+        $kbJson = json_decode((string) $kbRes->json('choices.0.message.content'), true);
+        $this->assertStringContainsString('bảo hành kỹ thuật trọn đời', $kbJson['reply']);
+        $this->assertNull($kbJson['name']);
+        $this->assertNull($kbJson['phone']);
+
+        // Unmatched question respects staff fallback rule
+        $fallbackRes = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'messages' => [
+                ['role' => 'system', 'content' => $systemPrompt],
+                ['role' => 'user', 'content' => 'Bên bạn có cho thuê máy xúc công trình ở Đà Lạt không?'],
+            ],
+            'response_format' => ['type' => 'json_object'],
+        ])->assertOk();
+
+        $fallbackJson = json_decode((string) $fallbackRes->json('choices.0.message.content'), true);
+        $this->assertStringContainsString('nhân viên hỗ trợ', $fallbackJson['reply']);
+    }
+
+    public function test_smart_balance_fallback_rescues_exhausted_or_empty_pool_with_local_model(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.pool_strategy' => 'smart_balance_fallback',
+            'cloudflare.env_keys' => [],
+        ]);
+
+        CfKey::create([
+            'name' => 'acc-exhausted',
+            'account_id' => '11111111111111111111111111111111',
+            'api_token' => 'tok-1',
+            'is_active' => true,
+        ]);
+
+        Http::fake([
+            '*' => Http::response([
+                'errors' => [['code' => 4006, 'message' => 'Daily allocation exhausted']],
+            ], 429),
+        ]);
+
+        $res = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'messages' => [
+                ['role' => 'user', 'content' => 'Xin chào, tư vấn giúp tôi'],
+            ],
+        ]);
+
+        $res->assertOk()
+            ->assertHeader('X-CF-Pool-Key', 'local:php_rag');
+
+        $this->assertNotEmpty($res->json('choices.0.message.content'));
+    }
+
+    public function test_explicit_local_models_work_even_under_smart_balance_and_llama_gracefully_falls_back_to_php(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.pool_strategy' => 'smart_balance',
+            'cloudflare.local_llama_bin' => storage_path('app/local-ai/non-existent-llama-cli'),
+            'cloudflare.local_llama_model' => storage_path('app/local-ai/non-existent.gguf'),
+        ]);
+
+        Http::fake();
+
+        $this->postJson('/api/v1/chat/completions', [
+            'model' => 'vitrasau-local',
+            'messages' => [
+                ['role' => 'user', 'content' => 'Chào bạn'],
+            ],
+        ])->assertOk()->assertHeader('X-CF-Pool-Key', 'local:php_rag');
+
+        // Requesting local-llama when binary is missing cleanly falls back to php_rag instead of 500
+        $this->postJson('/api/v1/chat/completions', [
+            'model' => 'local-llama',
+            'messages' => [
+                ['role' => 'user', 'content' => 'Chào bạn'],
+            ],
+        ])->assertOk()->assertHeader('X-CF-Pool-Key', 'local:php_rag');
+
+        Http::assertNothingSent();
+
+        $models = $this->getJson('/api/v1/models')->assertOk();
+        $ids = array_column((array) $models->json('data'), 'id');
+        $this->assertSame('@cf/openai/gpt-oss-120b', $ids[0]);
+        $this->assertContains('vitrasau-local', $ids);
+        $this->assertContains('local-php', $ids);
+        $this->assertContains('local-llama', $ids);
+    }
+
+    public function test_admin_can_switch_proactive_local_mode_save_default_knowledge_and_run_interactive_test(): void
+    {
+        config([
+            'admin.accounts' => [
+                'admin@admin.com' => ['email' => 'admin@admin.com', 'password' => 'admin'],
+            ],
+        ]);
+
+        $this->post('/admin/login', [
+            'email' => 'admin@admin.com',
+            'password' => 'admin',
+        ])->assertRedirect('/admin');
+
+        $this->post('/admin/local-ai', [
+            'strategy' => 'local_only',
+            'engine' => LocalAiSettingsService::ENGINE_PHP_RAG,
+            'default_knowledge' => "# Bảng giá tên miền\nTên miền .vn phí đăng ký 750.000đ/năm tại VitraSau.",
+        ])->assertRedirect('/admin');
+
+        $this->assertSame('local_only', app(CfKeyPoolService::class)->activeStrategy());
+        $this->assertStringContainsString('750.000đ', app(LocalAiSettingsService::class)->defaultKnowledge());
+
+        $this->get('/admin')
+            ->assertOk()
+            ->assertSee('Đang chạy: Model Nhà Làm 100%');
+
+        $testRes = $this->postJson('/admin/local-ai/test', [
+            'message' => 'Tên tôi là Lan sđt 0987654321 cho hỏi giá tên miền .vn',
+            'simulate_satek' => true,
+        ])->assertOk();
+
+        $testRes->assertJsonPath('ok', true)
+            ->assertJsonPath('key_name', 'local:php_rag')
+            ->assertJsonPath('parsed.name', 'Lan')
+            ->assertJsonPath('parsed.phone', '0987654321');
+
+        $this->assertStringContainsString('750.000đ', (string) $testRes->json('parsed.reply'));
+    }
+
+    public function test_gemini_dropin_endpoint_also_routes_to_local_model_under_local_only_strategy(): void
+    {
+        $user = User::factory()->create();
+        $token = $user->createToken('crm-gem')->plainTextToken;
+
+        config(['cloudflare.pool_strategy' => 'local_only']);
+        Http::fake();
+
+        $res = $this->postJson('/v1beta/models/gemini-2.5-flash:generateContent?key='.urlencode($token), [
+            'system_instruction' => [
+                'parts' => [
+                    'text' => "Bạn là: Trợ lý Satek.\n<qna_list>\n- Q: Thời gian làm việc?\n  A: Satek làm việc từ 8h00 đến 17h30 thứ 2 đến thứ 7 ạ.\n</qna_list>",
+                ],
+            ],
+            'contents' => [
+                ['role' => 'user', 'parts' => [['text' => 'Cho hỏi thời gian làm việc bên bạn?']]],
+            ],
+            'generationConfig' => [
+                'responseMimeType' => 'application/json',
+                'responseSchema' => [
+                    'type' => 'OBJECT',
+                    'properties' => [
+                        'reply' => ['type' => 'STRING'],
+                        'name' => ['type' => 'STRING', 'nullable' => true],
+                        'phone' => ['type' => 'STRING', 'nullable' => true],
+                        'summary' => ['type' => 'STRING', 'nullable' => true],
+                    ],
+                    'required' => ['reply', 'name', 'phone', 'summary'],
+                ],
+            ],
+        ]);
+
+        $res->assertOk()->assertHeader('X-CF-Pool-Key', 'local:php_rag');
+        Http::assertNothingSent();
+
+        $parsed = json_decode((string) $res->json('candidates.0.content.parts.0.text'), true);
+        $this->assertStringContainsString('8h00 đến 17h30', $parsed['reply']);
+    }
+}

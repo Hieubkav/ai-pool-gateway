@@ -56,3 +56,24 @@ REDIS_CLIENT=phpredis
 REDIS_HOST=127.0.0.1
 REDIS_PORT=6379
 ```
+
+## 6. Đóng gói Zip Deploy lên Hosting (PHP 8.3)
+
+### Đóng gói kèm sẵn `vendor/` bản production (`--no-dev`)
+Chạy tại thư mục gốc dự án trên Windows PowerShell. Lệnh dùng `git archive HEAD` tách sang thư mục tạm để cài `--no-dev`, không dính `.env` local, `node_modules/`, `storage/logs`, hay ảnh test trong `public/uploads/`, và không làm ảnh hưởng `vendor/` dev ở local:
+
+```powershell
+$stage = "$env:TEMP\cf_deploy"; $tmp = "$env:TEMP\cf_src.zip"; $out = "..\api_olama_cloudflare-prod.zip"; Remove-Item $stage, $tmp, $out -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $stage | Out-Null; git archive --format=zip -o $tmp HEAD; tar -xf $tmp -C $stage; Push-Location $stage; composer install --no-dev --optimize-autoloader --no-interaction; $compExit = $LASTEXITCODE; Pop-Location; if ($compExit -eq 0) { tar -a -cf $out -C $stage . }; Remove-Item $stage, $tmp -Recurse -Force; if (Test-Path $out) { Resolve-Path $out }
+```
+
+*(Nếu chỉ cần zip mã nguồn sạch để lên hosting tự chạy `composer install --no-dev`: `git archive --format=zip --output=..\api_olama_cloudflare-src.zip HEAD`)*
+
+### Các bước chạy trên hosting sau khi giải nén
+1. Upload & giải nén `api_olama_cloudflare-prod.zip`, chọn **PHP 8.3** và trỏ **Document Root** của domain/subdomain vào thư mục `public/`.
+2. Tạo file `.env` ngang hàng `artisan` (từ `.env.example`), điền `APP_URL`, `APP_KEY`, thông tin `DB_*`, `KEY1..KEYn` / `GROQ1..GROQn`, `ADMIN1` / `ADMIN1_PASSWORD` *(lưu ý bọc mật khẩu trong ngoặc kép `"..."` nếu có ký tự đặc biệt như `'`)*.
+3. Cấp quyền ghi cho `storage/` và `bootstrap/cache/`, rồi chạy trong Terminal của hosting:
+   ```bash
+   php artisan migrate --force
+   php artisan config:cache
+   ```
+4. Tích hợp với backend OpenAI-compatible (ví dụ Satek CRM): cấu hình endpoint `https://<domain-của-bạn>/api/v1` và dán **Server API Token** tạo từ `/admin` vào làm API key (với model `default` hoặc `@cf/openai/gpt-oss-120b`).

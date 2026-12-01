@@ -55,6 +55,53 @@ class CfRequestLog extends Model
     }
 
     /**
+     * Persist a gateway execution log honoring request/content logging toggles.
+     *
+     * @param  array<string, mixed>|null  $usage
+     * @param  array<int, mixed>|null  $requestMessages
+     */
+    public static function recordGatewayCall(
+        ?User $user,
+        ?WidgetClient $widgetClient,
+        ?string $tokenName,
+        ?int $cfKeyId,
+        ?string $cfKeyLabel,
+        string $model,
+        int $statusCode,
+        ?array $usage,
+        int $durationMs,
+        ?string $errorMessage,
+        ?array $requestMessages = null,
+        ?string $responseText = null,
+        ?string $reasoningText = null,
+    ): void {
+        if (! config('cloudflare.log_requests', true)) {
+            return;
+        }
+
+        $storeContent = (bool) config('cloudflare.log_content', true);
+
+        self::create([
+            'user_id' => $user?->id,
+            'widget_client_id' => $widgetClient?->id,
+            'token_name' => $tokenName,
+            'cf_key_id' => $cfKeyId,
+            'cf_key_label' => $cfKeyLabel,
+            'model' => $model,
+            'request_messages' => $storeContent ? $requestMessages : null,
+            'response_text' => $storeContent ? $responseText : null,
+            'reasoning_text' => $storeContent ? $reasoningText : null,
+            'status_code' => $statusCode,
+            'prompt_tokens' => isset($usage['prompt_tokens']) ? (int) $usage['prompt_tokens'] : null,
+            'completion_tokens' => isset($usage['completion_tokens']) ? (int) $usage['completion_tokens'] : null,
+            'total_tokens' => isset($usage['total_tokens']) ? (int) $usage['total_tokens'] : null,
+            'neurons' => is_numeric($usage['neurons'] ?? null) ? (float) $usage['neurons'] : null,
+            'duration_ms' => $durationMs,
+            'error_message' => $errorMessage ? mb_substr($errorMessage, 0, 2000) : null,
+        ]);
+    }
+
+    /**
      * Extract the most recent user message text for compact log previews.
      */
     public function latestUserPrompt(): string

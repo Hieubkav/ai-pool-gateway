@@ -1,0 +1,343 @@
+<?php
+
+namespace App\Services\LocalAi;
+
+class SatekPromptParser
+{
+    /**
+     * Parse OpenAI messages (including Satek ChatGPTService XML/Markdown system context) into structured state.
+     *
+     * @param  array<int, mixed>  $messages
+     * @return array{
+     *     role: string,
+     *     dialogue_tone: string,
+     *     bot_pronoun: string,
+     *     user_pronoun: string,
+     *     fallback_mode: string,
+     *     fallback_raw: string,
+     *     instructions: string,
+     *     known_name: ?string,
+     *     known_phone: ?string,
+     *     previous_summary: ?string,
+     *     qna_items: list<array{question: string, answer: string}>,
+     *     knowledge_chunks: list<array{source: string, title: string, content: string}>,
+     *     is_satek_structured: bool,
+     *     latest_user_message: string,
+     *     history_user_messages: list<string>,
+     *     system_prompt: string
+     * }
+     */
+    public function parse(array $messages, string $defaultKnowledge = ''): array
+    {
+        $systemParts = [];
+        $userMessages = [];
+
+        foreach ($messages as $message) {
+            if (! is_array($message)) {
+                continue;
+            }
+
+            $role = strtolower(trim((string) ($message['role'] ?? 'user')));
+            $text = $this->flattenContent($message['content'] ?? '');
+            if ($text === '') {
+                continue;
+            }
+
+            if ($role === 'system' || $role === 'developer') {
+                $systemParts[] = $text;
+            } elseif ($role === 'user') {
+                $userMessages[] = $text;
+            }
+        }
+
+        $systemPrompt = implode("\n\n", $systemParts);
+        $isStructured = str_contains($systemPrompt, '<qna_list>')
+            || str_contains($systemPrompt, '<knowledge_base>')
+            || str_contains($systemPrompt, '# VAI TRÒ');
+
+        $botRole = $this->matchLineValue($systemPrompt, 'Bạn là') ?: 'Trợ lý AI';
+        $dialogueTone = $this->matchLineValue($systemPrompt, 'Cách xưng hô với khách hàng') ?: 'Em - Anh/Chị';
+        [$botPronoun, $userPronoun] = $this->resolvePronouns($dialogueTone);
+
+        $fallbackRaw = $this->extractSection($systemPrompt, 'HÀNH VI KHI KHÔNG TÌM THẤY DỮ LIỆU');
+        $fallbackMode = $this->detectFallbackMode($fallbackRaw);
+
+        $instructions = $this->matchBulletValue($systemPrompt, 'Hướng dẫn cụ thể');
+        $knownSection = $this->extractSection($systemPrompt, 'THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT');
+        $knownName = $this->matchBulletValue($knownSection, 'Tên khách hàng') ?: null;
+        $knownPhone = $this->matchBulletValue($knownSection, 'Số điện thoại') ?: null;
+        $prevSummary = $this->extractSection($systemPrompt, 'TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ') ?: null;
+
+        $qnaItems = $this->parseQnaList($systemPrompt);
+        $knowledgeChunks = $this->parseKnowledgeBase($systemPrompt);
+
+        if ($knowledgeChunks === [] && ! $isStructured && trim($systemPrompt) !== '') {
+            $knowledgeChunks = $this->chunkPlainText($systemPrompt, 'System Prompt', 550);
+        }
+
+        if ($knowledgeChunks === [] && trim($defaultKnowledge) !== '') {
+            $knowledgeChunks = $this->chunkPlainText($defaultKnowledge, 'Kiến thức mặc định', 550);
+        }
+
+        $latestUserMessage = $userMessages === [] ? '' : $userMessages[count($userMessages) - 1];
+
+        return [
+            'role' => rtrim($botRole, '.'),
+            'dialogue_tone' => $dialogueTone,
+            'bot_pronoun' => $botPronoun,
+            'user_pronoun' => $userPronoun,
+            'fallback_mode' => $fallbackMode,
+            'fallback_raw' => $fallbackRaw,
+            'instructions' => $instructions,
+            'known_name' => $knownName,
+            'known_phone' => $knownPhone,
+            'previous_summary' => $prevSummary,
+            'qna_items' => $qnaItems,
+            'knowledge_chunks' => $knowledgeChunks,
+            'is_satek_structured' => $isStructured,
+            'latest_user_message' => $latestUserMessage,
+            'history_user_messages' => $userMessages,
+            'system_prompt' => $systemPrompt,
+        ];
+    }
+
+    public function flattenContent(mixed $content): string
+    {
+        if (is_string($content)) {
+            return trim($content);
+        }
+
+        if (! is_array($content)) {
+            return '';
+        }
+
+        $parts = [];
+        foreach ($content as $item) {
+            if (is_string($item) && trim($item) !== '') {
+                $parts[] = trim($item);
+
+                continue;
+            }
+            if (! is_array($item)) {
+                continue;
+            }
+            $type = strtolower((string) ($item['type'] ?? ''));
+            if ($type === 'text' && is_string($item['text'] ?? null) && trim($item['text']) !== '') {
+                $parts[] = trim($item['text']);
+            } elseif ($type === 'image_url') {
+                $parts[] = '[Khách hàng đính kèm 1 hình ảnh]';
+            }
+        }
+
+        return trim(implode("\n", $parts));
+    }
+
+    /**
+     * @return list<array{question: string, answer: string}>
+     */
+    private function parseQnaList(string $systemPrompt): array
+    {
+        if (! preg_match('/<qna_list>(.*?)<\/qna_list>/su', $systemPrompt, $match)) {
+            return [];
+        }
+
+        $block = trim($match[1]);
+        if ($block === '') {
+            return [];
+        }
+
+        $entries = preg_split('/\R(?=-\s*Q\s*:)/u', $block) ?: [];
+        $items = [];
+
+        foreach ($entries as $entry) {
+            $entry = trim($entry);
+            if ($entry === '') {
+                continue;
+            }
+            if (preg_match('/^-\s*Q\s*:\s*(.+?)\R\s*A\s*:\s*(.+)$/su', $entry, $qa)) {
+                $q = trim($qa[1]);
+                $a = trim($qa[2]);
+                if ($q !== '' && $a !== '') {
+                    $items[] = ['question' => $q, 'answer' => $a];
+                }
+            }
+        }
+
+        return $items;
+    }
+
+    /**
+     * @return list<array{source: string, title: string, content: string}>
+     */
+    private function parseKnowledgeBase(string $systemPrompt): array
+    {
+        if (! preg_match('/<knowledge_base>(.*?)<\/knowledge_base>/su', $systemPrompt, $match)) {
+            return [];
+        }
+
+        $kbBlock = trim($match[1]);
+        if ($kbBlock === '') {
+            return [];
+        }
+
+        $chunks = [];
+        if (preg_match_all('/<file\s+name="([^"]*)">(.*?)<\/file>/su', $kbBlock, $fileMatches, PREG_SET_ORDER)) {
+            foreach ($fileMatches as $fileMatch) {
+                $sourceName = html_entity_decode(trim($fileMatch[1]), ENT_QUOTES, 'UTF-8') ?: 'Tài liệu';
+                $fileContent = trim($fileMatch[2]);
+                if ($fileContent === '') {
+                    continue;
+                }
+                foreach ($this->chunkPlainText($fileContent, $sourceName, 700) as $chunk) {
+                    $chunks[] = $chunk;
+                }
+            }
+
+            return $chunks;
+        }
+
+        return $this->chunkPlainText($kbBlock, 'Kho kiến thức', 700);
+    }
+
+    /**
+     * @return list<array{source: string, title: string, content: string}>
+     */
+    private function chunkPlainText(string $text, string $source, int $maxChunkLen): array
+    {
+        $lines = preg_split('/\R/', trim($text)) ?: [];
+        $chunks = [];
+        $currentTitle = $source;
+        $buffer = [];
+
+        $flush = function () use (&$chunks, &$buffer, &$currentTitle, $source, $maxChunkLen): void {
+            $body = trim(implode("\n", $buffer));
+            $buffer = [];
+            if ($body === '') {
+                return;
+            }
+
+            if (mb_strlen($body) <= $maxChunkLen) {
+                $chunks[] = [
+                    'source' => $source,
+                    'title' => $currentTitle,
+                    'content' => $body,
+                ];
+
+                return;
+            }
+
+            $paragraphs = preg_split('/\R{2,}/', $body) ?: [$body];
+            $sub = '';
+            foreach ($paragraphs as $para) {
+                $para = trim($para);
+                if ($para === '') {
+                    continue;
+                }
+                if ($sub !== '' && mb_strlen($sub."\n\n".$para) > $maxChunkLen) {
+                    $chunks[] = [
+                        'source' => $source,
+                        'title' => $currentTitle,
+                        'content' => $sub,
+                    ];
+                    $sub = $para;
+                } else {
+                    $sub = $sub === '' ? $para : $sub."\n\n".$para;
+                }
+            }
+            if ($sub !== '') {
+                $chunks[] = [
+                    'source' => $source,
+                    'title' => $currentTitle,
+                    'content' => $sub,
+                ];
+            }
+        };
+
+        foreach ($lines as $line) {
+            $trimmed = trim($line);
+            if (preg_match('/^#{1,4}\s+(.+)$/u', $trimmed, $h)) {
+                $flush();
+                $currentTitle = trim($h[1]);
+
+                continue;
+            }
+            $buffer[] = $line;
+        }
+
+        $flush();
+
+        return $chunks;
+    }
+
+    /**
+     * @return array{0: string, 1: string}
+     */
+    private function resolvePronouns(string $dialogueTone): array
+    {
+        $lower = mb_strtolower(trim($dialogueTone), 'UTF-8');
+
+        if (str_contains($lower, 'bạn - mình') || str_contains($lower, 'ban - minh')) {
+            return ['mình', 'bạn'];
+        }
+        if (str_contains($lower, 'em - anh') || str_contains($lower, 'em - quý khách')) {
+            return ['em', 'anh/chị'];
+        }
+        if (str_contains($lower, 'tôi - bạn')) {
+            return ['tôi', 'bạn'];
+        }
+        if (preg_match('/^([^-\/]+)\s*-\s*(.+)$/u', $dialogueTone, $m)) {
+            $first = mb_strtolower(trim($m[1]), 'UTF-8');
+            $second = mb_strtolower(trim($m[2]), 'UTF-8');
+
+            return [$first !== '' ? $first : 'mình', $second !== '' ? $second : 'anh/chị'];
+        }
+
+        return ['em', 'anh/chị'];
+    }
+
+    private function matchLineValue(string $text, string $label): string
+    {
+        $quoted = preg_quote($label, '/');
+        if (preg_match('/^\s*'.$quoted.'\s*:\s*(.+)$/mu', $text, $m)) {
+            return trim($m[1]);
+        }
+
+        return '';
+    }
+
+    private function matchBulletValue(string $text, string $label): string
+    {
+        $quoted = preg_quote($label, '/');
+        if (preg_match('/^\s*-\s*'.$quoted.'\s*:\s*(.+)$/mu', $text, $m)) {
+            return trim($m[1]);
+        }
+
+        return '';
+    }
+
+    private function extractSection(string $text, string $heading): string
+    {
+        $quoted = preg_quote($heading, '/');
+        if (preg_match('/#\s*'.$quoted.'\R(.*?)(?=\R#\s|\z)/su', $text, $m)) {
+            return trim($m[1]);
+        }
+
+        return '';
+    }
+
+    private function detectFallbackMode(string $fallbackRaw): string
+    {
+        $lower = mb_strtolower($fallbackRaw, 'UTF-8');
+        if (str_contains($lower, 'nhân viên')) {
+            return 'staff';
+        }
+        if (str_contains($lower, 'câu hỏi thường gặp') || str_contains($lower, 'q&a')) {
+            return 'qa';
+        }
+        if (str_contains($lower, 'xin thêm thông tin')) {
+            return 'info';
+        }
+
+        return 'default';
+    }
+}

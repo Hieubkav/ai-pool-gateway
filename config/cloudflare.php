@@ -103,5 +103,31 @@ return [
 
     'cache_store' => env('CF_AI_KEY_POOL_CACHE_STORE') ?: null,
 
+    'local_engine' => env('LOCAL_AI_ENGINE', 'php_rag'),
+
+    'local_model_id' => env('LOCAL_AI_MODEL_ID', 'vitrasau-local'),
+
+    'local_model_aliases' => [
+        'local',
+        'vitrasau-local',
+        'satek-local',
+        'local-php',
+        'local-llama',
+    ],
+
+    'local_default_knowledge' => env('LOCAL_AI_DEFAULT_KNOWLEDGE', ''),
+
+    'local_llama_bin' => env('LOCAL_LLAMA_BIN', storage_path('app/local-ai/bin/llama-cli')),
+
+    'local_llama_model' => env('LOCAL_LLAMA_MODEL', storage_path('app/local-ai/models/model.gguf')),
+
+    'local_llama_threads' => (int) env('LOCAL_LLAMA_THREADS', 2),
+
+    'local_llama_ctx' => (int) env('LOCAL_LLAMA_CTX', 1024),
+
+    'local_llama_max_tokens' => (int) env('LOCAL_LLAMA_MAX_TOKENS', 220),
+
+    'local_llama_timeout' => (int) env('LOCAL_LLAMA_TIMEOUT', 25),
+
     'env_keys' => array_values($envKeys),
 ];

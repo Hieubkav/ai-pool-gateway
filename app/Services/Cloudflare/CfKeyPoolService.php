@@ -19,6 +19,8 @@ class CfKeyPoolService
     /** @var list<string> */
     public const STRATEGIES = [
         'smart_balance',
+        'smart_balance_fallback',
+        'local_only',
         'groq_first',
         'cloudflare_first',
         'round_robin',
