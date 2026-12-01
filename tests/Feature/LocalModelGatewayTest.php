@@ -483,6 +483,11 @@ EOT;
             'bạn có bán web không',
             ['top_score' => 2.1],
         ));
+        $this->assertTrue($llama->isUnhelpfulRefusalOrGreeting(
+            'Xin lỗi, nhưng tôi không thể hỗ trợ hoặc tư vấn về việc bán sản phẩm.',
+            'bạn có bán web không',
+            ['top_score' => 2.1],
+        ));
         $this->assertFalse($llama->isUnhelpfulRefusalOrGreeting(
             'Xin chào! Tôi là trợ lý AI của Satek, tôi có thể giúp gì cho bạn?',
             'chào shop',
@@ -517,6 +522,7 @@ EOT;
         $menuContent = (string) $menuRes->json('choices.0.message.content');
         $this->assertStringContainsString('350.000đ', $menuContent);
         $this->assertStringNotContainsString('**System Prompt**', $menuContent);
+        $this->assertStringNotContainsString('Bạn là lễ tân', $menuContent);
 
         $priceRes = $this->postJson('/api/v1/chat/completions', [
             'model' => 'default',

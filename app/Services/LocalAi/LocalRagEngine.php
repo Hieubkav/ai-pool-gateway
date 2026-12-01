@@ -336,7 +336,15 @@ class LocalRagEngine
     private function formatChunkBlock(string $title, string $content): string
     {
         if (in_array($title, ['System Prompt', 'Kho kiến thức', 'Kiến thức mặc định'], true)) {
-            return $content;
+            $lines = preg_split('/\R/u', trim($content)) ?: [];
+            $filtered = array_values(array_filter($lines, static function (string $line): bool {
+                $t = trim($line);
+
+                return ! preg_match('/^(?:Bạn là|Vai trò\s*:|Cách xưng hô|Xưng(?:\s+hô)?\s+(?:là\s*)?(?:"|em|mình|tôi)).*$/ui', $t);
+            }));
+            $clean = trim(implode("\n", $filtered));
+
+            return $clean !== '' ? $clean : $content;
         }
 
         return "**{$title}**\n{$content}";

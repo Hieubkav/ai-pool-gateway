@@ -227,7 +227,7 @@ class LocalLlamaEngine
 
         $lower = mb_strtolower($output, 'UTF-8');
 
-        if (preg_match('/(?:không có khả năng bán|không thể tiếp tục dịch vụ|không có thông tin cụ thể|chưa có thông tin cụ thể|không thể cung cấp thông tin)/ui', $lower)) {
+        if (preg_match('/(?:không có khả năng (?:bán|cung cấp)|không thể hỗ trợ.{0,30}(?:bán|tư vấn)|tôi là (?:một )?trợ lý ai.{0,45}không (?:thể|có khả năng)|không thể tiếp tục dịch vụ|không có thông tin cụ thể|chưa có thông tin cụ thể|không thể cung cấp thông tin)/ui', $lower)) {
             return true;
         }
 
