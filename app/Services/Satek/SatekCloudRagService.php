@@ -132,14 +132,15 @@ class SatekCloudRagService
             ];
         });
 
-        $query = $this->buildRetrievalQuery($ctx);
-        $maxQna = max((int) config('cloudflare.cloud_rag_max_qna', 4), 1);
-        $maxChunks = max((int) config('cloudflare.cloud_rag_max_chunks', 6), 1);
-        $baseMaxChars = max((int) config('cloudflare.cloud_rag_max_chars', 4800), 1800);
+        $query = $this->buildRetrievalQuery($ctx, $index);
+        $latestUserOnly = trim((string) ($ctx['latest_user_message'] ?? ''));
+        $maxQna = max((int) config('cloudflare.cloud_rag_max_qna', 3), 1);
+        $maxChunks = max((int) config('cloudflare.cloud_rag_max_chunks', 5), 1);
+        $baseMaxChars = max((int) config('cloudflare.cloud_rag_max_chars', 3600), 1800);
 
-        // Adapt context budget when conversation history grows so total real tokens stay under Groq's 4500 limit
+        // Adapt context budget when conversation history grows so total real tokens stay well under Groq's 4500 limit
         $historyCount = max(0, count($messages) - 2);
-        $maxChars = $historyCount >= 6 ? max(3600, $baseMaxChars - 700) : $baseMaxChars;
+        $maxChars = $historyCount >= 6 ? max(2800, $baseMaxChars - 500) : $baseMaxChars;
 
         $selectedQna = $this->selectTopQna(
             $query,
@@ -151,6 +152,7 @@ class SatekCloudRagService
 
         [$selectedChunks, $retrievalMode] = $this->selectTopChunksHybrid(
             $query,
+            $latestUserOnly !== '' ? $latestUserOnly : $query,
             $index,
             $maxChunks,
             $maxChars
@@ -271,23 +273,37 @@ class SatekCloudRagService
     }
 
     /**
-     * Build context-rich retrieval query so short follow-ups ("gói rẻ nhất?", "email thì sao?") stay anchored.
+     * Build context-rich retrieval query: keep self-contained questions clean (avoid old summary noise),
+     * and only append history/summary for truly incomplete follow-ups ("giá sao?", "còn gói rẻ nhất?").
      *
      * @param  array<string, mixed>  $ctx
+     * @param  array<string, mixed>  $index
      */
-    private function buildRetrievalQuery(array $ctx): string
+    private function buildRetrievalQuery(array $ctx, array $index): string
     {
         $latest = trim((string) ($ctx['latest_user_message'] ?? ''));
         $history = is_array($ctx['parsed']['history_user_messages'] ?? null)
             ? $ctx['parsed']['history_user_messages']
             : [];
 
-        $parts = [];
-        if ($latest !== '') {
-            $parts[] = $latest;
+        if ($latest === '') {
+            return trim((string) ($ctx['previous_summary'] ?? ''));
         }
 
-        if (mb_strlen($latest, 'UTF-8') < 55 && count($history) > 1) {
+        // Check if the latest user message already names a concrete topic/title owner from the KB
+        $idf = is_array($index['idf'] ?? null) ? $index['idf'] : [];
+        $vocab = is_array($index['vocab'] ?? null) ? $index['vocab'] : [];
+        $titleOwnerTokens = $this->extractTitleOwnerTokens($latest, $index);
+        $latestRare = $this->extractRareQueryTerms($latest, $idf, $vocab, max((int) ($index['doc_count'] ?? 1), 1));
+
+        $isSelfContained = $titleOwnerTokens !== [] || count($latestRare) >= 2 || mb_strlen($latest, 'UTF-8') >= 50;
+        if ($isSelfContained) {
+            return $latest;
+        }
+
+        $parts = [$latest];
+
+        if (count($history) > 1) {
             $prevUsers = array_slice($history, max(0, count($history) - 3), min(2, count($history) - 1));
             foreach (array_reverse($prevUsers) as $prev) {
                 $prevTrim = trim((string) $prev);
@@ -298,7 +314,7 @@ class SatekCloudRagService
         }
 
         $summary = trim((string) ($ctx['previous_summary'] ?? ''));
-        if (mb_strlen($latest, 'UTF-8') < 30 && $summary !== '') {
+        if ($titleOwnerTokens === [] && $latestRare === [] && $summary !== '') {
             $parts[] = mb_substr($summary, 0, 120, 'UTF-8');
         }
 
@@ -340,12 +356,12 @@ class SatekCloudRagService
     }
 
     /**
-     * Hybrid RRF + Multi-Topic + Rare-Term Coverage selection across all chunks.
+     * Hybrid RRF + Multi-Topic + Authoritative Title-Owner Coverage selection across all chunks.
      *
      * @param  array<string, mixed>  $index
      * @return array{0: list<array{source: string, title: string, content: string}>, 1: string}
      */
-    private function selectTopChunksHybrid(string $query, array $index, int $limit, int $maxChars): array
+    private function selectTopChunksHybrid(string $query, string $primaryUserQuery, array $index, int $limit, int $maxChars): array
     {
         /** @var list<array{source: string, title: string, content: string}> $chunks */
         $chunks = $index['chunks'];
@@ -418,15 +434,21 @@ class SatekCloudRagService
         arsort($rrfScores);
         $orderedIds = array_keys($rrfScores);
 
-        // 4. Determine high-IDF (rare/specific) tokens from query to guarantee coverage across all mentioned products/topics
-        $rareTerms = $this->extractRareQueryTerms($query, $idf, $vocab, max((int) $index['doc_count'], 1));
+        // 4. Prioritize tokens from the user's ACTUAL latest message first (title-owner tokens + rare IDF terms)
+        $titleOwnerTerms = $this->extractTitleOwnerTokens($primaryUserQuery, $index);
+        $rareTerms = $this->extractRareQueryTerms($primaryUserQuery, $idf, $vocab, max((int) $index['doc_count'], 1));
+        if ($titleOwnerTerms === [] && $rareTerms === [] && $query !== $primaryUserQuery) {
+            $titleOwnerTerms = $this->extractTitleOwnerTokens($query, $index);
+            $rareTerms = $this->extractRareQueryTerms($query, $idf, $vocab, max((int) $index['doc_count'], 1));
+        }
+        $mustCoverTerms = array_values(array_unique(array_merge($titleOwnerTerms, $rareTerms)));
 
-        // 5. Build guaranteed seed picks: top-1 of each sub-query + best chunk for each uncovered rare term
+        // 5. Build guaranteed seed picks: title-owner / rare-term anchors + sub-query winners
         $pickedIds = [];
         $usedChars = 0;
         $perFileCounts = [];
 
-        $isMultiTopic = count($subQueries) >= 2 || count($rareTerms) >= 2;
+        $isMultiTopic = count($subQueries) >= 2 || count($mustCoverTerms) >= 2;
         $maxPerFile = $isMultiTopic ? max(2, (int) ceil($limit / 2)) : $limit;
 
         $tryAdd = function (int $idx, bool $force = false) use (
@@ -452,8 +474,7 @@ class SatekCloudRagService
             if ($pickedIds !== [] && ($usedChars + $chunkLen) > $maxChars && ! $force) {
                 return false;
             }
-            // Even when forced for rare-term/multi-topic coverage, stay within +25% soft cap
-            if ($pickedIds !== [] && ($usedChars + $chunkLen) > (int) ($maxChars * 1.25)) {
+            if ($pickedIds !== [] && ($usedChars + $chunkLen) > (int) ($maxChars * 1.35)) {
                 return false;
             }
             $pickedIds[] = $idx;
@@ -463,19 +484,8 @@ class SatekCloudRagService
             return true;
         };
 
-        // 5a. Ensure #1 overall winner is always included first
-        if (isset($orderedIds[0])) {
-            $tryAdd($orderedIds[0], true);
-        }
-
-        // 5b. Guarantee top chunk for each sub-query
-        foreach (array_unique($subQueryTopIdx) as $sqIdx) {
-            $tryAdd($sqIdx, true);
-        }
-
-        // 5c. Guarantee at least 1 authoritative chunk for every high-IDF rare term in the user's question
-        foreach ($rareTerms as $term) {
-            // Check if corpus has an authoritative chunk with this rare term in its filename/section title
+        // 5a. Guarantee authoritative title-owner / rare-term chunks FIRST so overview pages never starve dedicated service files
+        foreach ($mustCoverTerms as $term) {
             $hasTitleOwnerInCorpus = false;
             foreach ($chunks as $idx => $chunk) {
                 if (isset($chunkTitleTokenSets[$idx][$term])) {
@@ -486,12 +496,7 @@ class SatekCloudRagService
 
             $alreadyCovered = false;
             foreach ($pickedIds as $pid) {
-                if ($hasTitleOwnerInCorpus) {
-                    if (isset($chunkTitleTokenSets[$pid][$term])) {
-                        $alreadyCovered = true;
-                        break;
-                    }
-                } elseif (isset($chunkTokenSets[$pid][$term])) {
+                if ($hasTitleOwnerInCorpus ? isset($chunkTitleTokenSets[$pid][$term]) : isset($chunkTokenSets[$pid][$term])) {
                     $alreadyCovered = true;
                     break;
                 }
@@ -500,7 +505,6 @@ class SatekCloudRagService
                 continue;
             }
 
-            // Pick highest-scoring chunk containing this rare term (strongly preferring title/filename owners)
             $bestForTerm = null;
             $bestScore = -1.0;
             foreach ($chunks as $idx => $chunk) {
@@ -512,7 +516,7 @@ class SatekCloudRagService
                 $score = ($rrfScores[$idx] ?? 0.0) * 100.0 + ($sparseRawScores[$idx] ?? 0.0) + ($inTitle ? 10.0 : 0.0);
                 // Prefer substantive pricing/detail chunks over 1-line file header banners
                 if (mb_strlen($chunk['content'], 'UTF-8') < 220) {
-                    $score *= 0.4;
+                    $score *= 0.35;
                 }
                 if ($score > $bestScore) {
                     $bestScore = $score;
@@ -525,7 +529,15 @@ class SatekCloudRagService
             }
         }
 
-        // 5d. Fill remaining slots by RRF rank respecting per-file diversity cap
+        // 5b. Guarantee #1 overall winner and top chunk for each sub-query
+        if (isset($orderedIds[0])) {
+            $tryAdd($orderedIds[0], true);
+        }
+        foreach (array_unique($subQueryTopIdx) as $sqIdx) {
+            $tryAdd($sqIdx, true);
+        }
+
+        // 5c. Fill remaining slots by RRF rank respecting per-file diversity cap
         foreach ($orderedIds as $idx) {
             if (count($pickedIds) >= $limit) {
                 break;
@@ -533,7 +545,7 @@ class SatekCloudRagService
             $tryAdd($idx, false);
         }
 
-        // 5e. Fallback if still empty (e.g. generic greeting): take first 2 overview chunks
+        // 5d. Fallback if still empty: take first 2 overview chunks
         if ($pickedIds === []) {
             foreach (array_slice(array_keys($chunks), 0, 2) as $idx) {
                 $pickedIds[] = $idx;
@@ -543,6 +555,51 @@ class SatekCloudRagService
         $pickedChunks = array_map(static fn (int $idx): array => $chunks[$idx], $pickedIds);
 
         return [$pickedChunks, $mode];
+    }
+
+    /**
+     * Find query tokens (including typo-fixed) that directly match a dedicated file/section title
+     * (excluding overly generic words that appear in >= 50% of chunk titles).
+     *
+     * @param  array<string, mixed>  $index
+     * @return list<string>
+     */
+    private function extractTitleOwnerTokens(string $query, array $index): array
+    {
+        $titleSets = is_array($index['chunk_title_token_sets'] ?? null) ? $index['chunk_title_token_sets'] : [];
+        $vocab = is_array($index['vocab'] ?? null) ? $index['vocab'] : [];
+        $idf = is_array($index['idf'] ?? null) ? $index['idf'] : [];
+        $totalChunks = max(count($titleSets), 1);
+
+        if ($titleSets === [] || trim($query) === '') {
+            return [];
+        }
+
+        $titleDf = [];
+        foreach ($titleSets as $set) {
+            foreach (array_keys($set) as $t) {
+                $titleDf[(string) $t] = ($titleDf[(string) $t] ?? 0) + 1;
+            }
+        }
+
+        // Ignore generic boilerplate title words (e.g. "dich", "vu", "bang", "gia", "satek", "01", "02")
+        $genericTitleNoise = ['dich', 'vu', 'bang', 'gia', 'tong', 'quan', 'chi', 'tiet', 'thong', 'tin', 'chinh', 'sach', 'quy', 'dinh', 'goi', 'satek', 'vn', 'com', 'nhom'];
+        $tokens = $this->text->tokenize($query, true);
+        $matched = [];
+
+        foreach ($tokens as $tok) {
+            $resolved = isset($titleDf[$tok]) ? $tok : ($this->text->fuzzyResolveToken($tok, $vocab) ?? $tok);
+            if (! isset($titleDf[$resolved]) || ctype_digit($resolved) || in_array($resolved, $genericTitleNoise, true)) {
+                continue;
+            }
+            if (($titleDf[$resolved] / $totalChunks) <= 0.45) {
+                $matched[$resolved] = $idf[$resolved] ?? 1.5;
+            }
+        }
+
+        arsort($matched);
+
+        return array_slice(array_keys($matched), 0, 5);
     }
 
     /**

@@ -22,6 +22,7 @@ class SatekFaqCacheService
         private readonly LeadAndSummaryExtractor $lead,
         private readonly SatekChatGuardService $guard,
         private readonly SatekCloudRagService $cloudRag,
+        private readonly SatekHallucinationGuardService $hallucinationGuard,
     ) {}
 
     /**
@@ -153,13 +154,24 @@ class SatekFaqCacheService
                 return null;
             }
 
-            $matched->increment('hit_count');
-            $matched->forceFill(['last_hit_at' => $now])->save();
-
             $replyClean = trim((string) $matched->reply_clean);
             if ($replyClean === '') {
                 return null;
             }
+
+            // Self-healing grounding audit: purge any stale/poisoned cache row whose prices or URLs are ungrounded
+            if ($this->hallucinationGuard->isEnabled()) {
+                $sourceText = (string) ($ctx['parsed']['system_prompt'] ?? '');
+                $audit = $this->hallucinationGuard->auditReply($replyClean, $sourceText);
+                if (! $audit['ok']) {
+                    $matched->delete();
+
+                    return null;
+                }
+            }
+
+            $matched->increment('hit_count');
+            $matched->forceFill(['last_hit_at' => $now])->save();
 
             $summary = $this->lead->buildSummary(
                 previousSummary: $ctx['previous_summary'] ?? null,
