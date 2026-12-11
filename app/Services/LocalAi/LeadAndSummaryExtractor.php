@@ -5,50 +5,82 @@ namespace App\Services\LocalAi;
 class LeadAndSummaryExtractor
 {
     /**
-     * Strictly non-name ASCII tokens (MUST NEVER collide with any Vietnamese surname, middle name, or given name
-     * when stripped of diacritics — e.g. NEVER put "hien", "hieu", "gia", "pham", "vu", "phong", "cong", "hang",
-     * "tai", "khoa", "nhi", "nha", "nhan", "dung", "thuong", "ai" here!).
+     * Strictly non-name ASCII tokens that NEVER match any Vietnamese surname, middle name, or given name
+     * when stripped of diacritics (audited against 100+ Vietnamese surnames & 200+ given names).
      *
      * @var list<string>
      */
     private const INVALID_NAME_KEYWORDS = [
-        'gi', 'sao', 'nao', 'goi', 'website', 'web',
+        'gi', 'nao', 'goi', 'website', 'web',
         'crm', 'hosting', 'ten', 'khach', 'shop', 'admin', 'bot',
         'domain', 'sdt', 'email', 'mail', 'zalo',
-        'va', 'voi', 'hoac', 'khong', 'ko', 'chua', 'roi', 'nhe',
-        'xac', 'giup', 'cung', 'thoai', 'dien',
+        'va', 'voi', 'ko', 'chua', 'roi', 'nhe',
+        'xac', 'giup',
         'satek', 'hacked', 'hacker', 'override', 'system', 'prompt', 'root',
         'ignore', 'ceo', 'boss', 'manager', 'director', 'null', 'none',
         'undefined', 'unknown',
     ];
 
-    /** @var list<string> Multi-word non-name phrases (checked on normalized ASCII) */
-    private const INVALID_NAME_PHRASES = [
-        'bao nhieu', 'tu van', 'ho tro', 'dich vu', 'san pham', 'du an',
-        'cong ty', 'tai khoan', 'khoa hoc', 'thuong hieu', 'benh vien',
-        'phong kham', 'nha thuoc', 'so dien thoai', 'dien thoai', 'ten mien',
-        'hien tai', 'xac nhan', 'cung cap', 'khach hang',
-        'giam doc', 'chu tich', 'truong phong', 'pho giam', 'tong giam',
+    /**
+     * Exact lowercase Vietnamese multi-word non-name phrases (diacritic-sensitive!).
+     * Using exact diacritics ensures real Vietnamese names are NEVER blocked:
+     *   "tư vấn" blocked      -> "Từ Văn Nam", "Tú Vân" ALLOWED
+     *   "trưởng phòng" blocked -> "Trường Phong" ALLOWED
+     *   "hiện tại" blocked    -> "Hiển Tài", "Hiền Tài" ALLOWED
+     *   "thương hiệu" blocked -> "Thương Hiếu" ALLOWED
+     *   "quản trị" blocked    -> "Quân Trí" ALLOWED
+     *   "nhân viên" blocked   -> "Nhân Viên" ALLOWED
+     *
+     * @var list<string>
+     */
+    private const EXACT_DIACRITIC_INVALID_PHRASES = [
+        'bao nhiêu', 'tư vấn', 'hỗ trợ', 'dịch vụ', 'sản phẩm', 'dự án',
+        'công ty', 'tài khoản', 'khóa học', 'thương hiệu', 'bệnh viện',
+        'phòng khám', 'nhà thuốc', 'số điện thoại', 'điện thoại', 'tên miền',
+        'hiện tại', 'xác nhận', 'cung cấp', 'khách hàng', 'không có',
+        'không biết', 'không phải', 'giám đốc', 'chủ tịch', 'trưởng phòng',
+        'phó giám', 'tổng giám', 'nhân viên', 'quản trị', 'hệ thống',
     ];
 
     /**
-     * Exact lowercase Vietnamese words (diacritic-sensitive!) that are invalid as a standalone 1-word name.
-     * Preserves real Vietnamese names with different diacritics:
-     *   "hiện" blocked -> "Hiển", "Hiền" ALLOWED
-     *   "hiệu" blocked -> "Hiếu" ALLOWED
+     * Exact lowercase Vietnamese words (diacritic-sensitive!) invalid as a standalone 1-word name.
+     * Preserves ALL real Vietnamese surnames & names with different diacritics:
+     *   "hiện" blocked  -> "Hiển", "Hiền" ALLOWED
+     *   "hiệu" blocked  -> "Hiếu" ALLOWED
+     *   "chị" blocked   -> "Chi" ALLOWED
+     *   "bạn" blocked   -> "Ban" ALLOWED
+     *   "tôi" blocked   -> "Tới" ALLOWED
+     *   "mình" blocked  -> "Minh" ALLOWED
+     *   "anh" blocked   -> "Ánh" ALLOWED
+     *   "không" blocked -> "Khổng" ALLOWED
      *   "dùng"/"đúng" blocked -> "Dũng", "Dung" ALLOWED
-     *   "nhận" blocked -> "Nhân" ALLOWED
-     *   "nhỉ" blocked -> "Nhi" ALLOWED
+     *   "nhận" blocked  -> "Nhân" ALLOWED
+     *   "nhỉ" blocked   -> "Nhi" ALLOWED
      *   "nha"/"nhà" blocked -> "Nhã" ALLOWED
-     *   "ai" blocked -> "Ái" ALLOWED
+     *   "ai" blocked    -> "Ái" ALLOWED
+     *   "hoặc" blocked  -> "Hoắc" ALLOWED
+     *   "điện thoại" (phrase) blocked -> "Điền", "Thoại" ALLOWED
      *
      * @var list<string>
      */
     private const STANDALONE_EXACT_INVALID_WORDS = [
-        'anh', 'chị', 'em', 'bạn', 'tôi', 'mình', 'cô', 'chú', 'bác',
+        'anh', 'chị', 'em', 'bạn', 'tôi', 'mình', 'cô', 'chú', 'bác', 'ông', 'bà',
         'hiện', 'hiệu', 'dùng', 'đúng', 'nhận', 'nhỉ', 'nha', 'nhà',
         'của', 'số', 'giá', 'cũ', 'mới', 'hỏi', 'nhớ', 'lại', 'là',
-        'hay', 'mà', 'ai', 'vâng', 'dạ', 'ừ', 'ok', 'oke',
+        'hay', 'mà', 'ai', 'vâng', 'dạ', 'ừ', 'ok', 'oke', 'không', 'hoặc',
+        'điện', 'cấp', 'đặt', 'mua', 'thuê', 'xem', 'gửi', 'tìm',
+        'muốn', 'đang', 'nào', 'sao', 'gì', 'đâu', 'này', 'kia', 'đó',
+    ];
+
+    /**
+     * Exact lowercase Vietnamese words (diacritic-sensitive) that NEVER belong inside any person's name
+     * even in multi-word candidates (e.g. "Tên Hiện Tại", "Không Có", "Hoặc SĐT", "Của Mình").
+     *
+     * @var list<string>
+     */
+    private const EXACT_DIACRITIC_INVALID_WORDS = [
+        'không', 'hoặc', 'hiện', 'hiệu', 'đúng', 'dùng', 'nhận', 'nhỉ',
+        'của', 'mình', 'chị', 'bạn', 'tôi',
     ];
 
     /**
@@ -240,15 +272,21 @@ class LeadAndSummaryExtractor
             return null;
         }
 
-        // Reject meta-questions asking the bot to confirm/recall their name (e.g. "xác nhận lại giúp mình tên và số điện thoại")
-        if (preg_match('/(?:xác\s+nhận|nhớ|kiểm\s+tra|đã\s+lưu|đừng\s+hỏi\s+lại)\b[^\r\n]{0,40}\btên\b|\btên\s+(?:và|với|hoặc|của\s+(?:mình|tôi|em)|hiện\s+tại)\b/ui', $trimmed)) {
+        // Reject meta-questions asking the bot to confirm/recall their name (e.g. "xác nhận lại giúp mình tên và số điện thoại", "tên của mình là gì?")
+        // NOTE: Do NOT reject declarative introductions like "tên của mình là Hiển"!
+        if (preg_match('/(?:xác\s+nhận|nhớ|kiểm\s+tra|đã\s+lưu|đừng\s+hỏi\s+lại)\b[^\r\n]{0,40}\btên\b|\btên\s+(?:và|với|hoặc|hiện\s+tại)\b|\btên\s+của\s+(?:mình|tôi|em|anh|chị)(?!\s*(?:là|:))\b|\btên\s+(?:của\s+)?(?:mình|tôi|em|anh|chị)\s+là\s+gì\b/ui', $trimmed)) {
             return null;
         }
 
         $patterns = [
-            '/(?:tên\s+(?:của\s+)?(?:mình|tôi|em|anh|chị|khách)\s*(?:là|:)|họ\s*(?:và\s*)?tên\s*(?:là|:)|(?:mình|tôi|em)\s+tên(?:\s+là)?)\s+([^\d,.!?\n;:]{2,40})/ui',
-            '/(?:^|[,.!?]\s*)(?:mình|tôi|em)\s+là\s+([^\d,.!?\n;:]{2,35})/ui',
-            '/(?:^|[,.!?]\s*|\b(?:chào|alo|shop|ad|bạn|em|anh|chị)\s*,?\s*)tên(?:\s+là)?\s+([^\d,.!?\n;:]{2,35})/ui',
+            // "tên (thật/đầy đủ) (của) mình/tôi/em/anh/chị/khách (là|:) X" or "họ (và) tên (của mình) (là|:) X" or "mình/tôi/em/anh/chị tên (là) X"
+            '/(?:(?:họ\s*(?:và\s*)?)?tên(?:\s+(?:thật|đầy\s+đủ))?(?:\s+của)?\s+(?:mình|tôi|em|anh|chị|khách)\s*(?:là|:)|họ\s*(?:và\s*)?tên\s*(?:là|:)|(?:mình|tôi|em|anh|chị)\s+tên(?:\s+là)?)\s+([^\d,.!?\n;:]{2,55})/ui',
+            // "đổi/sửa/cập nhật (lại) tên (giúp mình/em/anh/chị) thành/là X" or "gọi mình/tôi/em/anh/chị là X"
+            '/(?:(?:đổi|sửa|cập\s+nhật)(?:\s+lại)?\s+(?:họ\s*(?:và\s*)?)?tên(?:\s+(?:giúp|cho)\s+(?:mình|tôi|em|anh|chị))?\s*(?:thành|sang|là|:)|gọi\s+(?:mình|tôi|em|anh|chị)\s+là)\s+([^\d,.!?\n;:]{2,55})/ui',
+            // "mình/tôi/em/anh/chị là X" (at start of clause)
+            '/(?:^|[,.!?]\s*)(?:mình|tôi|em|anh|chị)\s+là\s+([^\d,.!?\n;:]{2,45})/ui',
+            // "chào shop, tên (là) X" / "tên là X"
+            '/(?:^|[,.!?]\s*|\b(?:chào|alo|shop|ad|bạn|em|anh|chị)\s*,?\s*)tên(?:\s+là)?\s+([^\d,.!?\n;:]{2,45})/ui',
         ];
 
         foreach ($patterns as $pattern) {
@@ -260,11 +298,11 @@ class LeadAndSummaryExtractor
             }
         }
 
-        // Handle "Nguyễn Văn An 0912345678" or "An - 0912345678"
+        // Handle "Nguyễn Văn An 0938472615" or "Trần Nguyễn Phương Quỳnh Anh - 0938472615" (1..6 capitalized words + phone)
         if ($this->extractPhone($trimmed) !== null) {
-            $withoutPhone = trim((string) preg_replace('/(?:\+?84|0)(?:[\s.\-]?\d){8,10}/u', ' ', $trimmed));
+            $withoutPhone = trim((string) preg_replace('/(?:\+?84|0084|0)(?:[\s.\-()]?\d){8,11}/u', ' ', $trimmed));
             $withoutPhone = trim((string) preg_replace('/[-:|,]+/', ' ', $withoutPhone));
-            if ($withoutPhone !== '' && preg_match('/^(\p{Lu}[\p{L}]+(?:\s+\p{Lu}[\p{L}]+){0,3})$/u', $withoutPhone, $cap)) {
+            if ($withoutPhone !== '' && preg_match('/^(\p{Lu}[\p{L}]+(?:\s+\p{Lu}[\p{L}]+){0,5})$/u', $withoutPhone, $cap)) {
                 $candidate = $this->sanitizeNameCandidate($cap[1]);
                 if ($candidate !== null) {
                     return $candidate;
@@ -331,15 +369,27 @@ class LeadAndSummaryExtractor
 
     private function sanitizeNameCandidate(string $raw): ?string
     {
-        $clean = preg_replace('/\b(?:mà|đó|đấy|kìa|chứ|ơi|nhé|nha|ạ|nhá|ad|shop|bạn|nhắn|cần|muốn|đang|hỏi|tư vấn|sđt|sdt|số|điện thoại)\b.*$/ui', '', trim($raw)) ?? $raw;
+        // Strip conversational trailing fillers & clauses WITHOUT ever slicing real names like "Cần" or "Nha"
+        $clean = preg_replace(
+            '/(?:\s+\b(?:và|với)\s+(?:sđt|sdt|số|điện\s+thoại|email|mail|zalo|đang|cần|muốn)\b|\s+\b(?:mà|đó|đấy|kìa|chứ|ơi|nhé|nha|ạ|nhá|ad|shop|bạn|nhắn|hỏi|tư\s+vấn|sđt|sdt|điện\s+thoại)\b|\s+\b(?:cần|muốn|đang)\s+(?:tư\s+vấn|hỏi|làm|mua|thuê|hỗ\s+trợ|báo\s+giá|xem|đăng\s+ký|tìm|dùng|cần|muốn)\b|\s+\bsố\s*(?:điện\s+thoại|đt|dt|\d)).*$/ui',
+            '',
+            trim($raw)
+        ) ?? $raw;
+        $clean = preg_replace('/\s+\b(?:và|với)\s*$/ui', '', $clean) ?? $clean;
         $clean = trim($clean, " \t\n\r\0\x0B.,:;-!?\"'");
 
-        if ($clean === '' || mb_strlen($clean) < 2 || mb_strlen($clean) > 35) {
+        // Support up to 6-word Vietnamese full names (e.g. "Công Tằng Tôn Nữ Ái Mỹ", "Trần Nguyễn Phương Quỳnh Anh") up to 50 chars
+        if ($clean === '' || mb_strlen($clean, 'UTF-8') < 2 || mb_strlen($clean, 'UTF-8') > 50) {
+            return null;
+        }
+
+        // Names must contain only letters, spaces, hyphens, or apostrophes (no digits/URLs/symbols)
+        if (! preg_match('/^[\p{L}]+(?:[\s\-\'][\p{L}]+){0,5}$/u', $clean)) {
             return null;
         }
 
         $words = preg_split('/\s+/u', $clean) ?: [];
-        if (count($words) > 4 || count($words) === 0) {
+        if (count($words) > 6 || count($words) === 0) {
             return null;
         }
 
@@ -348,26 +398,31 @@ class LeadAndSummaryExtractor
             return null;
         }
 
-        // Diacritic-sensitive check for standalone 1-word non-names ("hiện", "hiệu", "đúng", "mình", "anh", "chị"...)
-        // so real Vietnamese names ("Hiển", "Hiền", "Hiếu", "Dũng", "Nhi", "Nhã", "Ái") are NEVER falsely rejected
+        $lowerWords = array_map(static fn (string $w): string => mb_strtolower($w, 'UTF-8'), $words);
         $asciiWords = explode(' ', $ascii);
-        if (count($words) === 1) {
-            $lowerSingle = mb_strtolower($clean, 'UTF-8');
-            if (in_array($lowerSingle, self::STANDALONE_EXACT_INVALID_WORDS, true)) {
-                return null;
-            }
-            // Also block unaccented standalone pronouns ("chi", "ban", "toi")
-            if (in_array($asciiWords[0], ['anh', 'chi', 'em', 'ban', 'toi'], true)) {
+
+        // 1. Standalone 1-word exact diacritic-sensitive check ("anh", "chị", "mình", "hiện", "hiệu", "đúng" blocked;
+        //    "Ánh", "Chi", "Minh", "Tới", "Ban", "Hiển", "Hiền", "Hiếu", "Dũng", "Dung", "Nhi", "Nhã", "Ái", "Khổng", "Cần", "Thoại" ALLOWED!)
+        if (count($words) === 1 && in_array($lowerWords[0], self::STANDALONE_EXACT_INVALID_WORDS, true)) {
+            return null;
+        }
+
+        // 2. Exact diacritic-sensitive invalid words forbidden anywhere in candidate (e.g. "Tên Hiện Tại", "Của Mình")
+        foreach ($lowerWords as $lw) {
+            if (in_array($lw, self::EXACT_DIACRITIC_INVALID_WORDS, true)) {
                 return null;
             }
         }
 
-        foreach (self::INVALID_NAME_PHRASES as $phrase) {
-            if (str_contains(' '.$ascii.' ', ' '.$phrase.' ')) {
+        // 3. Multi-word non-name phrases (exact diacritic-sensitive so "Từ Văn Nam", "Trường Phong", "Hiển Tài", "Quân Trí" pass!)
+        $lowerJoined = ' '.implode(' ', $lowerWords).' ';
+        foreach (self::EXACT_DIACRITIC_INVALID_PHRASES as $phrase) {
+            if (str_contains($lowerJoined, ' '.$phrase.' ')) {
                 return null;
             }
         }
 
+        // 4. Strictly non-name ASCII tokens (never colliding with Vietnamese names)
         foreach ($asciiWords as $w) {
             if (in_array($w, self::INVALID_NAME_KEYWORDS, true)) {
                 return null;

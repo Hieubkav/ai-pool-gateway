@@ -221,14 +221,17 @@ class SatekChatGuardService
 
         if (array_key_exists('name', $decoded)) {
             $modelName = $this->normalizeOptionalString($decoded['name']);
+            $extractedName = ! empty($ctx['extracted_name']) ? (string) $ctx['extracted_name'] : null;
+
             if ($isPromptInjection && $modelName !== null) {
                 $decoded['name'] = null;
                 $changed = true;
             } elseif ($modelName !== null && ! $this->lead->isValidPersonName($modelName)) {
-                $decoded['name'] = ! empty($ctx['extracted_name']) ? $ctx['extracted_name'] : null;
+                $decoded['name'] = $extractedName;
                 $changed = true;
-            } elseif ($modelName === null && ! empty($ctx['extracted_name'])) {
-                $decoded['name'] = $ctx['extracted_name'];
+            } elseif ($extractedName !== null && ($modelName === null || mb_stripos($modelName, $extractedName, 0, 'UTF-8') === false)) {
+                // Customer explicitly introduced or corrected their name in this turn -> prioritize it over stale/empty model name
+                $decoded['name'] = $extractedName;
                 $changed = true;
             }
         }
