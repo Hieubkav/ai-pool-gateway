@@ -256,7 +256,7 @@ class SatekSharedChatTest extends TestCase
                         'index' => 0,
                         'message' => [
                             'role' => 'assistant',
-                            'content' => '{"reply":"Chào anh Hùng!","name":"Hùng","phone":"0912345678","summary":"Khách để lại SĐT"}',
+                            'content' => '{"reply":"Chào anh Hùng!","name":"Hùng","phone":"0938472615","summary":"Khách để lại SĐT"}',
                         ],
                         'finish_reason' => 'stop',
                     ],
@@ -275,7 +275,7 @@ class SatekSharedChatTest extends TestCase
                 [
                     'role' => 'user',
                     'parts' => [
-                        ['text' => 'Mình là Hùng 0912345678'],
+                        ['text' => 'Mình là Hùng 0938472615'],
                         ['inlineData' => ['mimeType' => 'image/png', 'data' => 'ZmFrZQ==']],
                     ],
                 ],
@@ -302,7 +302,7 @@ class SatekSharedChatTest extends TestCase
         $parsed = json_decode($jsonText, true);
         $this->assertSame('Chào anh Hùng!', $parsed['reply']);
         $this->assertSame('Hùng', $parsed['name']);
-        $this->assertSame('0912345678', $parsed['phone']);
+        $this->assertSame('0938472615', $parsed['phone']);
 
         Http::assertSent(function (Request $req): bool {
             $body = $req->data();

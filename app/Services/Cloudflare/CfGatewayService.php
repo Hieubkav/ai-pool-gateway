@@ -50,6 +50,40 @@ class CfGatewayService
 
         $satekCtx = $this->satekGuard->analyze($payload);
         if ($satekCtx['is_satek']) {
+            // 1. Fast-Path Security Shield (5ms, 0 AI tokens) for indisputable prompt-injection / exploit attacks
+            if (config('cloudflare.fast_path_injection_shield', true) && ! empty($satekCtx['is_hard_security_attack'])) {
+                $shieldStart = hrtime(true);
+                $shieldBody = $this->satekGuard->buildFastPathRefusalBody($satekCtx, $payload, 'security');
+                $shieldContent = is_string($shieldBody['choices'][0]['message']['content'] ?? null)
+                    ? $shieldBody['choices'][0]['message']['content']
+                    : null;
+                $durationMs = max(1, $this->elapsedMs($shieldStart));
+
+                $this->recordLog(
+                    $user,
+                    $widgetClient,
+                    $tokenName,
+                    null,
+                    'shield:injection',
+                    $resolvedModel,
+                    200,
+                    $shieldBody['usage'] ?? null,
+                    $durationMs,
+                    null,
+                    $requestMessages,
+                    $shieldContent,
+                    '[SecurityShield fast-path blocked prompt injection / exploit attempt (0 tokens)]'
+                );
+
+                return [
+                    'ok' => true,
+                    'status' => 200,
+                    'data' => $shieldBody,
+                    'key_name' => 'shield:injection',
+                ];
+            }
+
+            // 2. Multi-tenant KB-isolated FAQ Cache lookup (0 tokens, never blocked by abuse burst)
             $cacheStart = hrtime(true);
             $cached = $this->faqCache->lookup($satekCtx, $payload);
             if ($cached !== null) {
@@ -80,6 +114,39 @@ class CfGatewayService
                     'status' => 200,
                     'data' => $cachedBody,
                     'key_name' => 'cache:faq',
+                ];
+            }
+
+            // 3. Per-Tenant Abuse Burst Shield (protects shared pool quota from repeated uncached spam floods)
+            if ($this->satekGuard->isAbuseBurst($tokenName, $satekCtx)) {
+                $abuseStart = hrtime(true);
+                $abuseBody = $this->satekGuard->buildFastPathRefusalBody($satekCtx, $payload, 'abuse');
+                $abuseContent = is_string($abuseBody['choices'][0]['message']['content'] ?? null)
+                    ? $abuseBody['choices'][0]['message']['content']
+                    : null;
+                $durationMs = max(1, $this->elapsedMs($abuseStart));
+
+                $this->recordLog(
+                    $user,
+                    $widgetClient,
+                    $tokenName,
+                    null,
+                    'shield:abuse',
+                    $resolvedModel,
+                    200,
+                    $abuseBody['usage'] ?? null,
+                    $durationMs,
+                    null,
+                    $requestMessages,
+                    $abuseContent,
+                    '[AbuseShield blocked repeated duplicate spam burst (0 tokens)]'
+                );
+
+                return [
+                    'ok' => true,
+                    'status' => 200,
+                    'data' => $abuseBody,
+                    'key_name' => 'shield:abuse',
                 ];
             }
         }
@@ -179,7 +246,13 @@ class CfGatewayService
                     if ($this->hallucinationGuard->isEnabled()) {
                         $audit = $this->hallucinationGuard->auditResponseBody($body, $satekCtx);
                         if (! $audit['ok']) {
-                            $flagged = array_merge($audit['ungrounded_prices'], $audit['ungrounded_urls']);
+                            $flagged = array_merge(
+                                $audit['ungrounded_prices'] ?? [],
+                                $audit['ungrounded_urls'] ?? [],
+                                $audit['ungrounded_contacts'] ?? [],
+                                $audit['ungrounded_discounts'] ?? [],
+                                ! empty($audit['language_mismatch']) ? ['language_mismatch'] : []
+                            );
                             $repaired = false;
 
                             if ($this->hallucinationGuard->isAutoRepairEnabled()) {
@@ -213,12 +286,22 @@ class CfGatewayService
                             }
 
                             if (! $repaired) {
-                                $body = $this->hallucinationGuard->applySafeAbstentionToBody(
-                                    $body,
-                                    $audit,
-                                    (string) ($satekCtx['language'] ?? 'vi')
+                                $stillUngrounded = array_merge(
+                                    $audit['ungrounded_prices'] ?? [],
+                                    $audit['ungrounded_urls'] ?? [],
+                                    $audit['ungrounded_contacts'] ?? [],
+                                    $audit['ungrounded_discounts'] ?? []
                                 );
-                                $hallucinationNote = '[HallucinationGuard abstained: '.implode(', ', array_merge($audit['ungrounded_prices'], $audit['ungrounded_urls'])).']';
+                                if ($stillUngrounded !== []) {
+                                    $body = $this->hallucinationGuard->applySafeAbstentionToBody(
+                                        $body,
+                                        $audit,
+                                        (string) ($satekCtx['language'] ?? 'vi')
+                                    );
+                                    $hallucinationNote = '[HallucinationGuard abstained: '.implode(', ', $stillUngrounded).']';
+                                } elseif (! empty($audit['language_mismatch'])) {
+                                    $hallucinationNote = '[LanguageGuard repair attempted]';
+                                }
                             }
                         }
                     }

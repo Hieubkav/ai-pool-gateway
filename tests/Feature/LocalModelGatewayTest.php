@@ -61,7 +61,7 @@ EOT;
                 [
                     'role' => 'user',
                     'content' => [
-                        ['type' => 'text', 'text' => 'Chào shop, mình tên Nguyễn Văn Hùng sđt 0912.345.678, chi phi lam website chuan seo ben ban the nao?'],
+                        ['type' => 'text', 'text' => 'Chào shop, mình tên Nguyễn Văn Hùng sđt 0938.472.615, chi phi lam website chuan seo ben ban the nao?'],
                     ],
                 ],
             ],
@@ -97,7 +97,7 @@ EOT;
         $this->assertIsArray($parsed);
         $this->assertStringContainsString('4.900.000đ', $parsed['reply']);
         $this->assertSame('Nguyễn Văn Hùng', $parsed['name']);
-        $this->assertSame('0912345678', $parsed['phone']);
+        $this->assertSame('0938472615', $parsed['phone']);
         $this->assertNotEmpty($parsed['summary']);
         $this->assertGreaterThan(0, (int) $response->json('usage.total_tokens'));
 
@@ -279,14 +279,14 @@ EOT;
             ->assertSee('Đang chạy: Model Nhà Làm 100%');
 
         $testRes = $this->postJson('/admin/local-ai/test', [
-            'message' => 'Tên tôi là Lan sđt 0987654321 cho hỏi giá tên miền .vn',
+            'message' => 'Tên tôi là Lan sđt 0968432190 cho hỏi giá tên miền .vn',
             'simulate_satek' => true,
         ])->assertOk();
 
         $testRes->assertJsonPath('ok', true)
             ->assertJsonPath('key_name', 'local:php_rag')
             ->assertJsonPath('parsed.name', 'Lan')
-            ->assertJsonPath('parsed.phone', '0987654321');
+            ->assertJsonPath('parsed.phone', '0968432190');
 
         $this->assertStringContainsString('750.000đ', (string) $testRes->json('parsed.reply'));
     }
@@ -386,7 +386,7 @@ EOT;
             'model' => 'default',
             'messages' => [
                 ['role' => 'system', 'content' => $prompt],
-                ['role' => 'user', 'content' => 'chào shop, tên Hùng 0912345678 tư vấn web'],
+                ['role' => 'user', 'content' => 'chào shop, tên Hùng 0938472615 tư vấn web'],
             ],
             'response_format' => [
                 'type' => 'json_schema',
@@ -408,7 +408,7 @@ EOT;
 
         $json = json_decode((string) $res->json('choices.0.message.content'), true);
         $this->assertSame('Hùng', $json['name']);
-        $this->assertSame('0912345678', $json['phone']);
+        $this->assertSame('0938472615', $json['phone']);
         $this->assertStringContainsString('Web0', (string) $json['reply']);
         $this->assertStringNotContainsString('Đã phản hồi: CÔNG TY & LIÊN HỆ', (string) $json['summary']);
 

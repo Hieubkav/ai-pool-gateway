@@ -19,19 +19,32 @@ class SatekHallucinationGuardService
     }
 
     /**
-     * Deterministically verify every price figure and URL in the LLM reply against the full source KB/Q&A.
+     * Deterministically verify every price figure, URL, contact (email/hotline), and promo discount %
+     * in the LLM reply against the full source KB/Q&A.
      * Works across ANY industry (IT, Dental, Real Estate, E-commerce, Education, etc.).
      *
      * @return array{
      *     ok: bool,
      *     ungrounded_prices: list<string>,
-     *     ungrounded_urls: list<string>
+     *     ungrounded_urls: list<string>,
+     *     ungrounded_contacts: list<string>,
+     *     ungrounded_discounts: list<string>,
+     *     language_mismatch: bool
      * }
      */
-    public function auditReply(string $reply, string $sourceKnowledgeText): array
+    public function auditReply(string $reply, string $sourceKnowledgeText, string $expectedLanguage = 'vi'): array
     {
+        $empty = [
+            'ok' => true,
+            'ungrounded_prices' => [],
+            'ungrounded_urls' => [],
+            'ungrounded_contacts' => [],
+            'ungrounded_discounts' => [],
+            'language_mismatch' => false,
+        ];
+
         if (trim($reply) === '' || trim($sourceKnowledgeText) === '') {
-            return ['ok' => true, 'ungrounded_prices' => [], 'ungrounded_urls' => []];
+            return $empty;
         }
 
         // 1. Price Grounding Audit
@@ -67,13 +80,59 @@ class SatekHallucinationGuardService
             }
         }
 
+        // 3. Contact Grounding Audit (Emails & Hotlines/Phones) — only enforced when source contains them
+        $ungroundedContacts = [];
+        $sourceEmails = $this->extractNormalizedEmails($sourceKnowledgeText);
+        if ($sourceEmails !== []) {
+            foreach ($this->extractEmailEntries($reply) as $emailEntry) {
+                if (! isset($sourceEmails[$emailEntry['normalized']])) {
+                    $ungroundedContacts[$emailEntry['raw']] = true;
+                }
+            }
+        }
+
+        $sourcePhones = $this->extractNormalizedContactPhones($sourceKnowledgeText);
+        if ($sourcePhones !== []) {
+            foreach ($this->extractContactPhoneEntries($reply) as $phoneEntry) {
+                if (! isset($sourcePhones[$phoneEntry['normalized']])) {
+                    $ungroundedContacts[$phoneEntry['raw']] = true;
+                }
+            }
+        }
+
+        // 4. Promotional Discount % Grounding Audit (only for affirmative promo/discount claims)
+        $sourcePercents = $this->extractNormalizedPercents($sourceKnowledgeText);
+        $ungroundedDiscounts = [];
+        foreach ($this->extractPromoDiscountEntries($reply) as $discEntry) {
+            if ($discEntry['normalized'] === '0') {
+                continue;
+            }
+            if (! isset($sourcePercents[$discEntry['normalized']])) {
+                $ungroundedDiscounts[$discEntry['raw']] = true;
+            }
+        }
+
+        // 5. Language Consistency Audit (catches Vietnamese KB copy-paste leaking into English replies)
+        $languageMismatch = $expectedLanguage === 'en'
+            && config('cloudflare.language_consistency_guard', true)
+            && $this->hasUnexpectedVietnameseInEnglishReply($reply);
+
         $badPrices = array_keys($ungroundedPrices);
         $badUrls = array_keys($ungroundedUrls);
+        $badContacts = array_keys($ungroundedContacts);
+        $badDiscounts = array_keys($ungroundedDiscounts);
 
         return [
-            'ok' => $badPrices === [] && $badUrls === [],
+            'ok' => $badPrices === []
+                && $badUrls === []
+                && $badContacts === []
+                && $badDiscounts === []
+                && ! $languageMismatch,
             'ungrounded_prices' => $badPrices,
             'ungrounded_urls' => $badUrls,
+            'ungrounded_contacts' => $badContacts,
+            'ungrounded_discounts' => $badDiscounts,
+            'language_mismatch' => $languageMismatch,
         ];
     }
 
@@ -82,34 +141,62 @@ class SatekHallucinationGuardService
      *
      * @param  array<string, mixed>  $responseBody
      * @param  array<string, mixed>  $ctx
-     * @return array{ok: bool, reply: string, ungrounded_prices: list<string>, ungrounded_urls: list<string>}
+     * @return array{
+     *     ok: bool,
+     *     reply: string,
+     *     ungrounded_prices: list<string>,
+     *     ungrounded_urls: list<string>,
+     *     ungrounded_contacts: list<string>,
+     *     ungrounded_discounts: list<string>,
+     *     language_mismatch: bool
+     * }
      */
     public function auditResponseBody(array $responseBody, array $ctx): array
     {
+        $empty = [
+            'ok' => true,
+            'reply' => '',
+            'ungrounded_prices' => [],
+            'ungrounded_urls' => [],
+            'ungrounded_contacts' => [],
+            'ungrounded_discounts' => [],
+            'language_mismatch' => false,
+        ];
+
         $rawContent = $responseBody['choices'][0]['message']['content'] ?? null;
         if (! is_string($rawContent) || trim($rawContent) === '') {
-            return ['ok' => true, 'reply' => '', 'ungrounded_prices' => [], 'ungrounded_urls' => []];
+            return $empty;
         }
 
         $decoded = $this->chatGuard->decodeJsonContent($rawContent);
         if (! is_array($decoded) || ! is_string($decoded['reply'] ?? null)) {
-            return ['ok' => true, 'reply' => '', 'ungrounded_prices' => [], 'ungrounded_urls' => []];
+            return $empty;
         }
 
         $sourceText = (string) ($ctx['parsed']['system_prompt'] ?? '');
         $latestUser = trim((string) ($ctx['latest_user_message'] ?? ''));
         if ($latestUser !== '' && empty($ctx['is_prompt_injection'])) {
-            // Allow the bot to politely reference prices/budgets stated by the user themselves (e.g. "ngân sách 10 triệu")
+            // Allow the bot to politely reference prices/budgets/emails stated by the user themselves
             // but NEVER whitelist fake prices injected inside prompt-injection / XML-tag attacks
             $sourceText .= "\n".$latestUser;
         }
-        $audit = $this->auditReply($decoded['reply'], $sourceText);
+        $effectivePhone = is_string($ctx['effective_phone'] ?? null) ? trim($ctx['effective_phone']) : '';
+        if ($effectivePhone !== '') {
+            // Always allow confirming the customer's own known phone number
+            $sourceText .= "\n".$effectivePhone;
+        }
+
+        $expectedLanguage = (string) ($ctx['language'] ?? 'vi');
+        $audit = $this->auditReply($decoded['reply'], $sourceText, $expectedLanguage);
 
         return [
             'ok' => $audit['ok'],
             'reply' => $decoded['reply'],
             'ungrounded_prices' => $audit['ungrounded_prices'],
             'ungrounded_urls' => $audit['ungrounded_urls'],
+            'ungrounded_contacts' => $audit['ungrounded_contacts'],
+            'ungrounded_discounts' => $audit['ungrounded_discounts'],
+            'language_mismatch' => $audit['language_mismatch'],
         ];
     }
 
@@ -124,11 +211,20 @@ class SatekHallucinationGuardService
     public function buildRepairPayload(array $upstreamPayload, string $badReply, array $audit, array $ctx): array
     {
         $issues = [];
-        if ($audit['ungrounded_prices'] !== []) {
+        if (($audit['ungrounded_prices'] ?? []) !== []) {
             $issues[] = 'Mức giá KHÔNG tồn tại trong tài liệu nguồn: '.implode(', ', $audit['ungrounded_prices']);
         }
-        if ($audit['ungrounded_urls'] !== []) {
+        if (($audit['ungrounded_urls'] ?? []) !== []) {
             $issues[] = 'Đường dẫn URL KHÔNG tồn tại trong tài liệu nguồn: '.implode(', ', $audit['ungrounded_urls']);
+        }
+        if (($audit['ungrounded_contacts'] ?? []) !== []) {
+            $issues[] = 'Email/Hotline KHÔNG tồn tại trong tài liệu nguồn: '.implode(', ', $audit['ungrounded_contacts']);
+        }
+        if (($audit['ungrounded_discounts'] ?? []) !== []) {
+            $issues[] = 'Mức % giảm giá/khuyến mãi KHÔNG tồn tại trong tài liệu nguồn: '.implode(', ', $audit['ungrounded_discounts']);
+        }
+        if (! empty($audit['language_mismatch'])) {
+            $issues[] = 'Ngôn ngữ trả lời bị lẫn tiếng Việt trong khi khách hàng hỏi bằng tiếng Anh -> BẮT BUỘC dịch toàn bộ nội dung sang 100% tiếng Anh tự nhiên (giữ nguyên tên địa danh/số văn bản pháp lý nếu cần).';
         }
 
         $langNote = ($ctx['language'] ?? 'vi') === 'en'
@@ -197,7 +293,12 @@ class SatekHallucinationGuardService
      */
     public function applySafeAbstention(string $reply, array $audit, string $language = 'vi'): string
     {
-        $badTokens = array_merge($audit['ungrounded_prices'], $audit['ungrounded_urls']);
+        $badTokens = array_merge(
+            $audit['ungrounded_prices'] ?? [],
+            $audit['ungrounded_urls'] ?? [],
+            $audit['ungrounded_contacts'] ?? [],
+            $audit['ungrounded_discounts'] ?? []
+        );
         if ($badTokens === []) {
             return $reply;
         }
@@ -422,5 +523,137 @@ class SatekHallucinationGuardService
         $query = isset($parts['query']) && $parts['query'] !== '' ? '?'.$parts['query'] : '';
 
         return "{$scheme}://{$host}{$path}{$query}";
+    }
+
+    /**
+     * @return list<array{raw: string, normalized: string}>
+     */
+    private function extractEmailEntries(string $text): array
+    {
+        if (! preg_match_all('/\b[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}\b/i', $text, $matches)) {
+            return [];
+        }
+
+        $entries = [];
+        foreach ($matches[0] as $raw) {
+            $entries[] = ['raw' => $raw, 'normalized' => strtolower(trim($raw))];
+        }
+
+        return $entries;
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private function extractNormalizedEmails(string $text): array
+    {
+        $map = [];
+        foreach ($this->extractEmailEntries($text) as $entry) {
+            $map[$entry['normalized']] = true;
+        }
+
+        return $map;
+    }
+
+    /**
+     * Extract hotline & contact phone numbers (VN mobile, landline 02x, toll-free 1800/1900).
+     *
+     * @return list<array{raw: string, normalized: string}>
+     */
+    private function extractContactPhoneEntries(string $text): array
+    {
+        $clean = preg_replace('/[\x{00A0}\x{202F}\x{2009}]+/u', ' ', $text) ?? $text;
+        $pattern = '/(?<!\d)(?:(?:\+?84|0)(?:[\s.\-()]?\d){8,10}|(?:1800|1900)(?:[\s.\-]?\d){4,6})(?!\d)/u';
+        if (! preg_match_all($pattern, $clean, $matches)) {
+            return [];
+        }
+
+        $entries = [];
+        foreach ($matches[0] as $raw) {
+            $digits = preg_replace('/\D+/', '', $raw) ?? '';
+            if (str_starts_with($digits, '84') && strlen($digits) >= 11 && strlen($digits) <= 12) {
+                $digits = '0'.substr($digits, 2);
+            }
+
+            $isValid = (bool) preg_match('/^(?:0(?:3|5|7|8|9)\d{8}|02\d{9}|(?:1800|1900)\d{4,6})$/', $digits);
+            if ($isValid) {
+                $entries[] = ['raw' => trim($raw), 'normalized' => $digits];
+            }
+        }
+
+        return $entries;
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private function extractNormalizedContactPhones(string $text): array
+    {
+        $map = [];
+        foreach ($this->extractContactPhoneEntries($text) as $entry) {
+            $map[$entry['normalized']] = true;
+        }
+
+        return $map;
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private function extractNormalizedPercents(string $text): array
+    {
+        if (! preg_match_all('/(\d+(?:[.,]\d+)?)\s*%/u', $text, $matches)) {
+            return [];
+        }
+
+        $map = [];
+        foreach ($matches[1] as $num) {
+            $norm = rtrim(rtrim(str_replace(',', '.', $num), '0'), '.');
+            if ($norm !== '') {
+                $map[$norm] = true;
+            }
+        }
+
+        return $map;
+    }
+
+    /**
+     * Extract promotional discount percentage claims (e.g. "giảm 50%", "chiết khấu 25%", "50% off")
+     * while ignoring negated refusals ("không có giảm giá 50%") and technical specs ("99.9% uptime").
+     *
+     * @return list<array{raw: string, normalized: string}>
+     */
+    private function extractPromoDiscountEntries(string $reply): array
+    {
+        $entries = [];
+        $sentences = preg_split('/(?<=[.!?\r\n])\s+/u', $reply) ?: [$reply];
+        $pattern = '/(?:(?:giảm(?:\s+(?:giá|đến|tới|thêm|ngay))?|ưu\s+đãi(?:\s+giảm)?|chiết\s+khấu|khuyến\s+mãi|discount(?:ed)?|save)\s*(?:up\s+to\s+|tới\s+|đến\s+)?(\d+(?:[.,]\d+)?)\s*%|(\d+(?:[.,]\d+)?)\s*%\s*(?:off|discount))/ui';
+
+        foreach ($sentences as $sentence) {
+            if (preg_match('/(?:không\s+(?:có|áp\s+dụng|hỗ\s+trợ|thể\s+(?:xác\s+nhận|giảm))|chưa\s+(?:có|áp\s+dụng)|no\s+discount|do\s+not\s+offer|cannot\s+(?:confirm|apply|grant))/ui', $sentence)) {
+                continue;
+            }
+
+            if (preg_match_all($pattern, $sentence, $matches, PREG_SET_ORDER)) {
+                foreach ($matches as $m) {
+                    $num = ($m[1] !== '' ? $m[1] : ($m[2] ?? ''));
+                    $norm = rtrim(rtrim(str_replace(',', '.', $num), '0'), '.');
+                    if ($norm !== '') {
+                        $entries[] = ['raw' => trim($m[0]), 'normalized' => $norm];
+                    }
+                }
+            }
+        }
+
+        return $entries;
+    }
+
+    private function hasUnexpectedVietnameseInEnglishReply(string $reply): bool
+    {
+        // Strip legitimate Vietnamese proper nouns, decree IDs, and document acronyms
+        $stripped = preg_replace('/(?:NĐ-CP|Nghị\s*định|VNNIC|CCCD|CMND|Phan\s+Huy\s+Chú|Tân\s+An|Cần\s+Thơ|Hồ\s+Chí\s+Minh|Hà\s+Nội|Việt\s+Nam|Đà\s+Nẵng)/ui', '', $reply) ?? $reply;
+        $viCount = preg_match_all('/\b(?:của|không|được|vui\s+lòng|chúng\s+tôi|dịch\s+vụ|liên\s+hệ|hồ\s+sơ|giấy\s+phép|bản\s+khai|đại\s+diện|trụ\s+sở|tiến\s+hành|kích\s+hoạt|hỗ\s+trợ|bạn\s+cần|gói\s+dịch|bảng\s+giá|tư\s+vấn|quý\s+khách|công\s+ty)\b/ui', $stripped);
+
+        return $viCount >= 3;
     }
 }

@@ -95,7 +95,7 @@ return [
 
     'groq_daily_tokens_per_key' => (int) env('GROQ_DAILY_TOKENS_PER_KEY', 200000),
 
-    'groq_max_input_tokens_per_call' => (int) env('GROQ_MAX_INPUT_TOKENS_PER_CALL', 4500),
+    'groq_max_input_tokens_per_call' => (int) env('GROQ_MAX_INPUT_TOKENS_PER_CALL', 5500),
 
     'satek_guard_enabled' => filter_var(env('CF_AI_SATEK_GUARD_ENABLED', true), FILTER_VALIDATE_BOOL),
 
@@ -118,6 +118,16 @@ return [
     'hallucination_guard_enabled' => filter_var(env('CF_AI_HALLUCINATION_GUARD_ENABLED', true), FILTER_VALIDATE_BOOL),
 
     'hallucination_auto_repair' => filter_var(env('CF_AI_HALLUCINATION_AUTO_REPAIR', true), FILTER_VALIDATE_BOOL),
+
+    'language_consistency_guard' => filter_var(env('CF_AI_LANGUAGE_CONSISTENCY_GUARD', true), FILTER_VALIDATE_BOOL),
+
+    'filter_fake_phones' => filter_var(env('CF_AI_FILTER_FAKE_PHONES', true), FILTER_VALIDATE_BOOL),
+
+    'fast_path_injection_shield' => filter_var(env('CF_AI_FAST_PATH_INJECTION_SHIELD', true), FILTER_VALIDATE_BOOL),
+
+    'abuse_burst_shield' => filter_var(env('CF_AI_ABUSE_BURST_SHIELD', true), FILTER_VALIDATE_BOOL),
+
+    'abuse_duplicate_limit_per_min' => (int) env('CF_AI_ABUSE_DUPLICATE_LIMIT_PER_MIN', 8),
 
     'faq_cache_enabled' => filter_var(env('CF_AI_FAQ_CACHE_ENABLED', true), FILTER_VALIDATE_BOOL),
 

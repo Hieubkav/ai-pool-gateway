@@ -32,6 +32,63 @@ class LeadAndSummaryExtractor
         'anh', 'chi', 'em', 'ban', 'toi',
     ];
 
+    /**
+     * Official Vietnam Ministry of Information & Communications (MIC) 11-digit -> 10-digit mobile prefix mapping.
+     *
+     * @var array<string, string>
+     */
+    private const LEGACY_MOBILE_PREFIX_MAP = [
+        // MobiFone
+        '0120' => '070',
+        '0121' => '079',
+        '0122' => '077',
+        '0126' => '076',
+        '0128' => '078',
+        // VinaPhone
+        '0123' => '083',
+        '0124' => '084',
+        '0125' => '085',
+        '0127' => '081',
+        '0129' => '082',
+        // Viettel
+        '0162' => '032',
+        '0163' => '033',
+        '0164' => '034',
+        '0165' => '035',
+        '0166' => '036',
+        '0167' => '037',
+        '0168' => '038',
+        '0169' => '039',
+        // Vietnamobile
+        '0186' => '056',
+        '0188' => '058',
+        // Gmobile
+        '0199' => '059',
+    ];
+
+    /** @var list<string> Classic fake/test numbers typed by bots or testers (never blocks real VIP/nice business numbers) */
+    private const FAKE_TEST_PHONES = [
+        '0912345678',
+        '0987654321',
+        '0123456789',
+        '0909090909',
+        '0900000000',
+        '0911111111',
+        '0922222222',
+        '0933333333',
+        '0944444444',
+        '0955555555',
+        '0966666666',
+        '0977777777',
+        '0988888888',
+        '0999999999',
+        '0888888888',
+        '0777777777',
+        '0555555555',
+        '0333333333',
+        '0000000000',
+    ];
+
     public function __construct(private readonly VietnameseTextHelper $text) {}
 
     public function extractPhone(string $latestUserMessage): ?string
@@ -40,22 +97,121 @@ class LeadAndSummaryExtractor
             return null;
         }
 
-        if (! preg_match_all('/(?<!\d)(?:\+?84|0)(?:[\s.\-]?\d){8,10}(?!\d)/u', $latestUserMessage, $matches)) {
+        if (! preg_match_all('/(?<!\d)(?:\+?84|0084|0)(?:[\s.\-()]?\d){8,11}(?!\d)/u', $latestUserMessage, $matches)) {
             return null;
         }
 
         foreach ($matches[0] as $raw) {
-            $digits = preg_replace('/\D+/u', '', $raw) ?? '';
-            if (str_starts_with($digits, '84')) {
-                $digits = '0'.substr($digits, 2);
-            }
-
-            if (preg_match('/^0(?:3|5|7|8|9)\d{8}$/', $digits) || preg_match('/^02\d{8,9}$/', $digits)) {
-                return $digits;
+            $normalized = $this->normalizeVietnamesePhone($raw);
+            if ($normalized !== null) {
+                return $normalized;
             }
         }
 
         return null;
+    }
+
+    /**
+     * Normalize & strictly validate a Vietnam mobile (10-digit, including legacy 11->10 prefix migration)
+     * or landline (11-digit 02x) phone number while rejecting obvious fake/test numbers.
+     */
+    public function normalizeVietnamesePhone(?string $raw): ?string
+    {
+        if ($raw === null || trim($raw) === '') {
+            return null;
+        }
+
+        $digits = preg_replace('/\D+/u', '', $raw) ?? '';
+        if ($digits === '') {
+            return null;
+        }
+
+        // Handle international prefixes: 0084... or 84...
+        if (str_starts_with($digits, '0084') && strlen($digits) >= 13 && strlen($digits) <= 14) {
+            $digits = '0'.substr($digits, 4);
+        } elseif (str_starts_with($digits, '84') && strlen($digits) >= 11 && strlen($digits) <= 12) {
+            $digits = '0'.substr($digits, 2);
+        }
+
+        // Convert legacy 11-digit Vietnam mobile numbers (012x/016x/018x/0199) to official 10-digit prefixes
+        if (strlen($digits) === 11) {
+            $prefix4 = substr($digits, 0, 4);
+            if (isset(self::LEGACY_MOBILE_PREFIX_MAP[$prefix4])) {
+                $digits = self::LEGACY_MOBILE_PREFIX_MAP[$prefix4].substr($digits, 4);
+            }
+        }
+
+        // Validate official Vietnam mobile (10 digits) or landline (11 digits starting with 02)
+        $isValidMobile = (bool) preg_match('/^0(?:3[2-9]|5[25689]|7[06-9]|8[1-9]|9[0-9])\d{7}$/', $digits);
+        $isValidLandline = (bool) preg_match('/^02\d{9}$/', $digits);
+
+        if (! $isValidMobile && ! $isValidLandline) {
+            return null;
+        }
+
+        if (config('cloudflare.filter_fake_phones', true) && $this->isFakeOrTestPhone($digits)) {
+            return null;
+        }
+
+        return $digits;
+    }
+
+    /**
+     * Validate a phone number returned by an LLM:
+     * - Vietnam numbers (0..., +84..., 0084..., 84...) go through strict VN 10-digit/11->10 normalization & fake filter.
+     * - Non-Vietnam international numbers (+1..., +44..., +65..., etc.) are preserved if well-formed and non-fake.
+     */
+    public function sanitizeModelPhone(?string $raw): ?string
+    {
+        if ($raw === null || trim($raw) === '') {
+            return null;
+        }
+
+        $trimmed = trim($raw);
+        $digits = preg_replace('/\D+/u', '', $trimmed) ?? '';
+        if ($digits === '') {
+            return null;
+        }
+
+        $isVietnam = str_starts_with($trimmed, '0')
+            || str_starts_with($trimmed, '+84')
+            || str_starts_with($digits, '0084')
+            || (str_starts_with($digits, '84') && strlen($digits) >= 11 && strlen($digits) <= 12);
+
+        if ($isVietnam) {
+            return $this->normalizeVietnamesePhone($trimmed);
+        }
+
+        // Non-VN international phone (+1, +44, +65, +81...)
+        if (str_starts_with($trimmed, '+') && strlen($digits) >= 8 && strlen($digits) <= 15) {
+            if (config('cloudflare.filter_fake_phones', true) && $this->isFakeOrTestPhone($digits)) {
+                return null;
+            }
+
+            return '+'.$digits;
+        }
+
+        return $this->normalizeVietnamesePhone($trimmed);
+    }
+
+    public function isFakeOrTestPhone(string $digits): bool
+    {
+        if (in_array($digits, self::FAKE_TEST_PHONES, true)) {
+            return true;
+        }
+
+        // Reject 8 identical trailing digits (e.g. 0311111111, 0800000000) or 7 trailing zeros (0910000000)
+        if (preg_match('/(\d)\1{7}$/', $digits) || preg_match('/0{7}$/', $digits)) {
+            return true;
+        }
+
+        // Reject full 8-digit strictly sequential ascending/descending tails (e.g. 0912345678, 0387654321)
+        $tail8 = substr($digits, -8);
+        if (in_array($tail8, ['01234567', '12345678', '23456789', '98765432', '87654321', '76543210'], true)) {
+            return true;
+        }
+
+        return false;
     }
 
     public function extractName(string $latestUserMessage): ?string

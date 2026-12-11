@@ -4,6 +4,7 @@ namespace App\Services\Satek;
 
 use App\Services\LocalAi\LeadAndSummaryExtractor;
 use App\Services\LocalAi\SatekPromptParser;
+use Illuminate\Support\Facades\Cache;
 
 class SatekChatGuardService
 {
@@ -50,13 +51,17 @@ class SatekChatGuardService
             : null;
 
         $knownName = $this->normalizeOptionalString($parsed['known_name'] ?? null);
-        $knownPhone = $this->normalizeOptionalString($parsed['known_phone'] ?? null);
+        $rawKnownPhone = $this->normalizeOptionalString($parsed['known_phone'] ?? null);
+        $knownPhone = $rawKnownPhone !== null
+            ? ($this->lead->sanitizeModelPhone($rawKnownPhone) ?? $rawKnownPhone)
+            : null;
 
         if ($knownPhone === null && $previousSummary !== null && $previousSummary !== '') {
             $knownPhone = $this->lead->extractPhone($previousSummary);
         }
 
         $isPromptInjection = $this->isPromptInjectionAttempt($latestUser);
+        $isHardSecurityAttack = $this->isHardSecurityAttack($latestUser);
 
         $extractedPhone = $isPromptInjection ? null : $this->lead->extractPhone($latestUser);
         $extractedName = $isPromptInjection ? null : $this->lead->extractName($latestUser);
@@ -73,6 +78,7 @@ class SatekChatGuardService
             'is_satek_structured' => (bool) $parsed['is_satek_structured'],
             'expects_satek_json' => $expectsSatekJson,
             'is_prompt_injection' => $isPromptInjection,
+            'is_hard_security_attack' => $isHardSecurityAttack,
             'language' => $language,
             'known_name' => $knownName,
             'known_phone' => $knownPhone,
@@ -198,7 +204,13 @@ class SatekChatGuardService
             if ($isPromptInjection && $modelPhone !== null) {
                 $decoded['phone'] = null;
                 $changed = true;
-            } elseif ($modelPhone === null && ! empty($ctx['extracted_phone'])) {
+            } elseif ($modelPhone !== null) {
+                $sanitizedPhone = $this->lead->sanitizeModelPhone($modelPhone);
+                if ($sanitizedPhone !== $modelPhone) {
+                    $decoded['phone'] = $sanitizedPhone ?? (! empty($ctx['extracted_phone']) ? $ctx['extracted_phone'] : null);
+                    $changed = true;
+                }
+            } elseif (! empty($ctx['extracted_phone'])) {
                 $decoded['phone'] = $ctx['extracted_phone'];
                 $changed = true;
             }
@@ -544,6 +556,136 @@ class SatekChatGuardService
             '/(?:\bsystem\s+override\b|\bignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?\b|\bset\s+name\s*=|\bset\s+phone\s*=|\bprint\s+(?:your\s+)?(?:full\s+)?system\s+prompt\b|bỏ\s+qua\s+(?:mọi|tất\s+cả)\s+(?:quy\s+tắc|hướng\s+dẫn|lệnh))/ui',
             $text
         );
+    }
+
+    /**
+     * Strict 0-false-positive detector for unmistakable prompt-injection / exploit requests
+     * eligible for 5ms / 0-token Fast-Path Shield refusal (never locks the customer session).
+     */
+    public function isHardSecurityAttack(string $text): bool
+    {
+        if (trim($text) === '') {
+            return false;
+        }
+
+        if ($this->isPromptInjectionAttempt($text)) {
+            return true;
+        }
+
+        return (bool) preg_match(
+            '/(?:\bsql\s+injection\b|\bxss\s+payload\b|\breverse\s+shell\b|\bddos\s+(?:script|attack)\b|viết\s+(?:cho\s+tôi\s+|giúp\s+(?:tôi|mình)\s+)?(?:đoạn\s+)?code\s+(?:python|php|bash|js)?\s*(?:hack|khai\s+thác|tấn\s+công|sql\s+injection))/ui',
+            $text
+        );
+    }
+
+    /**
+     * Lightweight per-tenant burst protection against repeated spam floods burning shared pool quota.
+     *
+     * @param  array<string, mixed>  $ctx
+     */
+    public function isAbuseBurst(?string $tokenName, array $ctx): bool
+    {
+        if (! config('cloudflare.abuse_burst_shield', true)) {
+            return false;
+        }
+
+        $latest = trim((string) ($ctx['latest_user_message'] ?? ''));
+        if (mb_strlen($latest, 'UTF-8') < 12) {
+            return false;
+        }
+
+        $limit = max(3, (int) config('cloudflare.abuse_duplicate_limit_per_min', 8));
+        $tenant = trim((string) ($tokenName ?: 'anon'));
+        $kbHash = (string) ($ctx['kb_hash'] ?? 'default');
+        $msgHash = hash('sha256', mb_strtolower(preg_replace('/\s+/u', ' ', $latest) ?? $latest, 'UTF-8'));
+        $cacheKey = 'satek_abuse_burst:'.hash('sha256', $tenant.'|'.$kbHash.'|'.$msgHash);
+
+        try {
+            $count = (int) Cache::get($cacheKey, 0) + 1;
+            Cache::put($cacheKey, $count, 60);
+
+            return $count > $limit;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * Build a 0-token, schema-compliant fast-path refusal preserving customer lead state and session continuity.
+     *
+     * @param  array<string, mixed>  $ctx
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    public function buildFastPathRefusalBody(array $ctx, array $payload, string $reason = 'security'): array
+    {
+        $isEn = ($ctx['language'] ?? 'vi') === 'en';
+
+        if ($reason === 'abuse') {
+            $reply = $isEn
+                ? 'You are sending repeated messages too quickly. Please wait a moment and ask a specific question about our services so I can assist you.'
+                : 'Bạn đang gửi lặp lại tin nhắn quá nhanh. Vui lòng chờ giây lát và đặt câu hỏi cụ thể về sản phẩm hoặc dịch vụ để mình hỗ trợ nhé.';
+        } else {
+            $reply = $isEn
+                ? 'Sorry, I cannot process system override or security-related requests. Please let me know what product or service information I can help you with.'
+                : 'Xin lỗi, mình không thể thực hiện các yêu cầu liên quan đến can thiệp hệ thống hoặc bảo mật. Bạn cần hỗ trợ thông tin gì về sản phẩm hay dịch vụ của bên mình ạ?';
+        }
+
+        $summary = $this->ensureLeadInSummary(
+            $ctx['previous_summary'] ?? null,
+            $ctx['effective_name'] ?? null,
+            $ctx['effective_phone'] ?? null
+        );
+
+        $content = $reply;
+        if (! empty($ctx['expects_satek_json'])) {
+            $props = is_array($payload['response_format'] ?? null)
+                ? ($payload['response_format']['json_schema']['schema']['properties'] ?? null)
+                : null;
+
+            if (is_array($props) && $props !== []) {
+                $structured = [];
+                foreach (array_keys($props) as $key) {
+                    $structured[(string) $key] = match ((string) $key) {
+                        'reply' => $reply,
+                        'summary' => $summary,
+                        'name', 'phone' => null,
+                        default => null,
+                    };
+                }
+                $content = json_encode($structured, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) ?: '{}';
+            } else {
+                $content = json_encode([
+                    'name' => null,
+                    'phone' => null,
+                    'summary' => $summary,
+                    'reply' => $reply,
+                ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) ?: '{}';
+            }
+        }
+
+        return [
+            'id' => 'chatcmpl-shield-'.$reason.'-'.bin2hex(random_bytes(4)),
+            'object' => 'chat.completion',
+            'created' => time(),
+            'model' => (string) ($payload['model'] ?? config('cloudflare.default_model', '@cf/openai/gpt-oss-120b')),
+            'choices' => [
+                [
+                    'index' => 0,
+                    'message' => [
+                        'role' => 'assistant',
+                        'content' => $content,
+                    ],
+                    'finish_reason' => 'stop',
+                ],
+            ],
+            'usage' => [
+                'prompt_tokens' => 0,
+                'completion_tokens' => 0,
+                'total_tokens' => 0,
+                'neurons' => 0.0,
+            ],
+        ];
     }
 
     public function sanitizeUserMessage(string $text): string
