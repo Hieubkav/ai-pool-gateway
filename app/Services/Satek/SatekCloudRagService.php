@@ -82,7 +82,7 @@ class SatekCloudRagService
         $originalTotalTokens = $this->estimateVietnameseTokens(mb_strlen($systemPrompt, 'UTF-8'));
 
         // Cache chunked index + IDF stats dynamically by exact content hash -> 1-byte edit invalidates immediately
-        $cacheKey = 'satek_cloud_rag:v2:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
+        $cacheKey = 'satek_cloud_rag:v3:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
         $index = Cache::remember($cacheKey, 3600, function () use ($ctx, $systemPrompt): array {
             $parsed = is_array($ctx['parsed'] ?? null)
                 ? $ctx['parsed']
@@ -92,7 +92,16 @@ class SatekCloudRagService
             $qnaItems = is_array($parsed['qna_items'] ?? null) ? $parsed['qna_items'] : [];
             $stats = $this->text->buildCorpusStats($chunks);
 
+            // Separate IDF stats for Q&A so Q&A-only topics (e.g. "Chat AI") receive true rare-term IDF
+            $qnaDocs = array_map(static fn (array $qa): array => [
+                'source' => '',
+                'title' => $qa['question'],
+                'content' => $qa['answer'],
+            ], $qnaItems);
+            $qnaStats = $this->text->buildCorpusStats($qnaDocs);
+
             $chunkTokenSets = [];
+            $chunkTitleTokenSets = [];
             $chunkCleanTitles = [];
             foreach ($chunks as $idx => $chunk) {
                 $cleanSource = $this->cleanSourceName((string) $chunk['source']);
@@ -100,6 +109,9 @@ class SatekCloudRagService
                     ? $cleanSource.' - '.$chunk['title']
                     : $cleanSource;
                 $chunkCleanTitles[$idx] = $cleanTitle;
+                $chunkTitleTokenSets[$idx] = array_flip(
+                    $this->text->tokenize($cleanTitle, false)
+                );
                 $chunkTokenSets[$idx] = array_flip(
                     $this->text->tokenize($cleanTitle.' '.$chunk['content'], false)
                 );
@@ -112,7 +124,10 @@ class SatekCloudRagService
                 'idf' => $stats['idf'],
                 'vocab' => $stats['vocab'],
                 'doc_count' => $stats['doc_count'],
+                'qna_idf' => $qnaStats['idf'],
+                'qna_vocab' => $qnaStats['vocab'],
                 'chunk_token_sets' => $chunkTokenSets,
+                'chunk_title_token_sets' => $chunkTitleTokenSets,
                 'chunk_clean_titles' => $chunkCleanTitles,
             ];
         });
@@ -120,18 +135,18 @@ class SatekCloudRagService
         $query = $this->buildRetrievalQuery($ctx);
         $maxQna = max((int) config('cloudflare.cloud_rag_max_qna', 4), 1);
         $maxChunks = max((int) config('cloudflare.cloud_rag_max_chunks', 6), 1);
-        $baseMaxChars = max((int) config('cloudflare.cloud_rag_max_chars', 5800), 1800);
+        $baseMaxChars = max((int) config('cloudflare.cloud_rag_max_chars', 4800), 1800);
 
         // Adapt context budget when conversation history grows so total real tokens stay under Groq's 4500 limit
         $historyCount = max(0, count($messages) - 2);
-        $maxChars = $historyCount >= 6 ? max(3800, $baseMaxChars - 900) : $baseMaxChars;
+        $maxChars = $historyCount >= 6 ? max(3600, $baseMaxChars - 700) : $baseMaxChars;
 
         $selectedQna = $this->selectTopQna(
             $query,
             $index['qna_items'],
             $maxQna,
-            $index['idf'],
-            $index['vocab']
+            $index['qna_idf'],
+            $index['qna_vocab']
         );
 
         [$selectedChunks, $retrievalMode] = $this->selectTopChunksHybrid(
@@ -344,6 +359,8 @@ class SatekCloudRagService
         $vocab = $index['vocab'];
         /** @var array<int, array<string, int>> $chunkTokenSets */
         $chunkTokenSets = $index['chunk_token_sets'];
+        /** @var array<int, array<string, int>> $chunkTitleTokenSets */
+        $chunkTitleTokenSets = $index['chunk_title_token_sets'];
         /** @var array<int, string> $chunkCleanTitles */
         $chunkCleanTitles = $index['chunk_clean_titles'];
 
@@ -456,11 +473,25 @@ class SatekCloudRagService
             $tryAdd($sqIdx, true);
         }
 
-        // 5c. Guarantee at least 1 chunk covering every high-IDF rare term in the user's question
+        // 5c. Guarantee at least 1 authoritative chunk for every high-IDF rare term in the user's question
         foreach ($rareTerms as $term) {
+            // Check if corpus has an authoritative chunk with this rare term in its filename/section title
+            $hasTitleOwnerInCorpus = false;
+            foreach ($chunks as $idx => $chunk) {
+                if (isset($chunkTitleTokenSets[$idx][$term])) {
+                    $hasTitleOwnerInCorpus = true;
+                    break;
+                }
+            }
+
             $alreadyCovered = false;
             foreach ($pickedIds as $pid) {
-                if (isset($chunkTokenSets[$pid][$term])) {
+                if ($hasTitleOwnerInCorpus) {
+                    if (isset($chunkTitleTokenSets[$pid][$term])) {
+                        $alreadyCovered = true;
+                        break;
+                    }
+                } elseif (isset($chunkTokenSets[$pid][$term])) {
                     $alreadyCovered = true;
                     break;
                 }
@@ -469,17 +500,19 @@ class SatekCloudRagService
                 continue;
             }
 
-            // Pick highest RRF/sparse chunk containing this rare term (preferring a file not yet at cap)
+            // Pick highest-scoring chunk containing this rare term (strongly preferring title/filename owners)
             $bestForTerm = null;
             $bestScore = -1.0;
             foreach ($chunks as $idx => $chunk) {
-                if (! isset($chunkTokenSets[$idx][$term])) {
+                $inTitle = isset($chunkTitleTokenSets[$idx][$term]);
+                $inBody = isset($chunkTokenSets[$idx][$term]);
+                if ($hasTitleOwnerInCorpus ? ! $inTitle : ! $inBody) {
                     continue;
                 }
-                $score = ($rrfScores[$idx] ?? 0.0) * 100.0 + ($sparseRawScores[$idx] ?? 0.0);
+                $score = ($rrfScores[$idx] ?? 0.0) * 100.0 + ($sparseRawScores[$idx] ?? 0.0) + ($inTitle ? 10.0 : 0.0);
                 // Prefer substantive pricing/detail chunks over 1-line file header banners
-                if (mb_strlen($chunk['content'], 'UTF-8') < 180) {
-                    $score *= 0.6;
+                if (mb_strlen($chunk['content'], 'UTF-8') < 220) {
+                    $score *= 0.4;
                 }
                 if ($score > $bestScore) {
                     $bestScore = $score;
@@ -545,7 +578,7 @@ class SatekCloudRagService
     }
 
     /**
-     * Identify high-IDF terms in query (appearing in <= 35% of chunks), sorted rarest first.
+     * Identify high-IDF terms in query (appearing in <= 40% of chunks), sorted rarest first.
      *
      * @param  array<string, float>  $idf
      * @param  list<string>  $vocab
@@ -557,8 +590,8 @@ class SatekCloudRagService
             return [];
         }
 
-        // Threshold for terms appearing in <= 30% of chunks
-        $threshold = log(1.0 + (($docCount - ($docCount * 0.30) + 0.5) / (($docCount * 0.30) + 0.5))) + 0.25;
+        // Threshold for terms appearing in <= 40% of chunks
+        $threshold = log(1.0 + (($docCount - ($docCount * 0.40) + 0.5) / (($docCount * 0.40) + 0.5))) + 0.25;
         $tokens = $this->text->tokenize($query, true);
         $rare = [];
 

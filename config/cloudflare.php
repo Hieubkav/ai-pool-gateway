@@ -107,7 +107,7 @@ return [
 
     'cloud_rag_max_qna' => (int) env('CF_AI_CLOUD_RAG_MAX_QNA', 4),
 
-    'cloud_rag_max_chars' => (int) env('CF_AI_CLOUD_RAG_MAX_CHARS', 5800),
+    'cloud_rag_max_chars' => (int) env('CF_AI_CLOUD_RAG_MAX_CHARS', 4800),
 
     'dense_rag_enabled' => filter_var(env('CF_AI_DENSE_RAG_ENABLED', true), FILTER_VALIDATE_BOOL),
 
