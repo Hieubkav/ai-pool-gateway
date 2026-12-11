@@ -82,7 +82,7 @@ class SatekCloudRagService
         $originalTotalTokens = $this->estimateVietnameseTokens(mb_strlen($systemPrompt, 'UTF-8'));
 
         // Cache chunked index + IDF stats dynamically by exact content hash -> 1-byte edit invalidates immediately
-        $cacheKey = 'satek_cloud_rag:v3:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
+        $cacheKey = 'satek_cloud_rag:v4:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
         $index = Cache::remember($cacheKey, 3600, function () use ($ctx, $systemPrompt): array {
             $parsed = is_array($ctx['parsed'] ?? null)
                 ? $ctx['parsed']
@@ -135,12 +135,12 @@ class SatekCloudRagService
         $query = $this->buildRetrievalQuery($ctx, $index);
         $latestUserOnly = trim((string) ($ctx['latest_user_message'] ?? ''));
         $maxQna = max((int) config('cloudflare.cloud_rag_max_qna', 3), 1);
-        $maxChunks = max((int) config('cloudflare.cloud_rag_max_chunks', 5), 1);
-        $baseMaxChars = max((int) config('cloudflare.cloud_rag_max_chars', 3600), 1800);
+        $maxChunks = max((int) config('cloudflare.cloud_rag_max_chunks', 4), 1);
+        $baseMaxChars = max((int) config('cloudflare.cloud_rag_max_chars', 4600), 1800);
 
         // Adapt context budget when conversation history grows so total real tokens stay well under Groq's 4500 limit
         $historyCount = max(0, count($messages) - 2);
-        $maxChars = $historyCount >= 6 ? max(2800, $baseMaxChars - 500) : $baseMaxChars;
+        $maxChars = $historyCount >= 6 ? max(3600, $baseMaxChars - 600) : $baseMaxChars;
 
         $selectedQna = $this->selectTopQna(
             $query,

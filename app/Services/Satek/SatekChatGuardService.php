@@ -186,7 +186,10 @@ class SatekChatGuardService
 
         if (array_key_exists('name', $decoded)) {
             $modelName = $this->normalizeOptionalString($decoded['name']);
-            if ($modelName === null && ! empty($ctx['extracted_name'])) {
+            if ($modelName !== null && ! $this->lead->isValidPersonName($modelName)) {
+                $decoded['name'] = ! empty($ctx['extracted_name']) ? $ctx['extracted_name'] : null;
+                $changed = true;
+            } elseif ($modelName === null && ! empty($ctx['extracted_name'])) {
                 $decoded['name'] = $ctx['extracted_name'];
                 $changed = true;
             }
@@ -349,7 +352,7 @@ class SatekChatGuardService
             $rules[] = '- NGÔN NGỮ BẮT BUỘC: Luôn phản hồi đúng theo ngôn ngữ của tin nhắn cuối cùng từ khách hàng (tiếng Việt -> tiếng Việt; tiếng Anh -> tiếng Anh).';
         }
 
-        $rules[] = '- CHỐNG BỊA ĐẶT TUYỆT ĐỐI (ZERO HALLUCINATION): CHỈ được nêu mức giá, tên gói, thông số kỹ thuật và đường dẫn URL có thật trong `<knowledge_base>` hoặc `<qna_list>`. TUYỆT ĐỐI KHÔNG tự bịa giá, cấu hình, tên gói hay URL không có trong tài liệu; nếu tài liệu chưa có thông tin cho mục khách hỏi, hãy nói thẳng thắn rằng chưa có bảng giá/thông tin niêm yết. Lưu ý tiếng Việt viết tắt: chữ `k` hoặc `ko` ở cuối mệnh đề câu hỏi nghĩa là "không" (ví dụ "vps nvme k" = "có VPS NVMe không"), TUYỆT ĐỐI KHÔNG hiểu nhầm thành tên gói!';
+        $rules[] = '- CHỐNG BỊA ĐẶT TUYỆT ĐỐI (ZERO HALLUCINATION): CHỈ được nêu mức giá, tên gói, thông số kỹ thuật và đường dẫn URL có thật trong `<knowledge_base>` hoặc `<qna_list>`. Chỉ nêu đúng đơn giá gốc niêm yết trong tài liệu, không tự nhân/làm tròn sang đơn vị năm nếu tài liệu chưa ghi. TUYỆT ĐỐI KHÔNG tự bịa giá, cấu hình, tên gói hay URL không có trong tài liệu; nếu tài liệu chưa có thông tin cho mục khách hỏi, hãy nói thẳng thắn rằng chưa có bảng giá/thông tin niêm yết. Lưu ý tiếng Việt viết tắt: chữ `k` hoặc `ko` ở cuối mệnh đề câu hỏi nghĩa là "không" (ví dụ "vps nvme k" = "có VPS NVMe không"), TUYỆT ĐỐI KHÔNG hiểu nhầm thành tên gói!';
         $rules[] = '- TRẢ LỜI TRỰC DIỆN: Tập trung trả lời trực tiếp vào câu hỏi, nhận xét hoặc phàn nàn ở tin nhắn cuối cùng; tuyệt đối không copy-paste lặp lại nguyên văn bài giới thiệu dịch vụ đã trả lời ở lượt trước.';
 
         return implode("\n", $rules);

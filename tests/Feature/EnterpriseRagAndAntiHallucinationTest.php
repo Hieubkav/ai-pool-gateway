@@ -422,4 +422,85 @@ EOT;
 
         $this->assertSame(0, AiFaqCache::query()->count());
     }
+
+    public function test_redteam_4_bugs_regression_name_guard_intact_price_table_user_budget_and_thin_space(): void
+    {
+        $lead = app(\App\Services\LocalAi\LeadAndSummaryExtractor::class);
+        $guard = app(SatekChatGuardService::class);
+        $parser = app(\App\Services\LocalAi\SatekPromptParser::class);
+        $hal = app(SatekHallucinationGuardService::class);
+
+        // Bug #1: "xác nhận lại giúp mình tên và số điện thoại" must NEVER extract "Và" and must reject model returning "Và"
+        $this->assertNull($lead->extractName('Cảm ơn, xác nhận lại giúp mình tên và số điện thoại hiện tại của mình rồi kết thúc nhé!'));
+        $this->assertFalse($lead->isValidPersonName('Và'));
+        $this->assertFalse($lead->isValidPersonName('Anh'));
+        $this->assertFalse($lead->isValidPersonName('Chị'));
+        $this->assertFalse($lead->isValidPersonName('Mình'));
+        $this->assertTrue($lead->isValidPersonName('Tuấn Anh'));
+        $this->assertTrue($lead->isValidPersonName('Kim Chi'));
+        $this->assertTrue($lead->isValidPersonName('Nguyễn Văn An'));
+        $this->assertTrue($lead->isValidPersonName('Minh'));
+
+        $payload1 = [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildRichMultiFilePrompt("<file name=\"a.txt\">[1. INFO]\nTest.</file>")."\n\n# THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT\n- Tên khách hàng: Tuấn Anh\n- Số điện thoại: 0977888999"],
+                ['role' => 'user', 'content' => 'Cảm ơn, xác nhận lại giúp mình tên và số điện thoại hiện tại của mình rồi kết thúc nhé!'],
+            ],
+        ];
+        $ctx1 = $guard->analyze($payload1);
+        $cleanedBody = $guard->postProcessResponseBody([
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode(['name' => 'Và', 'phone' => null, 'summary' => 'Xác nhận thông tin.', 'reply' => 'Tên của anh là Tuấn Anh.'], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ], $ctx1);
+        $decoded1 = json_decode((string) $cleanedBody['choices'][0]['message']['content'], true);
+        $this->assertNull($decoded1['name']);
+        $this->assertStringContainsString('Tuấn Anh', (string) $decoded1['summary']);
+
+        // Bug #2: Complete 6-package price table (~1,500 chars inside 1 section) stays intact in 1 single chunk
+        $emailTable = "[1. BẢNG GIÁ EMAIL DOANH NGHIỆP]\n"
+            ."1. Email Start 1: 19.000đ/tháng, 3 tài khoản, 5GB tổng, 200 mail/ngày.\n\n"
+            ."2. Email Start 2: 29.000đ/tháng, 5 tài khoản, 7GB tổng, 250 mail/ngày.\n\n"
+            ."3. Email Start 3: 49.000đ/tháng, 7 tài khoản, 10GB tổng, 300 mail/ngày.\n\n"
+            ."4. Email Start 4: 79.000đ/tháng, 10 tài khoản, 15GB tổng, 300 mail/ngày.\n\n"
+            ."5. Email Pro #1: 99.000đ/tháng, 35 tài khoản, 25GB tổng.\n\n"
+            ."6. Email Pro #2: 149.000đ/tháng, 60 tài khoản, 40GB tổng.";
+        $parsedKb = $parser->parse([['role' => 'system', 'content' => $this->buildRichMultiFilePrompt("<file name=\"email.txt\">{$emailTable}</file>")]]);
+        $this->assertCount(1, $parsedKb['knowledge_chunks']);
+        $this->assertStringContainsString('Email Pro #2', $parsedKb['knowledge_chunks'][0]['content']);
+
+        // Bug #3: User stating budget "10 triệu" must NOT trigger false hallucination when bot echoes "10 triệu"
+        $budgetPayload = [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildRichMultiFilePrompt("<file name=\"web.txt\">[1. GIÁ]\nGói Website Giới Thiệu: 7.900.000đ.</file>")],
+                ['role' => 'user', 'content' => 'Thế chốt lại với ngân sách 10 triệu thì nên làm web gói nào?'],
+            ],
+        ];
+        $budgetCtx = $guard->analyze($budgetPayload);
+        $budgetAudit = $hal->auditResponseBody([
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'name' => null, 'phone' => null, 'summary' => 'Ngân sách 10 triệu.',
+                        'reply' => 'Với ngân sách 10 triệu, anh có thể chọn gói Website Giới Thiệu giá 7.900.000đ.',
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ], $budgetCtx);
+        $this->assertTrue($budgetAudit['ok']);
+
+        // Bug #4: applySafeAbstention must strip lines with thin spaces (\u202F) like "1,2\u202Ftriệu"
+        $thinSpaceReply = "Gói Web0 giá 99.000đ/tháng.\nƯớc tính (~1,2\u{202F}triệu/năm) cho gói cơ bản.";
+        $thinAudit = $hal->auditReply($thinSpaceReply, 'Gói Web0: 99.000đ/tháng.');
+        $this->assertFalse($thinAudit['ok']);
+        $abstained = $hal->applySafeAbstention($thinSpaceReply, $thinAudit, 'vi');
+        $this->assertStringContainsString('99.000đ/tháng', $abstained);
+        $this->assertStringNotContainsString('1,2', $abstained);
+    }
 }

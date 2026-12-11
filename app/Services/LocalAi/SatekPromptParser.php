@@ -197,7 +197,7 @@ class SatekPromptParser
                 if ($fileContent === '') {
                     continue;
                 }
-                foreach ($this->chunkPlainText($fileContent, $sourceName, 700) as $chunk) {
+                foreach ($this->chunkPlainText($fileContent, $sourceName, 1800) as $chunk) {
                     $chunks[] = $chunk;
                 }
             }
@@ -205,7 +205,7 @@ class SatekPromptParser
             return $chunks;
         }
 
-        return $this->chunkPlainText($kbBlock, 'Kho kiến thức', 700);
+        return $this->chunkPlainText($kbBlock, 'Kho kiến thức', 1800);
     }
 
     /**

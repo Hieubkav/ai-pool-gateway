@@ -6,12 +6,26 @@ class LeadAndSummaryExtractor
 {
     /** @var list<string> */
     private const INVALID_NAME_KEYWORDS = [
-        'gi', 'sao', 'nao', 'bao nhieu', 'tu van', 'ho tro', 'gia', 'goi',
-        'dich', 'vu', 'dich vu', 'san', 'pham', 'san pham', 'website', 'web',
-        'crm', 'hosting', 'ten', 'khach', 'ban', 'minh', 'toi', 'em', 'anh',
-        'chi', 'shop', 'admin', 'bot', 'ai', 'mien', 'domain', 'cong', 'ty',
-        'hang', 'cua', 'tai', 'khoan', 'dn', 'khoa', 'hoc', 'du', 'an',
+        'gi', 'sao', 'nao', 'gia', 'goi',
+        'dich', 'vu', 'san', 'pham', 'website', 'web',
+        'crm', 'hosting', 'ten', 'khach',
+        'shop', 'admin', 'bot', 'ai', 'mien', 'domain', 'cong', 'ty',
+        'hang', 'cua', 'tai', 'khoan', 'dn', 'khoa', 'hoc',
         'mon', 'phong', 'thuoc', 'xe', 'thuong', 'hieu', 'benh', 'vien',
+        'va', 'voi', 'hoac', 'hay', 'la', 'hien', 'moi', 'cu', 'khong', 'ko',
+        'chua', 'roi', 'nhe', 'nha', 'nhi', 'so', 'dien', 'thoai', 'sdt',
+        'email', 'mail', 'zalo', 'dia', 'cung', 'cap', 'xac', 'nhan', 'lai',
+        'giup', 'dung', 'hoi', 'nho',
+    ];
+
+    /** @var list<string> */
+    private const INVALID_NAME_PHRASES = [
+        'bao nhieu', 'tu van', 'ho tro', 'dich vu', 'san pham', 'du an',
+    ];
+
+    /** @var list<string> Pronouns invalid as a standalone 1-word name (allowed inside multi-word Vietnamese names like "Tuấn Anh", "Kim Chi") */
+    private const STANDALONE_PRONOUN_WORDS = [
+        'anh', 'chi', 'em', 'ban', 'toi',
     ];
 
     public function __construct(private readonly VietnameseTextHelper $text) {}
@@ -44,6 +58,11 @@ class LeadAndSummaryExtractor
     {
         $trimmed = trim($latestUserMessage);
         if ($trimmed === '') {
+            return null;
+        }
+
+        // Reject meta-questions asking the bot to confirm/recall their name (e.g. "xác nhận lại giúp mình tên và số điện thoại")
+        if (preg_match('/(?:xác\s+nhận|nhớ|kiểm\s+tra|đã\s+lưu|đừng\s+hỏi\s+lại)\b[^\r\n]{0,40}\btên\b|\btên\s+(?:và|với|hoặc|của\s+(?:mình|tôi|em)|hiện\s+tại)\b/ui', $trimmed)) {
             return null;
         }
 
@@ -122,6 +141,15 @@ class LeadAndSummaryExtractor
         return mb_substr(implode(' | ', $segments), 0, 450);
     }
 
+    public function isValidPersonName(?string $candidate): bool
+    {
+        if ($candidate === null || trim($candidate) === '') {
+            return false;
+        }
+
+        return $this->sanitizeNameCandidate($candidate) !== null;
+    }
+
     private function sanitizeNameCandidate(string $raw): ?string
     {
         $clean = preg_replace('/\b(?:nhé|nha|ạ|nhá|ad|shop|bạn|nhắn|cần|muốn|đang|hỏi|tư vấn|sđt|sdt|số|điện thoại)\b.*$/ui', '', trim($raw)) ?? $raw;
@@ -141,7 +169,24 @@ class LeadAndSummaryExtractor
             return null;
         }
 
-        foreach (explode(' ', $ascii) as $w) {
+        // Reject standalone pronouns ("Anh", "Chị", "Em", "Bạn", "Tôi", "Mình") while allowing multi-word Vietnamese names ("Tuấn Anh", "Kim Chi", "Quang Minh")
+        $asciiWords = explode(' ', $ascii);
+        if (count($asciiWords) === 1) {
+            if (in_array($asciiWords[0], self::STANDALONE_PRONOUN_WORDS, true)) {
+                return null;
+            }
+            if (mb_strtolower($clean, 'UTF-8') === 'mình') {
+                return null;
+            }
+        }
+
+        foreach (self::INVALID_NAME_PHRASES as $phrase) {
+            if (str_contains(' '.$ascii.' ', ' '.$phrase.' ')) {
+                return null;
+            }
+        }
+
+        foreach ($asciiWords as $w) {
             if (in_array($w, self::INVALID_NAME_KEYWORDS, true)) {
                 return null;
             }

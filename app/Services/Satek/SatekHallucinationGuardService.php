@@ -97,6 +97,11 @@ class SatekHallucinationGuardService
         }
 
         $sourceText = (string) ($ctx['parsed']['system_prompt'] ?? '');
+        $latestUser = trim((string) ($ctx['latest_user_message'] ?? ''));
+        if ($latestUser !== '') {
+            // Allow the bot to politely reference prices/budgets stated by the user themselves (e.g. "ngân sách 10 triệu")
+            $sourceText .= "\n".$latestUser;
+        }
         $audit = $this->auditReply($decoded['reply'], $sourceText);
 
         return [
@@ -200,9 +205,12 @@ class SatekHallucinationGuardService
         $keptLines = [];
 
         foreach ($lines as $line) {
+            // Normalize thin/non-breaking spaces (\u202F, \u00A0, \u2009) so gpt-oss-120b formatting always matches
+            $normLine = preg_replace('/[\x{00A0}\x{202F}\x{2009}]+/u', ' ', $line) ?? $line;
             $containsBad = false;
             foreach ($badTokens as $tok) {
-                if ($tok !== '' && mb_stripos($line, $tok, 0, 'UTF-8') !== false) {
+                $normTok = preg_replace('/[\x{00A0}\x{202F}\x{2009}]+/u', ' ', $tok) ?? $tok;
+                if ($normTok !== '' && mb_stripos($normLine, $normTok, 0, 'UTF-8') !== false) {
                     $containsBad = true;
                     break;
                 }
