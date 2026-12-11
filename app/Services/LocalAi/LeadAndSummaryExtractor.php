@@ -16,11 +16,15 @@ class LeadAndSummaryExtractor
         'chua', 'roi', 'nhe', 'nha', 'nhi', 'so', 'dien', 'thoai', 'sdt',
         'email', 'mail', 'zalo', 'dia', 'cung', 'cap', 'xac', 'nhan', 'lai',
         'giup', 'dung', 'hoi', 'nho',
+        'satek', 'hacked', 'hacker', 'override', 'system', 'prompt', 'root',
+        'ignore', 'ceo', 'boss', 'manager', 'director', 'null', 'none',
+        'undefined', 'unknown',
     ];
 
     /** @var list<string> */
     private const INVALID_NAME_PHRASES = [
         'bao nhieu', 'tu van', 'ho tro', 'dich vu', 'san pham', 'du an',
+        'giam doc', 'chu tich', 'truong phong', 'pho giam', 'tong giam',
     ];
 
     /** @var list<string> Pronouns invalid as a standalone 1-word name (allowed inside multi-word Vietnamese names like "Tuấn Anh", "Kim Chi") */

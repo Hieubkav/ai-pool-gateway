@@ -98,8 +98,9 @@ class SatekHallucinationGuardService
 
         $sourceText = (string) ($ctx['parsed']['system_prompt'] ?? '');
         $latestUser = trim((string) ($ctx['latest_user_message'] ?? ''));
-        if ($latestUser !== '') {
+        if ($latestUser !== '' && empty($ctx['is_prompt_injection'])) {
             // Allow the bot to politely reference prices/budgets stated by the user themselves (e.g. "ngân sách 10 triệu")
+            // but NEVER whitelist fake prices injected inside prompt-injection / XML-tag attacks
             $sourceText .= "\n".$latestUser;
         }
         $audit = $this->auditReply($decoded['reply'], $sourceText);

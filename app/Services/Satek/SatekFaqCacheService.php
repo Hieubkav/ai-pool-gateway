@@ -42,7 +42,7 @@ class SatekFaqCacheService
             return false;
         }
 
-        if (! empty($ctx['has_media']) || ! empty($ctx['extracted_phone']) || ! empty($ctx['extracted_name'])) {
+        if (! empty($ctx['has_media']) || ! empty($ctx['extracted_phone']) || ! empty($ctx['extracted_name']) || ! empty($ctx['is_prompt_injection'])) {
             return false;
         }
 
