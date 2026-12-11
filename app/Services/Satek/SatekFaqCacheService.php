@@ -160,6 +160,11 @@ class SatekFaqCacheService
                 return null;
             }
 
+            // Always apply latest CTA stripper on read when the customer already provided a phone number
+            if (! empty($ctx['effective_phone'])) {
+                $replyClean = $this->guard->stripContactAskCta($replyClean);
+            }
+
             // Self-healing audit: purge any stale/poisoned cache row with ungrounded prices/URLs, personal greeting, or refusal text
             if ($this->hasPersonalizedGreeting($replyClean) || $this->isRefusalOrNoInfoReply($replyClean)) {
                 $matched->delete();
