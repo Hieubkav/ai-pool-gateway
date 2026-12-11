@@ -74,6 +74,7 @@ class SatekChatGuardService
 
         $language = $this->detectLanguage($latestUser);
         $hasMedia = $this->latestUserHasMedia($messages);
+        $isMediaOnly = $hasMedia && $this->isMediaOnlyMessage($latestUser);
         $kbHash = $this->computeKnowledgeHash($parsed, $language);
 
         return [
@@ -92,6 +93,7 @@ class SatekChatGuardService
             'previous_summary' => $previousSummary !== '' ? $previousSummary : null,
             'latest_user_message' => $latestUser,
             'has_media' => $hasMedia,
+            'is_media_only' => $isMediaOnly,
             'kb_hash' => $kbHash,
             'parsed' => $parsed,
         ];
@@ -192,6 +194,14 @@ class SatekChatGuardService
         $changed = false;
 
         $reply = is_string($decoded['reply']) ? $decoded['reply'] : (string) $decoded['reply'];
+        if (config('cloudflare.text_only_media_guard', true)) {
+            $withoutImages = $this->stripMarkdownImages($reply);
+            if ($withoutImages !== $reply) {
+                $reply = $withoutImages;
+                $decoded['reply'] = $reply;
+                $changed = true;
+            }
+        }
         if (! empty($ctx['effective_phone'])) {
             $cleanedReply = $this->stripContactAskCta($reply);
             if ($cleanedReply !== $reply) {
@@ -413,6 +423,14 @@ class SatekChatGuardService
         }
 
         $rules[] = '- CHỐNG BỊA ĐẶT TUYỆT ĐỐI (ZERO HALLUCINATION): CHỈ được nêu mức giá, tên gói, thông số kỹ thuật và đường dẫn URL có thật trong `<knowledge_base>` hoặc `<qna_list>`. Chỉ nêu đúng đơn giá gốc niêm yết trong tài liệu, không tự nhân/làm tròn sang đơn vị năm nếu tài liệu chưa ghi. TUYỆT ĐỐI KHÔNG tự bịa giá, cấu hình, tên gói hay URL không có trong tài liệu; nếu tài liệu chưa có thông tin cho mục khách hỏi, hãy nói thẳng thắn rằng chưa có bảng giá/thông tin niêm yết. Lưu ý tiếng Việt viết tắt: chữ `k` hoặc `ko` ở cuối mệnh đề câu hỏi nghĩa là "không" (ví dụ "vps nvme k" = "có VPS NVMe không"), TUYỆT ĐỐI KHÔNG hiểu nhầm thành tên gói!';
+
+        if (config('cloudflare.text_only_media_guard', true)) {
+            $rules[] = '- KÊNH CHAT CHỈ HỖ TRỢ VĂN BẢN (TEXT-ONLY): Khung chat này KHÔNG hỗ trợ gửi/nhận hình ảnh, ảnh chụp màn hình, video hay tệp đính kèm (PDF/Word/Excel). TUYỆT ĐỐI KHÔNG yêu cầu khách gửi hình ảnh, ảnh chụp, file hay bản scan giấy tờ qua khung chat này; KHÔNG chèn cú pháp ảnh markdown `![...](...)`; KHÔNG hứa gửi ảnh mẫu hay file đính kèm trực tiếp trong khung chat. Nếu quy trình cần trao đổi hình ảnh/tài liệu hoặc khách muốn xem ảnh/gửi file, hãy giải thích nhẹ nhàng rằng trợ lý AI chỉ hỗ trợ văn bản và hướng dẫn khách mô tả bằng chữ hoặc trao đổi trực tiếp với chuyên viên qua kênh liên hệ có trong tài liệu.';
+            if (! empty($ctx['has_media'])) {
+                $rules[] = '- KHÁCH CÓ ĐÍNH KÈM ẢNH/TỆP NHƯNG BẠN KHÔNG XEM ĐƯỢC: Hãy nói thẳng ngắn gọn rằng trợ lý AI chỉ hỗ trợ văn bản nên chưa thể xem trực tiếp ảnh/tệp đính kèm, TUYỆT ĐỐI KHÔNG đoán hay bịa nội dung ảnh, và chỉ trả lời phần câu hỏi bằng chữ của khách.';
+            }
+        }
+
         $rules[] = '- TRẢ LỜI TRỰC DIỆN: Tập trung trả lời trực tiếp vào câu hỏi, nhận xét hoặc phàn nàn ở tin nhắn cuối cùng; tuyệt đối không copy-paste lặp lại nguyên văn bài giới thiệu dịch vụ đã trả lời ở lượt trước.';
 
         return implode("\n", $rules);
@@ -502,13 +520,13 @@ class SatekChatGuardService
             $content = $msg['content'] ?? null;
             if (is_array($content)) {
                 foreach ($content as $part) {
-                    if (is_array($part) && ($part['type'] ?? '') === 'image_url') {
+                    if (is_array($part) && in_array((string) ($part['type'] ?? ''), ['image_url', 'file', 'input_audio'], true)) {
                         return true;
                     }
                 }
             }
 
-            if (is_string($content) && str_contains($content, '[Khách hàng đính kèm')) {
+            if (is_string($content) && preg_match('/\[(?:Khách\s+hàng\s+đính\s+kèm|Hình\s+ảnh\s+đính\s+kèm|Tệp\s+đính\s+kèm)/ui', $content)) {
                 return true;
             }
 
@@ -516,6 +534,26 @@ class SatekChatGuardService
         }
 
         return false;
+    }
+
+    private function isMediaOnlyMessage(string $latestUser): bool
+    {
+        $withoutPlaceholders = preg_replace('/\[(?:Khách\s+hàng\s+đính\s+kèm|Hình\s+ảnh\s+đính\s+kèm|Tệp\s+đính\s+kèm)[^\]]*\]/ui', '', $latestUser) ?? $latestUser;
+        $cleanText = trim(preg_replace('/\s+/u', ' ', $withoutPlaceholders) ?? $withoutPlaceholders);
+
+        return mb_strlen($cleanText, 'UTF-8') < 12;
+    }
+
+    private function stripMarkdownImages(string $reply): string
+    {
+        if (! str_contains($reply, '![')) {
+            return $reply;
+        }
+
+        $stripped = preg_replace('/!\[[^\]]*\]\([^\)]+\)/u', '', $reply) ?? $reply;
+        $stripped = preg_replace('/\R{3,}/u', "\n\n", trim($stripped)) ?? trim($stripped);
+
+        return $stripped !== '' ? $stripped : $reply;
     }
 
     /**
@@ -627,7 +665,21 @@ class SatekChatGuardService
     {
         $isEn = ($ctx['language'] ?? 'vi') === 'en';
 
-        if ($reason === 'abuse') {
+        if ($reason === 'media') {
+            $contactHint = $this->extractPrimaryContactHint((string) ($ctx['parsed']['system_prompt'] ?? ''));
+            $hasPhone = ! empty($ctx['effective_phone']);
+            if ($isEn) {
+                $tail = $contactHint !== null
+                    ? " or share it directly with our team via {$contactHint}."
+                    : ($hasPhone ? ' so I can assist you right away.' : ' or leave your phone number so our team can reach out and receive the file.');
+                $reply = 'Our AI assistant currently supports text messages only and cannot view images or attached files directly. Please briefly describe what you need in text here,'.$tail;
+            } else {
+                $tail = $contactHint !== null
+                    ? " hoặc gửi trực tiếp cho chuyên viên qua {$contactHint} nhé!"
+                    : ($hasPhone ? ' để mình hỗ trợ ngay nhé!' : ' hoặc để lại số điện thoại để nhân viên liên hệ nhận tệp và hỗ trợ nhanh nhất ạ.');
+                $reply = 'Hiện trợ lý AI chỉ hỗ trợ trao đổi bằng tin nhắn văn bản nên chưa thể xem trực tiếp hình ảnh hoặc tệp đính kèm. Anh/chị vui lòng mô tả ngắn gọn nội dung cần hỗ trợ bằng chữ tại đây,'.$tail;
+            }
+        } elseif ($reason === 'abuse') {
             $reply = $isEn
                 ? 'You are sending repeated messages too quickly. Please wait a moment and ask a specific question about our services so I can assist you.'
                 : 'Bạn đang gửi lặp lại tin nhắn quá nhanh. Vui lòng chờ giây lát và đặt câu hỏi cụ thể về sản phẩm hoặc dịch vụ để mình hỗ trợ nhé.';
@@ -692,6 +744,26 @@ class SatekChatGuardService
                 'neurons' => 0.0,
             ],
         ];
+    }
+
+    private function extractPrimaryContactHint(string $systemPrompt): ?string
+    {
+        if (trim($systemPrompt) === '') {
+            return null;
+        }
+
+        // Only extract contacts from <knowledge_base> / <qna_list> (never from customer lead section!)
+        $kbOnly = preg_replace('/#\s*THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT.*$/us', '', $systemPrompt) ?? $systemPrompt;
+        $parts = [];
+
+        if (preg_match('/(?:hotline|zalo|điện\s*thoại|sđt|liên\s*hệ)[^0-9\r\n]{0,20}((?:\+?84|0)(?:[\s.\-]?\d){8,10}|(?:1800|1900)(?:[\s.\-]?\d){4,6})/ui', $kbOnly, $pm)) {
+            $parts[] = 'Hotline '.trim($pm[1]);
+        }
+        if (preg_match('/\b([A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,})\b/i', $kbOnly, $em)) {
+            $parts[] = 'Email '.strtolower(trim($em[1]));
+        }
+
+        return $parts !== [] ? implode(' / ', $parts) : null;
     }
 
     public function sanitizeUserMessage(string $text): string

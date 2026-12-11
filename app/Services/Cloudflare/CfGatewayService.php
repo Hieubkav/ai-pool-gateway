@@ -83,6 +83,39 @@ class CfGatewayService
                 ];
             }
 
+            // 1b. Fast-Path Text-Only Media Shield (5ms, 0 AI tokens) when customer uploads image/file only
+            if (config('cloudflare.text_only_media_guard', true) && ! empty($satekCtx['is_media_only'])) {
+                $mediaStart = hrtime(true);
+                $mediaBody = $this->satekGuard->buildFastPathRefusalBody($satekCtx, $payload, 'media');
+                $mediaContent = is_string($mediaBody['choices'][0]['message']['content'] ?? null)
+                    ? $mediaBody['choices'][0]['message']['content']
+                    : null;
+                $durationMs = max(1, $this->elapsedMs($mediaStart));
+
+                $this->recordLog(
+                    $user,
+                    $widgetClient,
+                    $tokenName,
+                    null,
+                    'shield:media',
+                    $resolvedModel,
+                    200,
+                    $mediaBody['usage'] ?? null,
+                    $durationMs,
+                    null,
+                    $requestMessages,
+                    $mediaContent,
+                    '[MediaShield fast-path redirected image/file upload on text-only channel (0 tokens)]'
+                );
+
+                return [
+                    'ok' => true,
+                    'status' => 200,
+                    'data' => $mediaBody,
+                    'key_name' => 'shield:media',
+                ];
+            }
+
             // 2. Multi-tenant KB-isolated FAQ Cache lookup (0 tokens, never blocked by abuse burst)
             $cacheStart = hrtime(true);
             $cached = $this->faqCache->lookup($satekCtx, $payload);

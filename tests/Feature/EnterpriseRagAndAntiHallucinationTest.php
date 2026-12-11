@@ -831,4 +831,68 @@ EOT;
             $this->assertFalse($lead->isValidPersonName($invalidName), "Invalid name wrongly accepted: {$invalidName}");
         }
     }
+
+    public function test_text_only_media_guard_blocks_image_only_uploads_injects_no_image_ask_directive_and_strips_markdown_images(): void
+    {
+        Http::fake();
+        $user = \App\Models\User::factory()->create();
+        $plainToken = $user->createToken('media-guard-test')->plainTextToken;
+
+        $dentalPrompt = $this->buildRichMultiFilePrompt("<file name=\"clinic.txt\">[1. LIÊN HỆ]\nNha khoa SmileCare. Hotline: 0901 888 777. Email: care@smilecare.vn.</file>")
+            ."\n\n# THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT\n- Tên khách hàng: Hiển\n- Số điện thoại: 0948066514";
+
+        // 1. Pure image upload -> instant 0-token shield:media citing the business's real KB Hotline/Email (NOT customer's phone!)
+        $mediaRes = $this->withToken($plainToken)->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $dentalPrompt],
+                [
+                    'role' => 'user',
+                    'content' => [
+                        ['type' => 'image_url', 'image_url' => ['url' => 'https://example.com/photo.jpg']],
+                    ],
+                ],
+            ],
+        ]);
+
+        $mediaRes->assertOk()
+            ->assertHeader('X-CF-Pool-Key', 'shield:media')
+            ->assertJsonPath('usage.total_tokens', 0);
+        Http::assertNothingSent();
+
+        $mediaJson = json_decode((string) $mediaRes->json('choices.0.message.content'), true);
+        $this->assertStringContainsString('văn bản', (string) $mediaJson['reply']);
+        $this->assertStringContainsString('0901 888 777', (string) $mediaJson['reply']);
+        $this->assertStringContainsString('care@smilecare.vn', (string) $mediaJson['reply']);
+        $this->assertStringNotContainsString('0948066514', (string) $mediaJson['reply']);
+
+        // 2. Directive forbids asking customer to send images/files in chat AND post-process strips leaked ![...](...) markdown images
+        $guard = app(SatekChatGuardService::class);
+        $textPayload = [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $dentalPrompt],
+                ['role' => 'user', 'content' => 'là sao nữa'],
+            ],
+        ];
+        $textCtx = $guard->analyze($textPayload);
+        $processed = $guard->preProcessPayload($textPayload, $textCtx);
+        $this->assertStringContainsString('KÊNH CHAT CHỈ HỖ TRỢ VĂN BẢN (TEXT-ONLY)', $processed['messages'][0]['content']);
+
+        $cleaned = $guard->postProcessResponseBody([
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'name' => null, 'phone' => null, 'summary' => 'Test.',
+                        'reply' => "Đây là thông tin gói:\n![ảnh mẫu](https://smilecare.vn/fake.png)\nVui lòng cho biết nhu cầu của anh/chị.",
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ], $textCtx);
+        $cleanedJson = json_decode((string) $cleaned['choices'][0]['message']['content'], true);
+        $this->assertStringNotContainsString('![ảnh mẫu]', (string) $cleanedJson['reply']);
+        $this->assertStringContainsString('Đây là thông tin gói:', (string) $cleanedJson['reply']);
+    }
 }

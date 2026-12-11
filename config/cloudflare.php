@@ -125,6 +125,8 @@ return [
 
     'fast_path_injection_shield' => filter_var(env('CF_AI_FAST_PATH_INJECTION_SHIELD', true), FILTER_VALIDATE_BOOL),
 
+    'text_only_media_guard' => filter_var(env('CF_AI_TEXT_ONLY_MEDIA_GUARD', true), FILTER_VALIDATE_BOOL),
+
     'abuse_burst_shield' => filter_var(env('CF_AI_ABUSE_BURST_SHIELD', true), FILTER_VALIDATE_BOOL),
 
     'abuse_duplicate_limit_per_min' => (int) env('CF_AI_ABUSE_DUPLICATE_LIMIT_PER_MIN', 8),
