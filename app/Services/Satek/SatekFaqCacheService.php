@@ -5,6 +5,7 @@ namespace App\Services\Satek;
 use App\Models\AiFaqCache;
 use App\Services\LocalAi\LeadAndSummaryExtractor;
 use App\Services\LocalAi\VietnameseTextHelper;
+use Illuminate\Support\Facades\Cache;
 use Throwable;
 
 class SatekFaqCacheService
@@ -159,7 +160,13 @@ class SatekFaqCacheService
                 return null;
             }
 
-            // Self-healing grounding audit: purge any stale/poisoned cache row whose prices or URLs are ungrounded
+            // Self-healing audit: purge any stale/poisoned cache row with ungrounded prices/URLs, personal greeting, or refusal text
+            if ($this->hasPersonalizedGreeting($replyClean) || $this->isRefusalOrNoInfoReply($replyClean)) {
+                $matched->delete();
+
+                return null;
+            }
+
             if ($this->hallucinationGuard->isEnabled()) {
                 $sourceText = (string) ($ctx['parsed']['system_prompt'] ?? '');
                 $audit = $this->hallucinationGuard->auditReply($replyClean, $sourceText);
@@ -247,18 +254,14 @@ class SatekFaqCacheService
             return;
         }
 
-        // Skip generic error / refusal / "no info" replies so bad or non-reusable answers are never cached
-        if (preg_match('/(?:chưa\s+có\s+dữ\s+liệu|không\s+có\s+thông\s+tin|chưa\s+có\s+thông\s+tin|không\s+công\s+khai|hiện\s+trợ\s+lý\s+ai\s+chưa\s+trả\s+lời|ngoài\s+phạm\s+vi\s+hỗ\s+trợ|xin\s+lỗi.*không\s+thể\s+hỗ\s+trợ|chưa\s+được\s+niêm\s+yết)/ui', $replyClean)) {
+        // Skip generic error / refusal / "no package" replies so bad or non-reusable answers are never cached
+        if ($this->isRefusalOrNoInfoReply($replyClean)) {
             return;
         }
 
-        // Security PII guard: NEVER cache a reply that echoes a customer's personal phone number
-        $customerPhone = is_string($ctx['effective_phone'] ?? null) ? preg_replace('/\D+/', '', $ctx['effective_phone']) : '';
-        if ($customerPhone !== '' && strlen($customerPhone) >= 9) {
-            $replyDigits = preg_replace('/\D+/', '', $replyClean) ?? '';
-            if (str_contains($replyDigits, $customerPhone)) {
-                return;
-            }
+        // Security PII guard: NEVER cache a reply that echoes a customer's personal phone, name, or personalized greeting
+        if ($this->containsPersonalCustomerReference($replyClean, $ctx) || $this->hasPersonalizedGreeting($replyClean)) {
+            return;
         }
 
         $question = trim((string) $ctx['latest_user_message']);
@@ -289,9 +292,137 @@ class SatekFaqCacheService
                     'expires_at' => now()->addDays($ttlDays),
                 ]
             );
+
+            $this->maybePrune();
         } catch (Throwable $e) {
             report($e);
         }
+    }
+
+    /**
+     * Physically delete expired FAQ cache rows and enforce the configured max row cap.
+     */
+    public function pruneNow(): int
+    {
+        $deleted = (int) AiFaqCache::query()
+            ->whereNotNull('expires_at')
+            ->where('expires_at', '<=', now())
+            ->delete();
+
+        $maxRows = max(100, (int) config('cloudflare.faq_cache_max_rows', 5000));
+        $total = AiFaqCache::query()->count();
+
+        if ($total > $maxRows) {
+            $overflow = $total - $maxRows;
+            $staleIds = AiFaqCache::query()
+                ->orderByRaw('COALESCE(last_hit_at, created_at) ASC')
+                ->orderBy('id')
+                ->limit($overflow)
+                ->pluck('id');
+
+            if ($staleIds->isNotEmpty()) {
+                $deleted += (int) AiFaqCache::query()->whereIn('id', $staleIds)->delete();
+            }
+        }
+
+        return $deleted;
+    }
+
+    private function maybePrune(): void
+    {
+        try {
+            if (Cache::add('satek_faq_cache:prune_lock', 1, 3600)) {
+                $this->pruneNow();
+            }
+        } catch (Throwable $e) {
+            report($e);
+        }
+    }
+
+    private function isRefusalOrNoInfoReply(string $replyClean): bool
+    {
+        return (bool) preg_match(
+            '/(?:chưa\s+có\s+dữ\s+liệu|không\s+có\s+thông\s+tin|chưa\s+có\s+thông\s+tin|không\s+công\s+khai|hiện\s+trợ\s+lý\s+ai\s+chưa\s+trả\s+lời|ngoài\s+phạm\s+vi\s+hỗ\s+trợ|xin\s+lỗi[^\r\n]{0,60}không\s+thể\s+hỗ\s+trợ|chưa\s+được\s+niêm\s+yết|không\s+có\s+gói|chưa\s+có\s+gói|không\s+cung\s+cấp\s+gói|không\s+tồn\s+tại\s+trong\s+danh\s+mục|không\s+nằm\s+trong\s+danh\s+mục|không\s+có\s+trong\s+bảng\s+giá|do\s+not\s+offer|not\s+available\s+in\s+our|no\s+information\s+available|currently\s+do\s+not\s+have|not\s+listed\s+in\s+our)/ui',
+            $replyClean
+        );
+    }
+
+    /**
+     * Detect whether a reply contains the active customer's personal phone number or name.
+     *
+     * @param  array<string, mixed>  $ctx
+     */
+    private function containsPersonalCustomerReference(string $replyClean, array $ctx): bool
+    {
+        $customerPhone = is_string($ctx['effective_phone'] ?? null)
+            ? (preg_replace('/\D+/', '', $ctx['effective_phone']) ?? '')
+            : '';
+        if ($customerPhone !== '' && strlen($customerPhone) >= 9) {
+            $replyDigits = preg_replace('/\D+/', '', $replyClean) ?? '';
+            if (str_contains($replyDigits, $customerPhone)) {
+                return true;
+            }
+        }
+
+        $customerName = is_string($ctx['effective_name'] ?? null) ? trim($ctx['effective_name']) : '';
+        if ($customerName !== '' && mb_strlen($customerName, 'UTF-8') >= 2) {
+            if (mb_stripos($replyClean, $customerName, 0, 'UTF-8') !== false) {
+                return true;
+            }
+
+            $asciiName = $this->text->normalizeForSearch($customerName);
+            $asciiReply = $this->text->normalizeForSearch($replyClean);
+            if (mb_strlen($asciiName, 'UTF-8') >= 4 && str_contains(' '.$asciiReply.' ', ' '.$asciiName.' ')) {
+                return true;
+            }
+
+            // Also catch calling the customer by their given (last) name in a salutation, e.g. "Chào anh Hùng" for "Nguyễn Văn Hùng"
+            $nameParts = preg_split('/\s+/u', $customerName) ?: [];
+            $givenName = count($nameParts) > 1 ? trim((string) end($nameParts)) : '';
+            $givenAscii = $givenName !== '' ? $this->text->normalizeForSearch($givenName) : '';
+            $genericPronouns = ['anh', 'chi', 'em', 'ban', 'toi', 'minh'];
+
+            if ($givenName !== '' && mb_strlen($givenName, 'UTF-8') >= 2 && ! in_array($givenAscii, $genericPronouns, true)) {
+                $escaped = preg_quote($givenName, '/');
+                if (preg_match('/(?:(?:chào|hi|hello|dear|anh|chị|bạn|cảm\s+ơn)\s+(?:(?:anh|chị|bạn)\s+)?'.$escaped.'\b|\b'.$escaped.'\s+(?:ạ|nhé|nha|ơi)\b)/ui', $replyClean)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Reject replies starting with a named customer salutation (e.g. "**Hi Tuấn Anh**,", "**Chào anh Hùng!**", "**Tuấn Anh** ạ,")
+     * while still allowing generic greetings ("Chào anh/chị", "Chào bạn", "Chào quý khách").
+     */
+    private function hasPersonalizedGreeting(string $replyClean): bool
+    {
+        if (preg_match('/^\s*(?:-\s*)?(?:\*{1,2})?(\p{Lu}[\p{L}]+(?:\s+\p{Lu}[\p{L}]+){0,2})(?:\*{1,2})?\s+(?:ạ|ơi)\b/u', $replyClean, $direct)) {
+            $directAscii = $this->text->normalizeForSearch(trim((string) $direct[1]));
+            if (! in_array($directAscii, ['anh', 'chi', 'em', 'ban', 'quy khach', 'shop', 'ad'], true)) {
+                return true;
+            }
+        }
+
+        if (! preg_match('/^\s*(?:-\s*)?(?:\*{1,2})?(?:hi|hello|dear|chào(?:\s+(?:anh|chị|bạn))?)\s+([^\r\n,!?.:*]{2,30})(?:\*{1,2})?\s*[,!:.\-]/ui', $replyClean, $m)) {
+            return false;
+        }
+
+        $target = trim((string) $m[1]);
+        $asciiTarget = $this->text->normalizeForSearch($target);
+        $genericTargets = [
+            'ban', 'anh', 'chi', 'em', 'anh chi', 'quy khach', 'quy khach hang',
+            'khach hang', 'shop', 'there', 'everyone', 'all', 'friend',
+        ];
+
+        if ($asciiTarget === '' || in_array($asciiTarget, $genericTargets, true)) {
+            return false;
+        }
+
+        // Personalized if the greeting addresses a capitalized proper name (e.g. "Tuấn Anh", "Hùng", "Lan")
+        return (bool) preg_match('/^\p{Lu}[\p{L}]+(?:\s+\p{Lu}[\p{L}]+){0,2}$/u', $target);
     }
 
     /**

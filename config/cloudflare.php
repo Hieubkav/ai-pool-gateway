@@ -125,6 +125,8 @@ return [
 
     'faq_cache_min_similarity' => (float) env('CF_AI_FAQ_CACHE_MIN_SIMILARITY', 0.88),
 
+    'faq_cache_max_rows' => (int) env('CF_AI_FAQ_CACHE_MAX_ROWS', 5000),
+
     'log_requests' => filter_var(env('CF_AI_LOG_REQUESTS', true), FILTER_VALIDATE_BOOL),
 
     'log_content' => filter_var(env('CF_AI_LOG_CONTENT', true), FILTER_VALIDATE_BOOL),

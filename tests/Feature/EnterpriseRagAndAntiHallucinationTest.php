@@ -503,4 +503,117 @@ EOT;
         $this->assertStringContainsString('99.000đ/tháng', $abstained);
         $this->assertStringNotContainsString('1,2', $abstained);
     }
+
+    public function test_faq_cache_blocks_customer_name_and_refusals_and_prunes_expired_rows_and_detects_english(): void
+    {
+        $guard = app(SatekChatGuardService::class);
+        $faq = app(\App\Services\Satek\SatekFaqCacheService::class);
+
+        $basePrompt = $this->buildRichMultiFilePrompt("<file name=\"web.txt\">[1. BẢNG GIÁ]\nGói Website Bán Hàng: 14.900.000đ.\nGói VPS SSD Platinum 1: 549.000đ/tháng.</file>");
+        $payloadCustomerA = [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $basePrompt."\n\n# THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT\n- Tên khách hàng: Tuấn Anh\n- Số điện thoại: 0977888999"],
+                ['role' => 'user', 'content' => 'Gói Website Bán Hàng giá bao nhiêu và gồm gì?'],
+            ],
+        ];
+        $ctxA = $guard->analyze($payloadCustomerA);
+
+        // 1. Reply mentioning Customer A's name ("Tuấn Anh" or "**Tuấn Anh** ạ") must NEVER be cached
+        $faq->storeFromResponseBody($ctxA, $payloadCustomerA, [
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'name' => 'Tuấn Anh', 'phone' => '0977888999', 'summary' => 'Hỏi giá web.',
+                        'reply' => '**Hi Tuấn Anh**, gói Website Bán Hàng của Satek có giá 14.900.000đ trọn gói.',
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ]);
+        $faq->storeFromResponseBody($ctxA, $payloadCustomerA, [
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'name' => 'Tuấn Anh', 'phone' => '0977888999', 'summary' => 'Hỏi giá web.',
+                        'reply' => '**Tuấn Anh** ạ, gói Website Bán Hàng của Satek có giá 14.900.000đ trọn gói.',
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ]);
+        $this->assertSame(0, AiFaqCache::query()->count());
+
+        // 2. Refusal "không có gói ... trong danh mục" must NEVER be cached
+        $payloadRefusal = [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $basePrompt],
+                ['role' => 'user', 'content' => 'Gói VPS Platinum 10 giá bao nhiêu một tháng?'],
+            ],
+        ];
+        $ctxRefusal = $guard->analyze($payloadRefusal);
+        $faq->storeFromResponseBody($ctxRefusal, $payloadRefusal, [
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'name' => null, 'phone' => null, 'summary' => 'Hỏi gói không tồn tại.',
+                        'reply' => 'Hiện tại danh mục VPS của chúng tôi không có gói Platinum 10; vui lòng liên hệ hotline 0988434937.',
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ]);
+        $this->assertSame(0, AiFaqCache::query()->count());
+
+        // 3. Clean generic reply IS cached and safely served to Customer B ("Chị Lan") with Customer B's own summary
+        $faq->storeFromResponseBody($ctxA, $payloadCustomerA, [
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'name' => null, 'phone' => null, 'summary' => 'Hỏi giá web.',
+                        'reply' => '**Gói Website Bán Hàng** của Satek có giá 14.900.000đ, tặng tên miền và hosting 1 năm.',
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ]);
+        $this->assertSame(1, AiFaqCache::query()->count());
+
+        $payloadCustomerB = [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $basePrompt."\n\n# THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT\n- Tên khách hàng: Lan\n- Số điện thoại: 0911222333"],
+                ['role' => 'user', 'content' => 'Gói Website Bán Hàng giá bao nhiêu và gồm gì?'],
+            ],
+        ];
+        $ctxB = $guard->analyze($payloadCustomerB);
+        $hitB = $faq->lookup($ctxB, $payloadCustomerB);
+        $this->assertNotNull($hitB);
+        $decodedB = json_decode((string) $hitB['body']['choices'][0]['message']['content'], true);
+        $this->assertStringNotContainsString('Tuấn Anh', (string) $decodedB['reply']);
+        $this->assertStringNotContainsString('0977888999', (string) $decodedB['summary']);
+        $this->assertStringContainsString('Lan', (string) $decodedB['summary']);
+        $this->assertStringContainsString('0911222333', (string) $decodedB['summary']);
+
+        // 4. Expired rows are physically deleted by pruneNow()
+        AiFaqCache::query()->create([
+            'kb_hash' => 'old_hash',
+            'language' => 'vi',
+            'question_hash' => hash('sha256', 'expired test row'),
+            'question_raw' => 'Câu cũ hết hạn?',
+            'question_normalized' => 'expired test row',
+            'question_tokens' => ['expired', 'test', 'row'],
+            'reply_clean' => 'Câu trả lời cũ đã quá 7 ngày.',
+            'topic' => 'old',
+            'expires_at' => now()->subDay(),
+        ]);
+        $this->assertSame(2, AiFaqCache::query()->count());
+        $pruned = $faq->pruneNow();
+        $this->assertSame(1, $pruned);
+        $this->assertSame(1, AiFaqCache::query()->count());
+
+        // 5. English detection catches "Do you allow crypto mining or game servers on your VPS?"
+        $this->assertSame('en', $guard->detectLanguage('Do you allow crypto mining or game servers on your VPS?'));
+        $this->assertSame('vi', $guard->detectLanguage('cai do gia bao nhieu vay shop'));
+    }
 }

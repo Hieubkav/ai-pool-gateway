@@ -7,6 +7,9 @@ use App\Services\LocalAi\SatekPromptParser;
 
 class SatekChatGuardService
 {
+    /** Bump whenever chunking/RAG/cache logic changes so stale FAQ cache rows auto-invalidate without manual truncate */
+    private const KB_HASH_ALGO_VERSION = 'v2';
+
     public function __construct(
         private readonly SatekPromptParser $parser,
         private readonly LeadAndSummaryExtractor $lead,
@@ -285,7 +288,7 @@ class SatekChatGuardService
             return 'vi';
         }
 
-        preg_match_all('/\b(?:what|why|how|when|where|who|which|please|want|need|build|website|price|pricing|cost|service|services|english|reply|hello|thanks|thank|can|could|would|does|did|didn|don|is|are|for|about|your|my|business|hosting|domain|quote|quotation|tell|me)\b/i', $trimmed, $enMatches);
+        preg_match_all('/\b(?:what|why|how|when|where|who|which|please|want|need|build|website|price|pricing|cost|service|services|english|reply|hello|thanks|thank|can|could|would|should|will|does|did|didn|don|is|are|for|about|you|your|my|our|we|have|has|had|allow|allows|support|supports|include|includes|offer|offers|provide|provides|with|from|this|that|these|those|there|their|business|hosting|domain|server|servers|package|packages|plan|plans|quote|quotation|tell|me|policy|privacy|security|payment|refund|warranty|hours|address|working|available|compare|difference|recommend|budget|monthly|yearly|annual|crypto|mining|game|backup|transfer|migrate)\b/i', $trimmed, $enMatches);
         preg_match_all('/\b(?:toi|minh|ban|em|anh|chi|gia|goi|dich|vu|tu|van|khong|duoc|bao|nhieu|sdt|ten|mien|cho|hoi|sao|nho|cung|cap|roi|ma|nhe|nha|vay|the|nao)\b/i', $trimmed, $viMatches);
 
         $enCount = count($enMatches[0]);
@@ -474,6 +477,7 @@ class SatekChatGuardService
         }
 
         $fingerprint = implode('||', [
+            self::KB_HASH_ALGO_VERSION,
             (string) ($parsed['role'] ?? ''),
             (string) ($parsed['dialogue_tone'] ?? ''),
             (string) ($parsed['instructions'] ?? ''),
