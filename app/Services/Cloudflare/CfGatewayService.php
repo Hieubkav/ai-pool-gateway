@@ -7,6 +7,9 @@ use App\Models\User;
 use App\Models\WidgetClient;
 use App\Services\LocalAi\LocalAiSettingsService;
 use App\Services\LocalAi\LocalGatewayService;
+use App\Services\Satek\SatekChatGuardService;
+use App\Services\Satek\SatekCloudRagService;
+use App\Services\Satek\SatekFaqCacheService;
 use Illuminate\Http\Client\ConnectionException;
 use Throwable;
 
@@ -17,6 +20,9 @@ class CfGatewayService
         private readonly CloudflareAiClient $client,
         private readonly LocalAiSettingsService $localSettings,
         private readonly LocalGatewayService $localGateway,
+        private readonly SatekChatGuardService $satekGuard,
+        private readonly SatekCloudRagService $cloudRag,
+        private readonly SatekFaqCacheService $faqCache,
     ) {}
 
     /**
@@ -37,10 +43,60 @@ class CfGatewayService
             return $this->localGateway->chatCompletions($payload, $user, $tokenName, $widgetClient);
         }
 
-        $maxAttempts = max((int) config('cloudflare.max_retries', 3), 1);
-        $candidates = $this->pool->pickCandidates($maxAttempts, $payload);
         $resolvedModel = $this->client->resolveModel($payload['model'] ?? null);
         $requestMessages = is_array($payload['messages'] ?? null) ? $payload['messages'] : null;
+
+        $satekCtx = $this->satekGuard->analyze($payload);
+        if ($satekCtx['is_satek']) {
+            $cacheStart = hrtime(true);
+            $cached = $this->faqCache->lookup($satekCtx, $payload);
+            if ($cached !== null) {
+                $durationMs = max(1, $this->elapsedMs($cacheStart));
+                $cachedBody = $cached['body'];
+                $cachedContent = is_string($cachedBody['choices'][0]['message']['content'] ?? null)
+                    ? $cachedBody['choices'][0]['message']['content']
+                    : null;
+
+                $this->recordLog(
+                    $user,
+                    $widgetClient,
+                    $tokenName,
+                    null,
+                    'cache:faq',
+                    $resolvedModel,
+                    200,
+                    is_array($cachedBody['usage'] ?? null) ? $cachedBody['usage'] : null,
+                    $durationMs,
+                    null,
+                    $requestMessages,
+                    $cachedContent,
+                    "FAQ cache hit #{$cached['cache_id']} (similarity: {$cached['similarity']})"
+                );
+
+                return [
+                    'ok' => true,
+                    'status' => 200,
+                    'data' => $cachedBody,
+                    'key_name' => 'cache:faq',
+                ];
+            }
+        }
+
+        $upstreamPayload = $payload;
+        $ragMeta = [
+            'compressed' => false,
+            'original_tokens' => 0,
+            'compressed_tokens' => 0,
+            'selected_chunks' => 0,
+            'selected_qna' => 0,
+        ];
+        if ($satekCtx['is_satek']) {
+            $ragMeta = $this->cloudRag->compressPayload($upstreamPayload, $satekCtx);
+            $upstreamPayload = $this->satekGuard->preProcessPayload($ragMeta['payload'], $satekCtx);
+        }
+
+        $maxAttempts = max((int) config('cloudflare.max_retries', 3), 1);
+        $candidates = $this->pool->pickCandidates($maxAttempts, $upstreamPayload);
 
         if ($candidates->isEmpty()) {
             if ($strategy === 'smart_balance_fallback') {
@@ -71,7 +127,7 @@ class CfGatewayService
             $startedAt = hrtime(true);
 
             try {
-                $response = $this->client->chatCompletions($key, $payload);
+                $response = $this->client->chatCompletions($key, $upstreamPayload);
             } catch (ConnectionException $e) {
                 $durationMs = $this->elapsedMs($startedAt);
                 $this->pool->markTransientFailure($key, 'timeout', $e->getMessage());
@@ -115,11 +171,23 @@ class CfGatewayService
                 $usage = is_array($body['usage'] ?? null) ? $body['usage'] : null;
                 $this->pool->recordProviderUsage($key, $response, $usage);
 
+                if ($satekCtx['is_satek']) {
+                    $body = $this->satekGuard->postProcessResponseBody($body, $satekCtx);
+                    $this->faqCache->storeFromResponseBody($satekCtx, $payload, $body);
+                }
+
                 $assistantMsg = is_array($body['choices'][0]['message'] ?? null) ? $body['choices'][0]['message'] : [];
                 $responseText = is_string($assistantMsg['content'] ?? null) ? $assistantMsg['content'] : null;
                 $reasoningText = is_string($assistantMsg['reasoning_content'] ?? null)
                     ? $assistantMsg['reasoning_content']
                     : (is_string($assistantMsg['reasoning'] ?? null) ? $assistantMsg['reasoning'] : null);
+
+                if ($ragMeta['compressed']) {
+                    $ragNote = "[CloudRAG {$ragMeta['original_tokens']}→{$ragMeta['compressed_tokens']} tok · {$ragMeta['selected_chunks']} chunks · {$ragMeta['selected_qna']} Q&A]";
+                    $reasoningText = $reasoningText !== null && trim($reasoningText) !== ''
+                        ? $ragNote."\n".$reasoningText
+                        : $ragNote;
+                }
 
                 $this->recordLog($user, $widgetClient, $tokenName, $key->dbModel?->id, $key->name, $keyModel, 200, $usage, $durationMs, null, $requestMessages, $responseText, $reasoningText);
 

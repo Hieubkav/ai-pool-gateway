@@ -1,0 +1,374 @@
+<?php
+
+namespace App\Services\Satek;
+
+use App\Models\AiFaqCache;
+use App\Services\LocalAi\LeadAndSummaryExtractor;
+use App\Services\LocalAi\VietnameseTextHelper;
+use Throwable;
+
+class SatekFaqCacheService
+{
+    /** @var list<string> */
+    private const EXTRA_POLITE_FILLERS = [
+        'cho', 'hoi', 'vui', 'long', 'giup', 'voi', 'nhe', 'nha', 'nhi', 'duoc',
+        'khong', 'ko', 'k', 'ad', 'shop', 'ban', 'minh', 'toi', 'em', 'anh', 'chi',
+        'oi', 'a', 'da', 'vang', 'xin', 'chao', 'hello', 'hi', 'hey', 'please',
+        'can', 'you', 'tell', 'me', 'about', 'what', 'are', 'is', 'the', 'of', 'do',
+    ];
+
+    /** @var list<string> */
+    private const ENTITY_KEYWORDS = [
+        'email', 'mail', 'mailserver', 'vps', 'hosting', 'dedicated', 'server',
+        'domain', 'ten mien', 'ssl', 'ads', 'google', 'website', 'web', 'landing',
+        'ecommerce', 'ban hang', 'bat dong san', 'bds', 'chatbot', 'chat', 'crm',
+        'vat', 'hoa don', 'hotline', 'dia chi', 'bao hanh', 'bao tri', 'hoan tien',
+        'dich vu', 'bang gia', 'gia',
+    ];
+
+    public function __construct(
+        private readonly VietnameseTextHelper $text,
+        private readonly LeadAndSummaryExtractor $lead,
+        private readonly SatekChatGuardService $guard,
+    ) {}
+
+    /**
+     * Check whether the latest user message is a stateless FAQ suitable for caching/lookup.
+     *
+     * @param  array<string, mixed>  $ctx
+     * @param  array<string, mixed>  $payload
+     */
+    public function isCacheableQuestion(array $ctx, array $payload): bool
+    {
+        if (! config('cloudflare.faq_cache_enabled', true)) {
+            return false;
+        }
+
+        if (! ($ctx['is_satek'] ?? false) || ! ($ctx['expects_satek_json'] ?? false)) {
+            return false;
+        }
+
+        if (! empty($ctx['has_media']) || ! empty($ctx['extracted_phone']) || ! empty($ctx['extracted_name'])) {
+            return false;
+        }
+
+        $question = trim((string) ($ctx['latest_user_message'] ?? ''));
+        $len = mb_strlen($question, 'UTF-8');
+        if ($len < 12 || $len > 220) {
+            return false;
+        }
+
+        // Never cache messages containing emails, long numbers (order IDs/phones), or URLs
+        if (preg_match('/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i', $question)
+            || preg_match('/\d{6,}/', $question)
+            || preg_match('/https?:\/\//i', $question)) {
+            return false;
+        }
+
+        // Reject context-dependent follow-ups, complaints, or language-switch commands
+        $contextDependentPatterns = [
+            '/(?:cái\s+đó|gói\s+(?:đó|này|kia)|thì\s+sao|tiếp\s+đi|tôi\s+nhớ|đã\s+cung\s+cấp|đã\s+gửi|không\s+(?:được\s+)?thông\s+minh|tại\s+sao|vì\s+sao\s+bạn|chuyển\s+qua|trả\s+lời\s+bằng|còn\s+gói\s+kia|nói\s+rõ\s+hơn|như\s+vậy|ở\s+trên|vừa\s+rồi|đơn\s+hàng\s+của\s+tôi|mã\s+đơn)/ui',
+            '/(?:\bwhy\s+didn|\bthat\s+one\b|\bthis\s+one\b|\bmy\s+order\b|\bi\s+already\b|\byou\s+didn|\bswitch\s+to\b|\breply\s+in\b)/i',
+        ];
+        foreach ($contextDependentPatterns as $pattern) {
+            if (preg_match($pattern, $question)) {
+                return false;
+            }
+        }
+
+        $tokens = $this->extractFaqTokens($question);
+
+        return count($tokens) >= 3;
+    }
+
+    /**
+     * Try to serve a strict-matched FAQ cached response for the exact knowledge-base hash & language.
+     *
+     * @param  array<string, mixed>  $ctx
+     * @param  array<string, mixed>  $payload
+     * @return array{body: array<string, mixed>, cache_id: int, similarity: float}|null
+     */
+    public function lookup(array $ctx, array $payload): ?array
+    {
+        if (! $this->isCacheableQuestion($ctx, $payload)) {
+            return null;
+        }
+
+        $question = trim((string) $ctx['latest_user_message']);
+        $kbHash = (string) ($ctx['kb_hash'] ?? '');
+        $language = (string) ($ctx['language'] ?? 'vi');
+        if ($kbHash === '') {
+            return null;
+        }
+
+        $tokens = $this->extractFaqTokens($question);
+        $canonical = implode(' ', $tokens);
+        $questionHash = hash('sha256', $canonical);
+        $queryEntities = $this->extractEntities($question);
+        $minSimilarity = max(0.5, min(1.0, (float) config('cloudflare.faq_cache_min_similarity', 0.88)));
+
+        try {
+            $now = now();
+
+            // 1. Fast exact canonical hash lookup
+            $exact = AiFaqCache::query()
+                ->where('kb_hash', $kbHash)
+                ->where('language', $language)
+                ->where('question_hash', $questionHash)
+                ->where(function ($q) use ($now): void {
+                    $q->whereNull('expires_at')->orWhere('expires_at', '>', $now);
+                })
+                ->first();
+
+            $matched = $exact;
+            $bestScore = $exact ? 1.0 : 0.0;
+
+            // 2. Strict similarity scan across recent/popular FAQs for same kb_hash + language
+            if (! $matched) {
+                $candidates = AiFaqCache::query()
+                    ->where('kb_hash', $kbHash)
+                    ->where('language', $language)
+                    ->where(function ($q) use ($now): void {
+                        $q->whereNull('expires_at')->orWhere('expires_at', '>', $now);
+                    })
+                    ->orderByDesc('hit_count')
+                    ->orderByDesc('id')
+                    ->limit(200)
+                    ->get();
+
+                foreach ($candidates as $candidate) {
+                    $candTokens = is_array($candidate->question_tokens) ? $candidate->question_tokens : [];
+                    if ($candTokens === []) {
+                        continue;
+                    }
+
+                    // Entity safety guard: never cross-match distinct products/services (e.g. email vs hosting)
+                    $candEntities = $this->extractEntities((string) $candidate->question_raw);
+                    if ($queryEntities !== $candEntities) {
+                        continue;
+                    }
+
+                    $score = $this->computeTokenSimilarity($tokens, $candTokens);
+                    if ($score >= $minSimilarity && $score > $bestScore) {
+                        $bestScore = $score;
+                        $matched = $candidate;
+                    }
+                }
+            }
+
+            if (! $matched) {
+                return null;
+            }
+
+            $matched->increment('hit_count');
+            $matched->forceFill(['last_hit_at' => $now])->save();
+
+            $replyClean = trim((string) $matched->reply_clean);
+            if ($replyClean === '') {
+                return null;
+            }
+
+            $summary = $this->lead->buildSummary(
+                previousSummary: $ctx['previous_summary'] ?? null,
+                knownName: $ctx['effective_name'] ?? null,
+                knownPhone: $ctx['effective_phone'] ?? null,
+                extractedName: null,
+                extractedPhone: null,
+                latestUserMessage: $question,
+                replyTopic: (string) ($matched->topic ?: mb_substr($question, 0, 80, 'UTF-8')),
+            );
+
+            $content = $this->formatSatekJson($replyClean, $summary, $payload['response_format'] ?? null);
+
+            return [
+                'cache_id' => $matched->id,
+                'similarity' => round($bestScore, 4),
+                'body' => [
+                    'id' => 'chatcmpl-faq-cache-'.$matched->id.'-'.bin2hex(random_bytes(4)),
+                    'object' => 'chat.completion',
+                    'created' => time(),
+                    'model' => (string) ($payload['model'] ?? config('cloudflare.default_model', '@cf/openai/gpt-oss-120b')),
+                    'choices' => [
+                        [
+                            'index' => 0,
+                            'message' => [
+                                'role' => 'assistant',
+                                'content' => $content,
+                            ],
+                            'finish_reason' => 'stop',
+                        ],
+                    ],
+                    'usage' => [
+                        'prompt_tokens' => 0,
+                        'completion_tokens' => 0,
+                        'total_tokens' => 0,
+                        'neurons' => 0.0,
+                    ],
+                ],
+            ];
+        } catch (Throwable $e) {
+            report($e);
+
+            return null;
+        }
+    }
+
+    /**
+     * Persist a clean, reusable FAQ answer after a successful upstream AI completion.
+     *
+     * @param  array<string, mixed>  $ctx
+     * @param  array<string, mixed>  $payload
+     * @param  array<string, mixed>  $responseBody
+     */
+    public function storeFromResponseBody(array $ctx, array $payload, array $responseBody): void
+    {
+        if (! $this->isCacheableQuestion($ctx, $payload)) {
+            return;
+        }
+
+        $rawContent = $responseBody['choices'][0]['message']['content'] ?? null;
+        if (! is_string($rawContent) || trim($rawContent) === '') {
+            return;
+        }
+
+        $decoded = $this->guard->decodeJsonContent($rawContent);
+        if (! is_array($decoded) || ! is_string($decoded['reply'] ?? null)) {
+            return;
+        }
+
+        $replyClean = $this->guard->stripContactAskCta($decoded['reply']);
+        $replyLen = mb_strlen($replyClean, 'UTF-8');
+        if ($replyLen < 40 || $replyLen > 3500) {
+            return;
+        }
+
+        // Skip generic error / refusal / "I don't have data" replies so bad answers are never cached
+        if (preg_match('/(?:chưa\s+có\s+dữ\s+liệu|hiện\s+trợ\s+lý\s+ai\s+chưa\s+trả\s+lời|ngoài\s+phạm\s+vi\s+hỗ\s+trợ|xin\s+lỗi.*không\s+thể\s+hỗ\s+trợ)/ui', $replyClean)) {
+            return;
+        }
+
+        $question = trim((string) $ctx['latest_user_message']);
+        $kbHash = (string) ($ctx['kb_hash'] ?? '');
+        $language = (string) ($ctx['language'] ?? 'vi');
+        $tokens = $this->extractFaqTokens($question);
+        if ($kbHash === '' || count($tokens) < 3) {
+            return;
+        }
+
+        $canonical = implode(' ', $tokens);
+        $questionHash = hash('sha256', $canonical);
+        $ttlDays = max((int) config('cloudflare.faq_cache_ttl_days', 7), 1);
+
+        try {
+            AiFaqCache::query()->updateOrCreate(
+                [
+                    'kb_hash' => $kbHash,
+                    'language' => $language,
+                    'question_hash' => $questionHash,
+                ],
+                [
+                    'question_raw' => $question,
+                    'question_normalized' => mb_substr($canonical, 0, 500, 'UTF-8'),
+                    'question_tokens' => $tokens,
+                    'reply_clean' => $replyClean,
+                    'topic' => mb_substr($question, 0, 160, 'UTF-8'),
+                    'expires_at' => now()->addDays($ttlDays),
+                ]
+            );
+        } catch (Throwable $e) {
+            report($e);
+        }
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function extractFaqTokens(string $question): array
+    {
+        $rawTokens = $this->text->tokenize($question, true);
+        $filtered = [];
+
+        foreach ($rawTokens as $tok) {
+            if (in_array($tok, self::EXTRA_POLITE_FILLERS, true)) {
+                continue;
+            }
+            $filtered[] = $tok;
+        }
+
+        $unique = array_values(array_unique($filtered));
+        sort($unique);
+
+        return $unique;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function extractEntities(string $text): array
+    {
+        $norm = ' '.$this->text->normalizeForSearch($text).' ';
+        $found = [];
+
+        foreach (self::ENTITY_KEYWORDS as $entity) {
+            if (str_contains($norm, ' '.$entity.' ')) {
+                $found[] = $entity;
+            }
+        }
+
+        sort($found);
+
+        return array_values(array_unique($found));
+    }
+
+    /**
+     * @param  list<string>  $a
+     * @param  list<string>  $b
+     */
+    private function computeTokenSimilarity(array $a, array $b): float
+    {
+        $setA = array_values(array_unique($a));
+        $setB = array_values(array_unique($b));
+
+        if ($setA === [] || $setB === []) {
+            return 0.0;
+        }
+
+        $intersection = count(array_intersect($setA, $setB));
+        $union = count(array_unique(array_merge($setA, $setB)));
+        $jaccard = $union > 0 ? ($intersection / $union) : 0.0;
+        $dice = (2 * $intersection) / (count($setA) + count($setB));
+
+        return ($jaccard + $dice) / 2.0;
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $responseFormat
+     */
+    private function formatSatekJson(string $replyText, ?string $summary, ?array $responseFormat): string
+    {
+        $properties = is_array($responseFormat)
+            ? ($responseFormat['json_schema']['schema']['properties'] ?? null)
+            : null;
+
+        if (is_array($properties) && $properties !== []) {
+            $structured = [];
+            foreach (array_keys($properties) as $key) {
+                $structured[(string) $key] = match ((string) $key) {
+                    'reply' => $replyText,
+                    'summary' => $summary,
+                    'name', 'phone' => null,
+                    default => null,
+                };
+            }
+
+            return json_encode($structured, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) ?: '{}';
+        }
+
+        return json_encode([
+            'name' => null,
+            'phone' => null,
+            'summary' => $summary,
+            'reply' => $replyText,
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) ?: '{}';
+    }
+}

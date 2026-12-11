@@ -97,6 +97,24 @@ return [
 
     'groq_max_input_tokens_per_call' => (int) env('GROQ_MAX_INPUT_TOKENS_PER_CALL', 4500),
 
+    'satek_guard_enabled' => filter_var(env('CF_AI_SATEK_GUARD_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'cloud_rag_enabled' => filter_var(env('CF_AI_CLOUD_RAG_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'cloud_rag_min_tokens' => (int) env('CF_AI_CLOUD_RAG_MIN_TOKENS', 3500),
+
+    'cloud_rag_max_chunks' => (int) env('CF_AI_CLOUD_RAG_MAX_CHUNKS', 6),
+
+    'cloud_rag_max_qna' => (int) env('CF_AI_CLOUD_RAG_MAX_QNA', 4),
+
+    'cloud_rag_max_chars' => (int) env('CF_AI_CLOUD_RAG_MAX_CHARS', 8500),
+
+    'faq_cache_enabled' => filter_var(env('CF_AI_FAQ_CACHE_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'faq_cache_ttl_days' => (int) env('CF_AI_FAQ_CACHE_TTL_DAYS', 7),
+
+    'faq_cache_min_similarity' => (float) env('CF_AI_FAQ_CACHE_MIN_SIMILARITY', 0.88),
+
     'log_requests' => filter_var(env('CF_AI_LOG_REQUESTS', true), FILTER_VALIDATE_BOOL),
 
     'log_content' => filter_var(env('CF_AI_LOG_CONTENT', true), FILTER_VALIDATE_BOOL),

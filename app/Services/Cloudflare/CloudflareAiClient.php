@@ -8,11 +8,33 @@ use Illuminate\Support\Facades\Http;
 class CloudflareAiClient
 {
     /**
+     * Split optional `:low | :medium | :high` reasoning suffix from requested model name.
+     *
+     * @return array{model: string, effort: ?string}
+     */
+    public function splitModelAndEffort(?string $requestedModel): array
+    {
+        $raw = trim((string) $requestedModel);
+        if ($raw === '') {
+            return ['model' => '', 'effort' => null];
+        }
+
+        if (preg_match('/^(.+):(low|medium|high)$/i', $raw, $matches)) {
+            return [
+                'model' => trim($matches[1]),
+                'effort' => strtolower($matches[2]),
+            ];
+        }
+
+        return ['model' => $raw, 'effort' => null];
+    }
+
+    /**
      * Resolve user-requested model or alias to a Cloudflare model ID.
      */
     public function resolveModel(?string $requestedModel): string
     {
-        $model = trim((string) $requestedModel);
+        ['model' => $model] = $this->splitModelAndEffort($requestedModel);
         if ($model === '') {
             return (string) config('cloudflare.default_model', '@cf/openai/gpt-oss-120b');
         }
@@ -189,6 +211,7 @@ class CloudflareAiClient
      */
     private function buildUpstreamPayload(PoolKey $key, array $input): array
     {
+        ['effort' => $modelEffort] = $this->splitModelAndEffort($input['model'] ?? null);
         $model = $this->resolveModelForKey($key, $input['model'] ?? null);
 
         $messages = $this->normalizeMessagesForModel($input['messages'], $model);
@@ -223,7 +246,7 @@ class CloudflareAiClient
             $payload['max_tokens'] = (int) $maxTokens;
         }
 
-        $effort = $input['reasoning_effort'] ?? config('cloudflare.default_reasoning_effort');
+        $effort = $input['reasoning_effort'] ?? $modelEffort ?? config('cloudflare.default_reasoning_effort');
         if ($effort !== null && $effort !== '' && str_contains($model, 'gpt-oss')) {
             $payload['reasoning_effort'] = $effort;
         }
