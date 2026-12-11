@@ -1,0 +1,257 @@
+<?php
+
+namespace App\Services\Satek;
+
+use App\Models\AiChunkEmbedding;
+use App\Services\Cloudflare\CfKeyPoolService;
+use App\Services\Cloudflare\PoolKey;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
+use Throwable;
+
+class CloudflareEmbeddingService
+{
+    private const MAX_BATCH_SIZE = 24;
+
+    public function __construct(
+        private readonly CfKeyPoolService $pool,
+    ) {}
+
+    public function isEnabled(): bool
+    {
+        return (bool) config('cloudflare.dense_rag_enabled', true);
+    }
+
+    /**
+     * Return unit-normalized dense vectors for chunks, loading cached vectors from MySQL and
+     * only calling Cloudflare `@cf/baai/bge-m3` for uncached/modified chunks.
+     *
+     * @param  list<array{source: string, title: string, content: string}>  $chunks
+     * @return array<int, list<float>> Map of chunk index => unit float vector
+     */
+    public function embedChunksWithCache(array $chunks): array
+    {
+        if (! $this->isEnabled() || $chunks === []) {
+            return [];
+        }
+
+        $model = (string) config('cloudflare.embedding_model', '@cf/baai/bge-m3');
+        $hashesByIdx = [];
+        $textsByHash = [];
+
+        foreach ($chunks as $idx => $chunk) {
+            $text = $this->formatChunkForEmbedding($chunk);
+            $hash = hash('sha256', $model.'||'.$text);
+            $hashesByIdx[$idx] = $hash;
+            $textsByHash[$hash] = $text;
+        }
+
+        $uniqueHashes = array_keys($textsByHash);
+        $vectorsByHash = [];
+
+        try {
+            $existing = AiChunkEmbedding::query()
+                ->where('model', $model)
+                ->whereIn('chunk_hash', $uniqueHashes)
+                ->get(['chunk_hash', 'vector_b64']);
+
+            foreach ($existing as $row) {
+                $vec = AiChunkEmbedding::decodeVector((string) $row->vector_b64);
+                if ($vec !== []) {
+                    $vectorsByHash[$row->chunk_hash] = $vec;
+                }
+            }
+        } catch (Throwable $e) {
+            report($e);
+
+            return [];
+        }
+
+        $missingHashes = array_values(array_diff($uniqueHashes, array_keys($vectorsByHash)));
+        if ($missingHashes !== []) {
+            $key = $this->pickCloudflareKey();
+            if ($key !== null) {
+                foreach (array_chunk($missingHashes, self::MAX_BATCH_SIZE) as $batchHashes) {
+                    $batchTexts = array_map(static fn (string $h): string => $textsByHash[$h], $batchHashes);
+                    $embedded = $this->requestEmbeddings($key, $model, $batchTexts);
+                    if (count($embedded) !== count($batchHashes)) {
+                        break;
+                    }
+
+                    $now = now();
+                    foreach ($batchHashes as $i => $h) {
+                        $unit = AiChunkEmbedding::l2Normalize($embedded[$i]);
+                        if ($unit === []) {
+                            continue;
+                        }
+                        $vectorsByHash[$h] = $unit;
+
+                        try {
+                            AiChunkEmbedding::query()->updateOrCreate(
+                                ['chunk_hash' => $h],
+                                [
+                                    'model' => $model,
+                                    'dimensions' => count($unit),
+                                    'vector_b64' => AiChunkEmbedding::encodeNormalizedVector($unit),
+                                    'last_used_at' => $now,
+                                ]
+                            );
+                        } catch (Throwable $e) {
+                            report($e);
+                        }
+                    }
+                }
+            }
+        }
+
+        $result = [];
+        foreach ($hashesByIdx as $idx => $hash) {
+            if (isset($vectorsByHash[$hash])) {
+                $result[$idx] = $vectorsByHash[$hash];
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * Embed a query string using `@cf/baai/bge-m3` with short-term cache (10 min).
+     *
+     * @return list<float>|null
+     */
+    public function embedQuery(string $query): ?array
+    {
+        $trimmed = trim($query);
+        if (! $this->isEnabled() || $trimmed === '') {
+            return null;
+        }
+
+        $model = (string) config('cloudflare.embedding_model', '@cf/baai/bge-m3');
+        $cacheKey = 'cf_qvec:v1:'.hash('sha256', $model.'||'.mb_strtolower($trimmed, 'UTF-8'));
+
+        $cached = Cache::get($cacheKey);
+        if (is_string($cached) && $cached !== '') {
+            $vec = AiChunkEmbedding::decodeVector($cached);
+            if ($vec !== []) {
+                return $vec;
+            }
+        }
+
+        $key = $this->pickCloudflareKey();
+        if ($key === null) {
+            return null;
+        }
+
+        $embedded = $this->requestEmbeddings($key, $model, [mb_substr($trimmed, 0, 1200, 'UTF-8')]);
+        if (! isset($embedded[0]) || ! is_array($embedded[0])) {
+            return null;
+        }
+
+        $unit = AiChunkEmbedding::l2Normalize($embedded[0]);
+        if ($unit === []) {
+            return null;
+        }
+
+        Cache::put($cacheKey, AiChunkEmbedding::encodeNormalizedVector($unit), 600);
+
+        return $unit;
+    }
+
+    /**
+     * Dot product on L2-normalized unit vectors equals exact Cosine Similarity in O(d).
+     *
+     * @param  list<float>  $unitA
+     * @param  list<float>  $unitB
+     */
+    public function cosineSimilarity(array $unitA, array $unitB): float
+    {
+        $len = min(count($unitA), count($unitB));
+        if ($len === 0) {
+            return 0.0;
+        }
+
+        $dot = 0.0;
+        for ($i = 0; $i < $len; $i++) {
+            $dot += $unitA[$i] * $unitB[$i];
+        }
+
+        return $dot;
+    }
+
+    /**
+     * @param  array{source: string, title: string, content: string}  $chunk
+     */
+    private function formatChunkForEmbedding(array $chunk): string
+    {
+        $sourceClean = trim(preg_replace('/[_-]+/u', ' ', pathinfo($chunk['source'], PATHINFO_FILENAME)) ?? $chunk['source']);
+        $title = trim($chunk['title']);
+        $header = $title !== '' && $title !== $chunk['source']
+            ? "{$sourceClean} - {$title}"
+            : $sourceClean;
+
+        return mb_substr("[{$header}]\n".trim($chunk['content']), 0, 2000, 'UTF-8');
+    }
+
+    private function pickCloudflareKey(): ?PoolKey
+    {
+        try {
+            $cfKeys = $this->pool->allKeys()
+                ->filter(fn (PoolKey $key): bool => ! $key->isGroq() && $this->pool->isAvailable($key))
+                ->values();
+
+            if ($cfKeys->isEmpty()) {
+                return null;
+            }
+
+            // Prefer lowest-usage Cloudflare key for cheap embedding calls
+            $best = $cfKeys->sortBy(fn (PoolKey $key): float => $this->pool->usageOf($key)['percent'])->first();
+
+            return $best instanceof PoolKey ? $best : null;
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * @param  list<string>  $texts
+     * @return list<list<float>>
+     */
+    private function requestEmbeddings(PoolKey $key, string $model, array $texts): array
+    {
+        if ($texts === [] || trim($key->accountId) === '' || trim($key->apiToken) === '') {
+            return [];
+        }
+
+        $baseUrl = rtrim((string) config('cloudflare.base_url', 'https://api.cloudflare.com/client/v4'), '/');
+        $url = "{$baseUrl}/accounts/{$key->accountId}/ai/run/{$model}";
+        $timeout = max((int) config('cloudflare.embedding_timeout', 4), 2);
+
+        try {
+            $response = Http::withToken($key->apiToken)
+                ->acceptJson()
+                ->asJson()
+                ->timeout($timeout)
+                ->post($url, ['text' => $texts]);
+
+            if (! $response->successful()) {
+                return [];
+            }
+
+            $data = $response->json('result.data');
+            if (! is_array($data)) {
+                return [];
+            }
+
+            $vectors = [];
+            foreach ($data as $row) {
+                if (is_array($row) && $row !== []) {
+                    $vectors[] = array_map('floatval', array_values($row));
+                }
+            }
+
+            return $vectors;
+        } catch (Throwable) {
+            return [];
+        }
+    }
+}

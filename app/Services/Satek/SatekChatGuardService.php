@@ -252,7 +252,7 @@ class SatekChatGuardService
 
         // 3. Strip trailing inline CTA sentence (e.g. "... phù hợp. Vui lòng để lại **Họ tên + SĐT hoặc Email** để...")
         $inlinePatterns = [
-            '/\s+(?:[*_`]+)?(?:Vui\s+lòng|Bạn\s+vui\s+lòng|Anh\/chị\s+vui\s+lòng|Quý\s+khách\s+vui\s+lòng|Xin\s+vui\s+lòng|Hãy|Mời\s+bạn)\s+(?:để\s+lại|cung\s+cấp|gửi(?:\s+lại)?|cho\s+(?:mình|chúng\s+tôi|em)\s+xin)\b[^\r\n]*?(?:sđt|số\s+điện\s+thoại|điện\s+thoại|email|thông\s+tin\s+liên\s+hệ|họ\s*(?:và\s*)?tên)[^\r\n]*$/ui',
+            '/\s+(?:[*_`]+)?(?:Vui\s+lòng|Bạn\s+vui\s+lòng|Anh\/chị\s+vui\s+lòng|Quý\s+khách\s+vui\s+lòng|Xin\s+vui\s+lòng|Hãy|Mời\s+bạn)\s+(?:để\s+lại|cung\s+cấp|gửi(?:\s+lại)?|nhắn(?:\s+giúp)?|cho\s+(?:mình|chúng\s+tôi|em)\s+xin)\b[^\r\n]*?(?:sđt|số\s+điện\s+thoại|điện\s+thoại|email|zalo|thông\s+tin\s+liên\s+hệ|họ\s*(?:và\s*)?tên|tên\s*\+)[^\r\n]*$/ui',
             '/\s+(?:[*_`]+)?(?:Please|Kindly)\s+(?:share|provide|leave|send|give)\b[^\r\n]*?(?:phone(?:\s+number)?|email|contact(?:\s+info|\s+details)?|full\s+name)[^\r\n]*$/ui',
         ];
 
@@ -264,7 +264,7 @@ class SatekChatGuardService
         }
 
         // Safety net: never wipe out the entire reply if it was only a short message
-        if (mb_strlen($candidate, 'UTF-8') < 20) {
+        if (mb_strlen($candidate, 'UTF-8') < 10) {
             return $original;
         }
 
@@ -338,7 +338,7 @@ class SatekChatGuardService
         $name = $ctx['effective_name'] ?? null;
 
         if ($phone !== null && $name !== null) {
-            $rules[] = "- KHÁCH HÀNG ĐÃ CUNG CẤP ĐỦ THÔNG TIN: Họ tên = \"{$name}\", SĐT = \"{$phone}\". TUYỆT ĐỐI KHÔNG xin lại Họ tên, SĐT, Email hay thông tin liên hệ ở bất kỳ đâu trong `reply` (bỏ qua mọi câu mẫu xin SĐT trong Q&A, Kho kiến thức hoặc Hướng dẫn cụ thể).";
+            $rules[] = "- KHÁCH HÀNG ĐÃ CUNG CẤP ĐỦ THÔNG TIN: Họ tên = \"{$name}\", SĐT = \"{$phone}\". Hãy xưng hô tự nhiên kèm tên \"{$name}\" khi phù hợp. TUYỆT ĐỐI KHÔNG xin lại Họ tên, SĐT, Email hay thông tin liên hệ ở bất kỳ đâu trong `reply` (bỏ qua mọi câu mẫu xin SĐT trong Q&A, Kho kiến thức hoặc Hướng dẫn cụ thể).";
         } elseif ($phone !== null) {
             $rules[] = "- KHÁCH HÀNG ĐÃ CUNG CẤP SỐ ĐIỆN THOẠI: \"{$phone}\". TUYỆT ĐỐI KHÔNG xin lại SĐT, số điện thoại hay Email dưới mọi hình thức (bỏ qua mọi câu mẫu xin SĐT trong Q&A, Kho kiến thức hoặc Hướng dẫn cụ thể). KHÔNG lặp lại việc xin Họ tên ở cuối mỗi câu trả lời. Nếu khách nhắc đã gửi thông tin rồi, hãy xác nhận lịch sự rằng hệ thống đã lưu SĐT {$phone}.";
         }
@@ -349,6 +349,7 @@ class SatekChatGuardService
             $rules[] = '- NGÔN NGỮ BẮT BUỘC: Luôn phản hồi đúng theo ngôn ngữ của tin nhắn cuối cùng từ khách hàng (tiếng Việt -> tiếng Việt; tiếng Anh -> tiếng Anh).';
         }
 
+        $rules[] = '- CHỐNG BỊA ĐẶT TUYỆT ĐỐI (ZERO HALLUCINATION): CHỈ được nêu mức giá, tên gói, thông số kỹ thuật và đường dẫn URL có thật trong `<knowledge_base>` hoặc `<qna_list>`. TUYỆT ĐỐI KHÔNG tự bịa giá, cấu hình, tên gói hay URL không có trong tài liệu; nếu tài liệu chưa có thông tin cho mục khách hỏi, hãy nói thẳng thắn rằng chưa có bảng giá/thông tin niêm yết. Lưu ý tiếng Việt viết tắt: chữ `k` hoặc `ko` ở cuối mệnh đề câu hỏi nghĩa là "không" (ví dụ "vps nvme k" = "có VPS NVMe không"), TUYỆT ĐỐI KHÔNG hiểu nhầm thành tên gói!';
         $rules[] = '- TRẢ LỜI TRỰC DIỆN: Tập trung trả lời trực tiếp vào câu hỏi, nhận xét hoặc phàn nàn ở tin nhắn cuối cùng; tuyệt đối không copy-paste lặp lại nguyên văn bài giới thiệu dịch vụ đã trả lời ở lượt trước.';
 
         return implode("\n", $rules);
@@ -361,10 +362,10 @@ class SatekChatGuardService
             return false;
         }
 
-        $hasViTrigger = (bool) preg_match('/^(?:[-*•]\s*)?(?:Vui\s+lòng|Bạn\s+vui\s+lòng|Anh\/chị\s+vui\s+lòng|Quý\s+khách\s+vui\s+lòng|Xin\s+vui\s+lòng|Hãy|Mời\s+bạn|Để\s+nhận\s+báo\s+giá|Nếu\s+bạn\s+cần\s+báo\s+giá)/ui', $plain)
-            || (bool) preg_match('/(?:để\s+lại|cung\s+cấp|gửi(?:\s+lại)?|cho\s+(?:mình|chúng\s+tôi|em)\s+xin)\s+(?:thông\s+tin|họ\s*(?:và\s*)?tên|tên|sđt|số\s+điện\s+thoại)/ui', $plain);
+        $hasViTrigger = (bool) preg_match('/^(?:[-*•]\s*)?(?:Vui\s+lòng|Bạn\s+vui\s+lòng|Anh\/chị\s+vui\s+lòng|Quý\s+khách\s+vui\s+lòng|Xin\s+vui\s+lòng|Hãy|Mời\s+bạn|Để\s+nhận\s+báo\s+giá|Nếu\s+(?:bạn\s+|anh\/chị\s+)?cần\s+báo\s+giá)/ui', $plain)
+            || (bool) preg_match('/(?:để\s+lại|cung\s+cấp|gửi(?:\s+lại)?|nhắn(?:\s+giúp(?:\s+em|\s+mình)?)?|cho\s+(?:mình|chúng\s+tôi|em)\s+xin)\s+(?:thông\s+tin|họ\s*(?:và\s*)?tên|tên|sđt|số\s+điện\s+thoại)/ui', $plain);
 
-        $hasViContact = (bool) preg_match('/(?:sđt|số\s+điện\s+thoại|điện\s+thoại|email|thông\s+tin\s+liên\s+hệ|họ\s*(?:và\s*)?tên)/ui', $plain);
+        $hasViContact = (bool) preg_match('/(?:sđt|số\s+điện\s+thoại|điện\s+thoại|email|zalo|thông\s+tin\s+liên\s+hệ|họ\s*(?:và\s*)?tên|tên\s*\+)/ui', $plain);
 
         if ($hasViTrigger && $hasViContact) {
             return true;

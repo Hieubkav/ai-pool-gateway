@@ -1,0 +1,377 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\AiChunkEmbedding;
+use App\Models\AiFaqCache;
+use App\Models\CfKey;
+use App\Models\CfRequestLog;
+use App\Models\User;
+use App\Services\Satek\SatekChatGuardService;
+use App\Services\Satek\SatekCloudRagService;
+use App\Services\Satek\SatekHallucinationGuardService;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Http;
+use Laravel\Sanctum\Sanctum;
+use Tests\TestCase;
+
+class EnterpriseRagAndAntiHallucinationTest extends TestCase
+{
+    use RefreshDatabase;
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function satekFormat(): array
+    {
+        return [
+            'type' => 'json_schema',
+            'json_schema' => [
+                'name' => 'chat_response',
+                'strict' => true,
+                'schema' => [
+                    'type' => 'object',
+                    'properties' => [
+                        'name' => ['type' => ['string', 'null']],
+                        'phone' => ['type' => ['string', 'null']],
+                        'summary' => ['type' => ['string', 'null']],
+                        'reply' => ['type' => 'string'],
+                    ],
+                    'required' => ['name', 'phone', 'summary', 'reply'],
+                    'additionalProperties' => false,
+                ],
+            ],
+        ];
+    }
+
+    private function buildRichMultiFilePrompt(string $kbXml, string $role = 'Chuyên viên tư vấn', string $qna = ''): string
+    {
+        return <<<EOT
+# VAI TRÒ VÀ ĐỊNH DANH
+Bạn là: {$role}.
+Cách xưng hô với khách hàng: Bạn - Mình.
+
+# QUY TẮC VÀ ĐỊNH DẠNG PHẢN HỒI
+- Hướng dẫn cụ thể: Tư vấn đúng dữ liệu trong tài liệu.
+
+# CÂU HỎI THƯỜNG GẶP (Q&A)
+<qna_list>
+{$qna}
+</qna_list>
+
+# KHO KIẾN THỨC NGUỒN
+<knowledge_base>
+{$kbXml}
+</knowledge_base>
+EOT;
+    }
+
+    public function test_hybrid_rag_uses_bge_m3_embeddings_caches_in_mysql_and_retrieves_multi_topic_chunks(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.cloud_rag_min_tokens' => 500,
+            'cloudflare.dense_rag_enabled' => true,
+            'cloudflare.faq_cache_enabled' => false,
+        ]);
+
+        CfKey::create([
+            'name' => 'cf-embed-1',
+            'account_id' => '77777777777777777777777777777777',
+            'api_token' => 'cf-embed-secret',
+            'is_active' => true,
+        ]);
+
+        $filler = str_repeat("Thông tin mô tả chi tiết chung về quy trình hỗ trợ vận hành bảo trì định kỳ cho doanh nghiệp. ", 18);
+        $kb = <<<EOT
+<file name="02_Dich_Vu_Ten_Mien_Domain.txt">
+[1. BẢNG GIÁ TÊN MIỀN]
+Tên miền .vn và .com.vn giá khởi điểm từ 150.000đ/năm, tra cứu tại https://satek.vn/tim-kiem.
+{$filler}
+</file>
+<file name="04_Dich_Vu_VPS_Hosting_Va_May_Chu.txt">
+[3. BẢNG GIÁ VPS PREMIUM GOLD]
+VPS Premium Gold ổ cứng NVMe tốc độ cao, giá từ 250.000đ/tháng, xem tại https://satek.vn/vps-hosting.
+{$filler}
+</file>
+<file name="05_Dich_Vu_Thiet_Ke_Website.txt">
+[1. BẢNG GIÁ WEBSITE]
+Thiết kế website giới thiệu giá 7.900.000đ, website bán hàng giá 14.900.000đ.
+{$filler}
+</file>
+EOT;
+
+        $embedCalls = 0;
+        Http::fake(function (Request $request) use (&$embedCalls) {
+            if (str_contains($request->url(), '/ai/run/@cf/baai/bge-m3')) {
+                $embedCalls++;
+                $texts = $request->data()['text'] ?? [];
+                $vectors = [];
+                foreach ($texts as $txt) {
+                    $low = mb_strtolower((string) $txt, 'UTF-8');
+                    $vectors[] = [
+                        str_contains($low, 'ten mien') || str_contains($low, '.com.vn') || str_contains($low, 'tên miền') ? 1.0 : 0.1,
+                        str_contains($low, 'vps') || str_contains($low, 'nvme') ? 1.0 : 0.1,
+                        str_contains($low, 'website') ? 1.0 : 0.1,
+                        0.2,
+                    ];
+                }
+
+                return Http::response(['result' => ['data' => $vectors], 'success' => true], 200);
+            }
+
+            return Http::response([
+                'id' => 'chatcmpl-hybrid',
+                'object' => 'chat.completion',
+                'created' => time(),
+                'model' => '@cf/openai/gpt-oss-120b',
+                'choices' => [[
+                    'index' => 0,
+                    'message' => ['role' => 'assistant', 'content' => json_encode([
+                        'name' => null,
+                        'phone' => null,
+                        'summary' => 'Khách hỏi .com.vn và VPS NVMe.',
+                        'reply' => 'Tên miền .com.vn từ 150.000đ/năm (https://satek.vn/tim-kiem) và VPS Premium Gold NVMe từ 250.000đ/tháng (https://satek.vn/vps-hosting).',
+                    ], JSON_UNESCAPED_UNICODE)],
+                    'finish_reason' => 'stop',
+                ]],
+                'usage' => ['prompt_tokens' => 900, 'completion_tokens' => 80, 'total_tokens' => 980],
+            ], 200);
+        });
+
+        // Turn 1: embeds chunks + query -> caches chunk vectors in ai_chunk_embeddings
+        $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildRichMultiFilePrompt($kb)],
+                ['role' => 'user', 'content' => 'Bên mình có bán tên miền .com.vn với vps nvme k, giá sao?'],
+            ],
+        ])->assertOk();
+
+        $this->assertGreaterThanOrEqual(3, AiChunkEmbedding::query()->count());
+        $callsAfterTurn1 = $embedCalls;
+
+        // Verify upstream prompt contained BOTH Domain AND VPS chunks + hybrid log note
+        Http::assertSent(function (Request $request): bool {
+            if (! str_contains($request->url(), '/chat/completions')) {
+                return false;
+            }
+            $sys = (string) ($request->data()['messages'][0]['content'] ?? '');
+
+            return str_contains($sys, '02_Dich_Vu_Ten_Mien_Domain.txt')
+                && str_contains($sys, '04_Dich_Vu_VPS_Hosting_Va_May_Chu.txt');
+        });
+
+        $log1 = CfRequestLog::query()->latest('id')->first();
+        $this->assertStringContainsString('[CloudRAG hybrid', (string) $log1?->reasoning_text);
+
+        // Turn 2 with different query on SAME KB: chunks MUST come from MySQL (only 1 query embed call, 0 chunk embed calls)
+        $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildRichMultiFilePrompt($kb)],
+                ['role' => 'user', 'content' => 'vps gia bn v shop'],
+            ],
+        ])->assertOk();
+
+        $this->assertSame($callsAfterTurn1 + 1, $embedCalls);
+    }
+
+    public function test_hallucination_guard_catches_invented_price_and_url_and_auto_repairs(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.dense_rag_enabled' => false,
+            'cloudflare.hallucination_guard_enabled' => true,
+            'cloudflare.hallucination_auto_repair' => true,
+        ]);
+
+        CfKey::create([
+            'name' => 'cf-hal-1',
+            'account_id' => '88888888888888888888888888888888',
+            'api_token' => 'cf-hal-secret',
+            'is_active' => true,
+        ]);
+
+        $kb = <<<'EOT'
+<file name="04_Dich_Vu_VPS_Hosting_Va_May_Chu.txt">
+[3. BẢNG GIÁ VPS PREMIUM GOLD]
+- VPS Gold 1: 250.000đ/tháng, 2 vCPU, 2GB RAM.
+- Trang dịch vụ: https://satek.vn/vps-hosting
+</file>
+EOT;
+
+        // First response hallucinates "Gói VPS NVMe K - 1.200.000đ/tháng" + fake URL; second (auto-repair) fixes it
+        $hallucinated = json_encode([
+            'name' => null,
+            'phone' => null,
+            'summary' => 'Khách hỏi VPS NVMe K.',
+            'reply' => 'Gói VPS NVMe K có giá 1.200.000đ/tháng, xem tại https://satek.vn/vps-nvme-k.',
+        ], JSON_UNESCAPED_UNICODE);
+
+        $repaired = json_encode([
+            'name' => null,
+            'phone' => null,
+            'summary' => 'Khách hỏi VPS NVMe.',
+            'reply' => 'Satek cung cấp gói **VPS Gold 1** giá **250.000đ/tháng** (2 vCPU, 2GB RAM). Xem chi tiết tại https://satek.vn/vps-hosting.',
+        ], JSON_UNESCAPED_UNICODE);
+
+        Http::fake([
+            '*' => Http::sequence()
+                ->push([
+                    'id' => 'chatcmpl-bad',
+                    'object' => 'chat.completion',
+                    'created' => time(),
+                    'model' => '@cf/openai/gpt-oss-120b',
+                    'choices' => [['index' => 0, 'message' => ['role' => 'assistant', 'content' => $hallucinated], 'finish_reason' => 'stop']],
+                    'usage' => ['prompt_tokens' => 200, 'completion_tokens' => 50, 'total_tokens' => 250],
+                ], 200)
+                ->push([
+                    'id' => 'chatcmpl-repaired',
+                    'object' => 'chat.completion',
+                    'created' => time(),
+                    'model' => '@cf/openai/gpt-oss-120b',
+                    'choices' => [['index' => 0, 'message' => ['role' => 'assistant', 'content' => $repaired], 'finish_reason' => 'stop']],
+                    'usage' => ['prompt_tokens' => 250, 'completion_tokens' => 60, 'total_tokens' => 310],
+                ], 200),
+        ]);
+
+        $res = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildRichMultiFilePrompt($kb)],
+                ['role' => 'user', 'content' => 'Bên mình có bán vps nvme k, giá sao?'],
+            ],
+        ])->assertOk();
+
+        $decoded = json_decode((string) $res->json('choices.0.message.content'), true);
+        $this->assertStringContainsString('250.000đ/tháng', $decoded['reply']);
+        $this->assertStringNotContainsString('1.200.000đ', $decoded['reply']);
+        $this->assertStringNotContainsString('vps-nvme-k', $decoded['reply']);
+
+        $log = CfRequestLog::query()->latest('id')->first();
+        $this->assertStringContainsString('[HallucinationGuard auto-repaired:', (string) $log?->reasoning_text);
+    }
+
+    public function test_hallucination_guard_applies_safe_abstention_when_repair_still_hallucinates(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.dense_rag_enabled' => false,
+            'cloudflare.hallucination_guard_enabled' => true,
+            'cloudflare.hallucination_auto_repair' => true,
+        ]);
+
+        CfKey::create([
+            'name' => 'cf-hal-2',
+            'account_id' => '99999999999999999999999999999999',
+            'api_token' => 'cf-hal-secret-2',
+            'is_active' => true,
+        ]);
+
+        $kb = "<file name=\"dental.txt\">\n[1. BẢNG GIÁ NHA KHOA]\n- Tẩy trắng răng Laser: 1.500.000đ.\n- Niềng răng mắc cài kim loại: 25.000.000đ.\n</file>";
+
+        // Model stubbornly hallucinates 9.999.000đ on BOTH attempts
+        $stubbornBad = json_encode([
+            'name' => null,
+            'phone' => null,
+            'summary' => 'Khách hỏi gói kim cương.',
+            'reply' => "- Tẩy trắng răng Laser có giá 1.500.000đ.\n- Gói bọc răng sứ Kim Cương Z99 có giá 9.999.000đ/răng.",
+        ], JSON_UNESCAPED_UNICODE);
+
+        Http::fake([
+            '*' => Http::response([
+                'id' => 'chatcmpl-stubborn',
+                'object' => 'chat.completion',
+                'created' => time(),
+                'model' => '@cf/openai/gpt-oss-120b',
+                'choices' => [['index' => 0, 'message' => ['role' => 'assistant', 'content' => $stubbornBad], 'finish_reason' => 'stop']],
+                'usage' => ['prompt_tokens' => 150, 'completion_tokens' => 50, 'total_tokens' => 200],
+            ], 200),
+        ]);
+
+        $res = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildRichMultiFilePrompt($kb, 'Tư vấn viên Nha khoa SmileCare')],
+                ['role' => 'user', 'content' => 'Gói bọc răng sứ Kim Cương Z99 giá bao nhiêu?'],
+            ],
+        ])->assertOk();
+
+        $decoded = json_decode((string) $res->json('choices.0.message.content'), true);
+        // Valid grounded line kept, hallucinated 9.999.000đ line stripped + honest disclaimer appended
+        $this->assertStringContainsString('1.500.000đ', $decoded['reply']);
+        $this->assertStringNotContainsString('9.999.000đ', $decoded['reply']);
+        $this->assertStringContainsString('chưa được niêm yết', $decoded['reply']);
+        // Never cache a hallucination-repaired/abstained answer into FAQ cache
+        $this->assertSame(0, AiFaqCache::query()->count());
+    }
+
+    public function test_universal_multi_industry_rag_and_faq_isolation_on_dental_and_real_estate_kbs(): void
+    {
+        config([
+            'cloudflare.cloud_rag_min_tokens' => 400,
+            'cloudflare.dense_rag_enabled' => false,
+        ]);
+
+        $guard = app(SatekChatGuardService::class);
+        $rag = app(SatekCloudRagService::class);
+        $hallucination = app(SatekHallucinationGuardService::class);
+
+        // Industry 1: Dental Clinic (zero IT keywords!)
+        $filler = str_repeat("Quy trình vô trùng chuẩn y khoa và chăm sóc hậu phẫu tận tâm tại phòng khám. ", 16);
+        $dentalKb = <<<EOT
+<file name="01_Nieng_Rang.txt">
+[1. BẢNG GIÁ NIỀNG RĂNG]
+Niềng răng mắc cài kim loại 25.000.000đ, niềng trong suốt Invisalign 65.000.000đ, trả góp 0%.
+{$filler}
+</file>
+<file name="02_Cay_Ghep_Implant.txt">
+[1. BẢNG GIÁ IMPLANT]
+Cấy ghép Implant Hàn Quốc Osstem 14.000.000đ/trụ, bảo hành 10 năm.
+{$filler}
+</file>
+<file name="03_Tay_Trang_Rang.txt">
+[1. BẢNG GIÁ TẨY TRẮNG]
+Tẩy trắng răng Laser Whitening 1.500.000đ, thực hiện 45 phút không ê buốt.
+{$filler}
+</file>
+EOT;
+
+        // Multi-topic Dental query with typo ("implnt" -> "implant")
+        $payload = [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildRichMultiFilePrompt($dentalKb, 'Tư vấn viên Nha khoa')],
+                ['role' => 'user', 'content' => 'Cho em hỏi giá niềng răng mắc cài với cấy ghép implnt Hàn Quốc bao nhiêu?'],
+            ],
+        ];
+        $ctx = $guard->analyze($payload);
+        $comp = $rag->compressPayload($payload, $ctx);
+        $sysOut = (string) $comp['payload']['messages'][0]['content'];
+
+        $this->assertTrue($comp['compressed']);
+        $this->assertStringContainsString('01_Nieng_Rang.txt', $sysOut);
+        $this->assertStringContainsString('02_Cay_Ghep_Implant.txt', $sysOut);
+
+        // Hallucination guard verifies real estate billion VND normalization (2.5 tỷ == 2.500.000.000đ)
+        $reSource = "Căn hộ 2PN diện tích 70m2 giá bán 2.500.000.000đ, thanh toán theo tiến độ 12 đợt. Link: https://bds-demo.vn/can-ho-2pn";
+        $goodReReply = "Căn hộ 2PN có giá 2,5 tỷ (xem chi tiết tại https://bds-demo.vn/can-ho-2pn).";
+        $badReReply = "Căn hộ 2PN giá 3,8 tỷ (xem tại https://bds-demo.vn/biet-thu-ao).";
+
+        $this->assertTrue($hallucination->auditReply($goodReReply, $reSource)['ok']);
+        $badAudit = $hallucination->auditReply($badReReply, $reSource);
+        $this->assertFalse($badAudit['ok']);
+        $this->assertNotEmpty($badAudit['ungrounded_prices']);
+        $this->assertNotEmpty($badAudit['ungrounded_urls']);
+    }
+}

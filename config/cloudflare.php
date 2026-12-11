@@ -107,7 +107,17 @@ return [
 
     'cloud_rag_max_qna' => (int) env('CF_AI_CLOUD_RAG_MAX_QNA', 4),
 
-    'cloud_rag_max_chars' => (int) env('CF_AI_CLOUD_RAG_MAX_CHARS', 8500),
+    'cloud_rag_max_chars' => (int) env('CF_AI_CLOUD_RAG_MAX_CHARS', 5800),
+
+    'dense_rag_enabled' => filter_var(env('CF_AI_DENSE_RAG_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'embedding_model' => env('CF_AI_EMBEDDING_MODEL', '@cf/baai/bge-m3'),
+
+    'embedding_timeout' => (int) env('CF_AI_EMBEDDING_TIMEOUT', 4),
+
+    'hallucination_guard_enabled' => filter_var(env('CF_AI_HALLUCINATION_GUARD_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'hallucination_auto_repair' => filter_var(env('CF_AI_HALLUCINATION_AUTO_REPAIR', true), FILTER_VALIDATE_BOOL),
 
     'faq_cache_enabled' => filter_var(env('CF_AI_FAQ_CACHE_ENABLED', true), FILTER_VALIDATE_BOOL),
 

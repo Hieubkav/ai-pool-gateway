@@ -17,19 +17,11 @@ class SatekFaqCacheService
         'can', 'you', 'tell', 'me', 'about', 'what', 'are', 'is', 'the', 'of', 'do',
     ];
 
-    /** @var list<string> */
-    private const ENTITY_KEYWORDS = [
-        'email', 'mail', 'mailserver', 'vps', 'hosting', 'dedicated', 'server',
-        'domain', 'ten mien', 'ssl', 'ads', 'google', 'website', 'web', 'landing',
-        'ecommerce', 'ban hang', 'bat dong san', 'bds', 'chatbot', 'chat', 'crm',
-        'vat', 'hoa don', 'hotline', 'dia chi', 'bao hanh', 'bao tri', 'hoan tien',
-        'dich vu', 'bang gia', 'gia',
-    ];
-
     public function __construct(
         private readonly VietnameseTextHelper $text,
         private readonly LeadAndSummaryExtractor $lead,
         private readonly SatekChatGuardService $guard,
+        private readonly SatekCloudRagService $cloudRag,
     ) {}
 
     /**
@@ -65,9 +57,10 @@ class SatekFaqCacheService
             return false;
         }
 
-        // Reject context-dependent follow-ups, complaints, or language-switch commands
+        // Reject context-dependent follow-ups, complaints, personal state checks, or language-switch commands
         $contextDependentPatterns = [
-            '/(?:cái\s+đó|gói\s+(?:đó|này|kia)|thì\s+sao|tiếp\s+đi|tôi\s+nhớ|đã\s+cung\s+cấp|đã\s+gửi|không\s+(?:được\s+)?thông\s+minh|tại\s+sao|vì\s+sao\s+bạn|chuyển\s+qua|trả\s+lời\s+bằng|còn\s+gói\s+kia|nói\s+rõ\s+hơn|như\s+vậy|ở\s+trên|vừa\s+rồi|đơn\s+hàng\s+của\s+tôi|mã\s+đơn)/ui',
+            '/(?:cái\s+đó|gói\s+(?:đó|này|kia)|thì\s+sao|tiếp\s+đi|(?:tôi|mình|em|anh|chị)\s+nhớ|đã\s+cung\s+cấp|đã\s+gửi|đưa\s+sđt|đã\s+lưu\s+chưa|lưu\s+(?:sđt|số)\s+chưa|không\s+(?:được\s+)?thông\s+minh|tại\s+sao|vì\s+sao\s+bạn|chuyển\s+qua|trả\s+lời\s+bằng|còn\s+gói\s+kia|nói\s+rõ\s+hơn|như\s+vậy|ở\s+trên|vừa\s+rồi|đơn\s+hàng\s+của\s+tôi|mã\s+đơn)/ui',
+            '/^(?:còn|thế|vậy)\s+(?:gói|loại|bản|mẫu|phòng|căn)\s+(?:rẻ\s+nhất|cao\s+nhất|thấp\s+nhất|đắt\s+nhất|khác|nào)\b/ui',
             '/(?:\bwhy\s+didn|\bthat\s+one\b|\bthis\s+one\b|\bmy\s+order\b|\bi\s+already\b|\byou\s+didn|\bswitch\s+to\b|\breply\s+in\b)/i',
         ];
         foreach ($contextDependentPatterns as $pattern) {
@@ -104,7 +97,7 @@ class SatekFaqCacheService
         $tokens = $this->extractFaqTokens($question);
         $canonical = implode(' ', $tokens);
         $questionHash = hash('sha256', $canonical);
-        $queryEntities = $this->extractEntities($question);
+        $queryEntities = $this->cloudRag->extractHighIdfEntities($question, $ctx);
         $minSimilarity = max(0.5, min(1.0, (float) config('cloudflare.faq_cache_min_similarity', 0.88)));
 
         try {
@@ -142,8 +135,8 @@ class SatekFaqCacheService
                         continue;
                     }
 
-                    // Entity safety guard: never cross-match distinct products/services (e.g. email vs hosting)
-                    $candEntities = $this->extractEntities((string) $candidate->question_raw);
+                    // Industry-agnostic high-IDF entity guard: never cross-match distinct products/services
+                    $candEntities = $this->cloudRag->extractHighIdfEntities((string) $candidate->question_raw, $ctx);
                     if ($queryEntities !== $candEntities) {
                         continue;
                     }
@@ -299,25 +292,6 @@ class SatekFaqCacheService
         sort($unique);
 
         return $unique;
-    }
-
-    /**
-     * @return list<string>
-     */
-    private function extractEntities(string $text): array
-    {
-        $norm = ' '.$this->text->normalizeForSearch($text).' ';
-        $found = [];
-
-        foreach (self::ENTITY_KEYWORDS as $entity) {
-            if (str_contains($norm, ' '.$entity.' ')) {
-                $found[] = $entity;
-            }
-        }
-
-        sort($found);
-
-        return array_values(array_unique($found));
     }
 
     /**

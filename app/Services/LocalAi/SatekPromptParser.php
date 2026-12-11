@@ -270,6 +270,20 @@ class SatekPromptParser
 
                 continue;
             }
+            if (preg_match('/^\[([^\]]{3,120})\]$/u', $trimmed, $bracket)) {
+                $flush();
+                $currentTitle = trim($bracket[1]);
+                $buffer[] = $line;
+
+                continue;
+            }
+            if (preg_match('/^(?:[IVX]+\.|PHẦN\s+\d+[:.]?)\s+(.{3,100})$/u', $trimmed, $roman)) {
+                $flush();
+                $currentTitle = trim($roman[1]);
+                $buffer[] = $line;
+
+                continue;
+            }
             $buffer[] = $line;
         }
 

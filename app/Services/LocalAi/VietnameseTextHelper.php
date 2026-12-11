@@ -46,16 +46,26 @@ class VietnameseTextHelper
 
     /** @var list<list<string>> */
     private const SYNONYM_GROUPS = [
-        ['gia', 'chi phi', 'bang gia', 'bao gia', 'phi', 'tien', 'gia ca', 'goi'],
-        ['lien he', 'hotline', 'sdt', 'dien thoai', 'zalo', 'email'],
-        ['mua', 'dat hang', 'dat lich', 'su dung', 'thue', 'trien khai', 'dung thu'],
-        ['dang ky', 'tao tai khoan', 'mo dich vu'],
-        ['web', 'website', 'landing page', 'web app', 'thiet ke web'],
-        ['khuyen mai', 'uu dai', 'giam gia', 'voucher', 'sale', 'khuyen mai'],
-        ['bao hanh', 'ho tro', 'support', 'cham soc', 'khac phuc', 'sua'],
-        ['tinh nang', 'chuc nang', 'uu diem', 'giai phap', 'dich vu', 'san pham', 'menu', 'mat hang'],
-        ['dia chi', 'van phong', 'tru so', 'chi nhanh', 'cua hang', 'o dau'],
-        ['thoi gian', 'gio lam viec', 'mo cua', 'khi nao', 'bao lau'],
+        ['gia', 'chi phi', 'bang gia', 'bao gia', 'phi', 'tien', 'gia ca', 'goi', 'price', 'pricing', 'cost', 'fee', 'quote', 'quotation'],
+        ['lien he', 'hotline', 'sdt', 'dien thoai', 'zalo', 'email', 'contact', 'phone'],
+        ['mua', 'dat hang', 'dat lich', 'su dung', 'thue', 'trien khai', 'dung thu', 'rent', 'rental', 'monthly', 'subscription', 'theo thang'],
+        ['dang ky', 'tao tai khoan', 'mo dich vu', 'register', 'registration'],
+        ['web', 'website', 'landing page', 'web app', 'thiet ke web', 'trang web', 'online store'],
+        ['gioi thieu', 'doanh nghiep', 'introductory', 'corporate', 'company'],
+        ['ban hang', 'cua hang', 'thuong mai dien tu', 'ecommerce', 'e commerce'],
+        ['khuyen mai', 'uu dai', 'giam gia', 'voucher', 'sale', 'discount', 'promo', 'promotion', 'offer'],
+        ['bao hanh', 'ho tro', 'support', 'cham soc', 'khac phuc', 'sua', 'warranty', 'maintenance', 'duy tri'],
+        ['hoan tien', 'cam ket', 'refund', 'money back', 'guarantee'],
+        ['bao mat', 'an toan', 'rieng tu', 'privacy', 'security', 'confidential', 'ssl'],
+        ['thanh toan', 'hoa don', 'chuyen khoan', 'payment', 'billing', 'invoice', 'vat'],
+        ['tinh nang', 'chuc nang', 'uu diem', 'giai phap', 'dich vu', 'san pham', 'menu', 'mat hang', 'service', 'services', 'product', 'products', 'package', 'plan'],
+        ['dia chi', 'van phong', 'tru so', 'chi nhanh', 'cua hang', 'o dau', 'address', 'office', 'location'],
+        ['thoi gian', 'gio lam viec', 'mo cua', 'khi nao', 'bao lau', 'ban giao', 'working hours', 'hours', 'delivery', 'timeline', 'days'],
+        ['ten mien', 'domain'],
+        ['may chu', 'server', 'dedicated'],
+        ['luu tru', 'hosting'],
+        ['chinh sach', 'quy dinh', 'thoa thuan', 'policy', 'terms', 'rules'],
+        ['ho so', 'giay to', 'documents', 'document', 'cccd'],
     ];
 
     public function stripAccents(string $text): string
@@ -236,5 +246,247 @@ class VietnameseTextHelper
         }
 
         return round($score, 4);
+    }
+
+    /**
+     * Build corpus-wide IDF map and vocabulary from a list of chunk texts/titles (100% industry-agnostic).
+     *
+     * @param  list<array{source: string, title: string, content: string}>  $chunks
+     * @return array{idf: array<string, float>, vocab: list<string>, doc_count: int}
+     */
+    public function buildCorpusStats(array $chunks): array
+    {
+        $n = count($chunks);
+        if ($n === 0) {
+            return ['idf' => [], 'vocab' => [], 'doc_count' => 0];
+        }
+
+        $df = [];
+        foreach ($chunks as $chunk) {
+            $combined = ($chunk['source'] ?? '').' '.($chunk['title'] ?? '').' '.($chunk['content'] ?? '');
+            $unique = array_unique($this->tokenize($combined, false));
+            foreach ($unique as $tok) {
+                $df[$tok] = ($df[$tok] ?? 0) + 1;
+            }
+        }
+
+        $idf = [];
+        foreach ($df as $tok => $freq) {
+            // Standard BM25+ smoothed IDF: rare technical/domain terms score 3-4x higher than generic words like "gia"
+            $idf[$tok] = round(log(1.0 + (($n - $freq + 0.5) / ($freq + 0.5))) + 0.25, 4);
+        }
+
+        return [
+            'idf' => $idf,
+            'vocab' => array_map('strval', array_keys($df)),
+            'doc_count' => $n,
+        ];
+    }
+
+    /**
+     * Recover 1-character typos (e.g. "webiste" -> "website") against the active KB vocabulary.
+     *
+     * @param  list<string>  $corpusVocab
+     */
+    public function fuzzyResolveToken(string $token, array $corpusVocab): ?string
+    {
+        $len = strlen($token);
+        if ($len < 5 || $corpusVocab === []) {
+            return null;
+        }
+
+        $bestMatch = null;
+        $bestDist = 2;
+
+        foreach ($corpusVocab as $rawCandidate) {
+            $candidate = (string) $rawCandidate;
+            if ($candidate === '' || ctype_digit($candidate)) {
+                continue;
+            }
+            $candLen = strlen($candidate);
+            if (abs($candLen - $len) > 1) {
+                continue;
+            }
+            if ($candidate[0] !== $token[0] && $candidate[$candLen - 1] !== $token[$len - 1]) {
+                continue;
+            }
+            $dist = levenshtein($token, $candidate);
+            if ($dist === 1 && $dist < $bestDist) {
+                $bestDist = $dist;
+                $bestMatch = $candidate;
+                break;
+            }
+            // Adjacent character transposition (Damerau-Levenshtein = 1, standard Levenshtein = 2, e.g. "webiste" <-> "website")
+            if ($dist === 2 && $candLen === $len && $this->isSingleAdjacentTransposition($token, $candidate)) {
+                $bestDist = 1;
+                $bestMatch = $candidate;
+                break;
+            }
+        }
+
+        return $bestMatch;
+    }
+
+    /**
+     * Corpus-aware BM25-IDF scoring with typo recovery and dampened generic synonym expansion.
+     *
+     * @param  array<string, float>  $idfMap
+     * @param  list<string>  $corpusVocab
+     */
+    public function scoreDocumentWithIdf(
+        string $query,
+        string $docText,
+        string $docTitle,
+        array $idfMap,
+        array $corpusVocab = []
+    ): float {
+        $rawTokens = $this->tokenize($query, true);
+        if ($rawTokens === []) {
+            $rawTokens = $this->tokenize($query, false);
+        }
+        if ($rawTokens === []) {
+            return 0.0;
+        }
+
+        // Resolve typos against corpus vocab when exact token is absent from corpus
+        $resolvedTokens = [];
+        foreach ($rawTokens as $tok) {
+            if (! isset($idfMap[$tok]) && $corpusVocab !== []) {
+                $fixed = $this->fuzzyResolveToken($tok, $corpusVocab);
+                $resolvedTokens[] = $fixed ?? $tok;
+            } else {
+                $resolvedTokens[] = $tok;
+            }
+        }
+
+        $maxIdf = $idfMap !== [] ? max($idfMap) : 2.0;
+        $defaultRareIdf = max(1.6, $maxIdf * 0.85);
+
+        $weights = [];
+        foreach ($resolvedTokens as $tok) {
+            $idf = $idfMap[$tok] ?? $defaultRareIdf;
+            $weights[$tok] = max($weights[$tok] ?? 0.0, $idf);
+        }
+
+        foreach ($this->bigrams($resolvedTokens) as $bigram) {
+            [$w1, $w2] = explode(' ', $bigram, 2);
+            $biIdf = (($idfMap[$w1] ?? 1.2) + ($idfMap[$w2] ?? 1.2)) * 0.85;
+            $weights[$bigram] = max($weights[$bigram] ?? 0.0, $biIdf);
+        }
+
+        // Synonym expansion: damped weight so generic "gia" synonyms NEVER overpower rare terms like "vps"/"cpanel"
+        $normQuery = $this->normalizeForSearch(implode(' ', $resolvedTokens).' '.$query);
+        foreach (self::SYNONYM_GROUPS as $group) {
+            $matchedPhrase = null;
+            foreach ($group as $phrase) {
+                if (str_contains(' '.$normQuery.' ', ' '.$phrase.' ')) {
+                    $matchedPhrase = $phrase;
+                    break;
+                }
+            }
+            if ($matchedPhrase === null) {
+                continue;
+            }
+
+            foreach ($group as $phrase) {
+                if ($phrase === $matchedPhrase) {
+                    continue;
+                }
+                if (! str_contains($phrase, ' ')) {
+                    $synIdf = min($idfMap[$phrase] ?? 1.0, 1.5);
+                    $weights[$phrase] = max($weights[$phrase] ?? 0.0, $synIdf * 0.35);
+                } else {
+                    $weights[$phrase] = max($weights[$phrase] ?? 0.0, 0.75);
+                    foreach (explode(' ', $phrase) as $sub) {
+                        $subIdf = min($idfMap[$sub] ?? 0.9, 1.3);
+                        $weights[$sub] = max($weights[$sub] ?? 0.0, $subIdf * 0.25);
+                    }
+                }
+            }
+        }
+
+        $normDoc = $this->normalizeForSearch($docText);
+        $normTitle = $this->normalizeForSearch($docTitle);
+        $docTokens = $this->tokenize($docText, false);
+        $titleTokens = $this->tokenize($docTitle, false);
+
+        if ($docTokens === [] && $titleTokens === []) {
+            return 0.0;
+        }
+
+        $docCounts = array_count_values($docTokens);
+        $titleCounts = array_count_values($titleTokens);
+        $docLen = max(count($docTokens), 1);
+        $lenNorm = 0.75 + 0.25 * min($docLen / 85.0, 2.5);
+
+        $score = 0.0;
+        $primaryHitWeight = 0.0;
+        $totalPrimaryWeight = 0.0;
+        $primarySet = array_flip($resolvedTokens);
+
+        foreach ($resolvedTokens as $tok) {
+            $totalPrimaryWeight += ($idfMap[$tok] ?? $defaultRareIdf);
+        }
+
+        foreach ($weights as $term => $weight) {
+            $isPrimary = isset($primarySet[$term]);
+            if (str_contains($term, ' ')) {
+                if (str_contains($normTitle, $term)) {
+                    $score += $weight * 2.4;
+                } elseif (str_contains($normDoc, $term)) {
+                    $score += $weight * 1.4;
+                }
+
+                continue;
+            }
+
+            $tfDoc = (float) ($docCounts[$term] ?? 0);
+            $tfTitle = (float) ($titleCounts[$term] ?? 0);
+
+            if ($tfTitle > 0) {
+                $score += $weight * 2.5;
+                if ($isPrimary) {
+                    $primaryHitWeight += $weight;
+                }
+            }
+            if ($tfDoc > 0) {
+                $bm25Tf = ($tfDoc * 2.2) / ($tfDoc + 1.2 * $lenNorm);
+                $score += $weight * $bm25Tf;
+                if ($isPrimary && $tfTitle <= 0) {
+                    $primaryHitWeight += $weight;
+                }
+            }
+        }
+
+        $queryPlain = $this->normalizeForSearch($query);
+        if (strlen($queryPlain) >= 6 && str_contains($normTitle.' '.$normDoc, $queryPlain)) {
+            $score += 3.0;
+        }
+
+        if ($totalPrimaryWeight > 0 && $primaryHitWeight > 0) {
+            $coverage = min(1.0, $primaryHitWeight / $totalPrimaryWeight);
+            $score *= (0.75 + 0.45 * $coverage);
+        }
+
+        return round($score, 4);
+    }
+
+    private function isSingleAdjacentTransposition(string $a, string $b): bool
+    {
+        $len = strlen($a);
+        $diffs = [];
+        for ($i = 0; $i < $len; $i++) {
+            if ($a[$i] !== $b[$i]) {
+                $diffs[] = $i;
+                if (count($diffs) > 2) {
+                    return false;
+                }
+            }
+        }
+
+        return count($diffs) === 2
+            && $diffs[1] === $diffs[0] + 1
+            && $a[$diffs[0]] === $b[$diffs[1]]
+            && $a[$diffs[1]] === $b[$diffs[0]];
     }
 }

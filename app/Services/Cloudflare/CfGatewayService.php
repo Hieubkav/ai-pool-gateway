@@ -10,6 +10,7 @@ use App\Services\LocalAi\LocalGatewayService;
 use App\Services\Satek\SatekChatGuardService;
 use App\Services\Satek\SatekCloudRagService;
 use App\Services\Satek\SatekFaqCacheService;
+use App\Services\Satek\SatekHallucinationGuardService;
 use Illuminate\Http\Client\ConnectionException;
 use Throwable;
 
@@ -23,6 +24,7 @@ class CfGatewayService
         private readonly SatekChatGuardService $satekGuard,
         private readonly SatekCloudRagService $cloudRag,
         private readonly SatekFaqCacheService $faqCache,
+        private readonly SatekHallucinationGuardService $hallucinationGuard,
     ) {}
 
     /**
@@ -85,6 +87,7 @@ class CfGatewayService
         $upstreamPayload = $payload;
         $ragMeta = [
             'compressed' => false,
+            'mode' => 'none',
             'original_tokens' => 0,
             'compressed_tokens' => 0,
             'selected_chunks' => 0,
@@ -171,9 +174,59 @@ class CfGatewayService
                 $usage = is_array($body['usage'] ?? null) ? $body['usage'] : null;
                 $this->pool->recordProviderUsage($key, $response, $usage);
 
+                $hallucinationNote = null;
                 if ($satekCtx['is_satek']) {
+                    if ($this->hallucinationGuard->isEnabled()) {
+                        $audit = $this->hallucinationGuard->auditResponseBody($body, $satekCtx);
+                        if (! $audit['ok']) {
+                            $flagged = array_merge($audit['ungrounded_prices'], $audit['ungrounded_urls']);
+                            $repaired = false;
+
+                            if ($this->hallucinationGuard->isAutoRepairEnabled()) {
+                                $repairPayload = $this->hallucinationGuard->buildRepairPayload(
+                                    $upstreamPayload,
+                                    $audit['reply'],
+                                    $audit,
+                                    $satekCtx
+                                );
+
+                                try {
+                                    $repairRes = $this->client->chatCompletions($key, $repairPayload);
+                                    if ($repairRes->successful()) {
+                                        $repairBody = $repairRes->json();
+                                        if (is_array($repairBody) && isset($repairBody['choices'])) {
+                                            $repairUsage = is_array($repairBody['usage'] ?? null) ? $repairBody['usage'] : null;
+                                            $this->pool->recordProviderUsage($key, $repairRes, $repairUsage);
+                                            $secondAudit = $this->hallucinationGuard->auditResponseBody($repairBody, $satekCtx);
+                                            $body = $repairBody;
+                                            if ($secondAudit['ok']) {
+                                                $repaired = true;
+                                                $hallucinationNote = '[HallucinationGuard auto-repaired: '.implode(', ', $flagged).']';
+                                            } else {
+                                                $audit = $secondAudit;
+                                            }
+                                        }
+                                    }
+                                } catch (Throwable) {
+                                    // Fall through to deterministic safe abstention below
+                                }
+                            }
+
+                            if (! $repaired) {
+                                $body = $this->hallucinationGuard->applySafeAbstentionToBody(
+                                    $body,
+                                    $audit,
+                                    (string) ($satekCtx['language'] ?? 'vi')
+                                );
+                                $hallucinationNote = '[HallucinationGuard abstained: '.implode(', ', array_merge($audit['ungrounded_prices'], $audit['ungrounded_urls'])).']';
+                            }
+                        }
+                    }
+
                     $body = $this->satekGuard->postProcessResponseBody($body, $satekCtx);
-                    $this->faqCache->storeFromResponseBody($satekCtx, $payload, $body);
+                    if ($hallucinationNote === null) {
+                        $this->faqCache->storeFromResponseBody($satekCtx, $payload, $body);
+                    }
                 }
 
                 $assistantMsg = is_array($body['choices'][0]['message'] ?? null) ? $body['choices'][0]['message'] : [];
@@ -182,11 +235,18 @@ class CfGatewayService
                     ? $assistantMsg['reasoning_content']
                     : (is_string($assistantMsg['reasoning'] ?? null) ? $assistantMsg['reasoning'] : null);
 
+                $diagNotes = [];
                 if ($ragMeta['compressed']) {
-                    $ragNote = "[CloudRAG {$ragMeta['original_tokens']}→{$ragMeta['compressed_tokens']} tok · {$ragMeta['selected_chunks']} chunks · {$ragMeta['selected_qna']} Q&A]";
+                    $diagNotes[] = "[CloudRAG {$ragMeta['mode']} {$ragMeta['original_tokens']}→{$ragMeta['compressed_tokens']} tok · {$ragMeta['selected_chunks']} chunks · {$ragMeta['selected_qna']} Q&A]";
+                }
+                if ($hallucinationNote !== null) {
+                    $diagNotes[] = $hallucinationNote;
+                }
+                if ($diagNotes !== []) {
+                    $prefix = implode(' ', $diagNotes);
                     $reasoningText = $reasoningText !== null && trim($reasoningText) !== ''
-                        ? $ragNote."\n".$reasoningText
-                        : $ragNote;
+                        ? $prefix."\n".$reasoningText
+                        : $prefix;
                 }
 
                 $this->recordLog($user, $widgetClient, $tokenName, $key->dbModel?->id, $key->name, $keyModel, 200, $usage, $durationMs, null, $requestMessages, $responseText, $reasoningText);

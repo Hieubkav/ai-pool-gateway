@@ -8,20 +8,24 @@ use Illuminate\Support\Facades\Cache;
 
 class SatekCloudRagService
 {
+    private const RRF_K = 60.0;
+
     public function __construct(
         private readonly SatekPromptParser $parser,
         private readonly VietnameseTextHelper $text,
+        private readonly CloudflareEmbeddingService $embeddings,
     ) {}
 
     /**
-     * Compress oversized Satek `<knowledge_base>` and `<qna_list>` blocks via on-the-fly PHP RAG
-     * before candidate selection so Cloudflare neuron burn drops ~80% and Groq pool is unlocked.
+     * Compress oversized Satek `<knowledge_base>` and `<qna_list>` blocks via Enterprise Hybrid RAG
+     * (Sparse BM25-IDF + Dense @cf/baai/bge-m3 merged with RRF + Multi-Topic Coverage).
      *
      * @param  array<string, mixed>  $payload
      * @param  array<string, mixed>  $ctx
      * @return array{
      *     payload: array<string, mixed>,
      *     compressed: bool,
+     *     mode: string,
      *     original_tokens: int,
      *     compressed_tokens: int,
      *     selected_chunks: int,
@@ -33,6 +37,7 @@ class SatekCloudRagService
         $noop = [
             'payload' => $payload,
             'compressed' => false,
+            'mode' => 'none',
             'original_tokens' => 0,
             'compressed_tokens' => 0,
             'selected_chunks' => 0,
@@ -67,17 +72,17 @@ class SatekCloudRagService
         $kbRaw = $hasKb ? $kbMatch[0] : '';
         $qnaRaw = $hasQna ? $qnaMatch[0] : '';
         $combinedChars = mb_strlen($kbRaw, 'UTF-8') + mb_strlen($qnaRaw, 'UTF-8');
-        $estimatedBlockTokens = (int) ceil($combinedChars / 3.5);
+        $estimatedBlockTokens = $this->estimateVietnameseTokens($combinedChars);
         $minTokens = max((int) config('cloudflare.cloud_rag_min_tokens', 3500), 500);
 
         if ($estimatedBlockTokens < $minTokens) {
             return $noop;
         }
 
-        $originalTotalTokens = (int) ceil(mb_strlen($systemPrompt, 'UTF-8') / 3.5);
+        $originalTotalTokens = $this->estimateVietnameseTokens(mb_strlen($systemPrompt, 'UTF-8'));
 
-        // Cache chunked index dynamically by exact content hash -> 1-byte KB edit invalidates immediately
-        $cacheKey = 'satek_cloud_rag:v1:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
+        // Cache chunked index + IDF stats dynamically by exact content hash -> 1-byte edit invalidates immediately
+        $cacheKey = 'satek_cloud_rag:v2:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
         $index = Cache::remember($cacheKey, 3600, function () use ($ctx, $systemPrompt): array {
             $parsed = is_array($ctx['parsed'] ?? null)
                 ? $ctx['parsed']
@@ -85,21 +90,56 @@ class SatekCloudRagService
 
             $chunks = is_array($parsed['knowledge_chunks'] ?? null) ? $parsed['knowledge_chunks'] : [];
             $qnaItems = is_array($parsed['qna_items'] ?? null) ? $parsed['qna_items'] : [];
+            $stats = $this->text->buildCorpusStats($chunks);
+
+            $chunkTokenSets = [];
+            $chunkCleanTitles = [];
+            foreach ($chunks as $idx => $chunk) {
+                $cleanSource = $this->cleanSourceName((string) $chunk['source']);
+                $cleanTitle = $chunk['title'] !== '' && $chunk['title'] !== $chunk['source']
+                    ? $cleanSource.' - '.$chunk['title']
+                    : $cleanSource;
+                $chunkCleanTitles[$idx] = $cleanTitle;
+                $chunkTokenSets[$idx] = array_flip(
+                    $this->text->tokenize($cleanTitle.' '.$chunk['content'], false)
+                );
+            }
 
             return [
                 'chunks' => $chunks,
                 'qna_items' => $qnaItems,
                 'catalog' => $this->buildCatalogIndex($chunks),
+                'idf' => $stats['idf'],
+                'vocab' => $stats['vocab'],
+                'doc_count' => $stats['doc_count'],
+                'chunk_token_sets' => $chunkTokenSets,
+                'chunk_clean_titles' => $chunkCleanTitles,
             ];
         });
 
         $query = $this->buildRetrievalQuery($ctx);
         $maxQna = max((int) config('cloudflare.cloud_rag_max_qna', 4), 1);
         $maxChunks = max((int) config('cloudflare.cloud_rag_max_chunks', 6), 1);
-        $maxChars = max((int) config('cloudflare.cloud_rag_max_chars', 8500), 1500);
+        $baseMaxChars = max((int) config('cloudflare.cloud_rag_max_chars', 5800), 1800);
 
-        $selectedQna = $this->selectTopQna($query, $index['qna_items'], $maxQna);
-        $selectedChunks = $this->selectTopChunks($query, $index['chunks'], $maxChunks, $maxChars);
+        // Adapt context budget when conversation history grows so total real tokens stay under Groq's 4500 limit
+        $historyCount = max(0, count($messages) - 2);
+        $maxChars = $historyCount >= 6 ? max(3800, $baseMaxChars - 900) : $baseMaxChars;
+
+        $selectedQna = $this->selectTopQna(
+            $query,
+            $index['qna_items'],
+            $maxQna,
+            $index['idf'],
+            $index['vocab']
+        );
+
+        [$selectedChunks, $retrievalMode] = $this->selectTopChunksHybrid(
+            $query,
+            $index,
+            $maxChunks,
+            $maxChars
+        );
 
         $newSystemPrompt = $systemPrompt;
 
@@ -126,11 +166,12 @@ class SatekCloudRagService
         $messages[$systemIndex]['content'] = $newSystemPrompt;
         $payload['messages'] = $messages;
 
-        $compressedTotalTokens = (int) ceil(mb_strlen($newSystemPrompt, 'UTF-8') / 3.5);
+        $compressedTotalTokens = $this->estimateVietnameseTokens(mb_strlen($newSystemPrompt, 'UTF-8'));
 
         return [
             'payload' => $payload,
             'compressed' => true,
+            'mode' => $retrievalMode,
             'original_tokens' => $originalTotalTokens,
             'compressed_tokens' => $compressedTotalTokens,
             'selected_chunks' => count($selectedChunks),
@@ -139,7 +180,83 @@ class SatekCloudRagService
     }
 
     /**
-     * Build context-rich search query so short follow-ups ("email thì sao?", "gói đó giá bao nhiêu?") still match.
+     * Extract high-IDF domain terms for any website KB (used by FAQ Cache for industry-agnostic entity safety).
+     *
+     * @param  array<string, mixed>  $ctx
+     * @return list<string>
+     */
+    public function extractHighIdfEntities(string $text, array $ctx): array
+    {
+        $parsed = is_array($ctx['parsed'] ?? null) ? $ctx['parsed'] : [];
+        $chunks = is_array($parsed['knowledge_chunks'] ?? null) ? $parsed['knowledge_chunks'] : [];
+        if ($chunks === []) {
+            return [];
+        }
+
+        $stats = $this->text->buildCorpusStats($chunks);
+        $idf = $stats['idf'];
+        $vocab = $stats['vocab'];
+        if ($idf === []) {
+            return [];
+        }
+
+        $tokens = $this->text->tokenize($text, true);
+        $entities = [];
+        $n = max($stats['doc_count'], 1);
+        // High-IDF threshold: terms appearing in <= ~35% of corpus chunks
+        $threshold = log(1.0 + (($n - ($n * 0.35) + 0.5) / (($n * 0.35) + 0.5))) + 0.25;
+
+        foreach ($tokens as $tok) {
+            $resolved = isset($idf[$tok]) ? $tok : ($this->text->fuzzyResolveToken($tok, $vocab) ?? $tok);
+            if (isset($idf[$resolved]) && $idf[$resolved] >= $threshold) {
+                $entities[] = $resolved;
+            }
+        }
+
+        $entities = array_values(array_unique($entities));
+        sort($entities);
+
+        return $entities;
+    }
+
+    /**
+     * Split multi-topic user questions into focused sub-queries (e.g. "tên miền .com.vn với vps nvme").
+     *
+     * @return list<string>
+     */
+    public function decomposeQuery(string $query): array
+    {
+        $trimmed = trim($query);
+        if ($trimmed === '') {
+            return [];
+        }
+
+        $rawParts = preg_split(
+            '/\s+(?:và|với|kèm(?:\s+theo)?|đồng\s+thời|hay|hoặc|cũng\s+như|vs\.?|versus|and|or)\s+|[,;]+/ui',
+            $trimmed
+        ) ?: [];
+
+        $subQueries = [];
+        foreach ($rawParts as $part) {
+            $part = trim($part, " \t\n\r\0\x0B?!.");
+            if (mb_strlen($part, 'UTF-8') < 4) {
+                continue;
+            }
+            $tokens = $this->text->tokenize($part, true);
+            if ($tokens === []) {
+                continue;
+            }
+            $subQueries[] = $part;
+        }
+
+        $unique = array_values(array_unique($subQueries));
+
+        // Only treat as decomposed when we have at least 2 distinct sub-queries
+        return count($unique) >= 2 ? array_slice($unique, 0, 4) : [];
+    }
+
+    /**
+     * Build context-rich retrieval query so short follow-ups ("gói rẻ nhất?", "email thì sao?") stay anchored.
      *
      * @param  array<string, mixed>  $ctx
      */
@@ -155,7 +272,7 @@ class SatekCloudRagService
             $parts[] = $latest;
         }
 
-        if (mb_strlen($latest, 'UTF-8') < 45 && count($history) > 1) {
+        if (mb_strlen($latest, 'UTF-8') < 55 && count($history) > 1) {
             $prevUsers = array_slice($history, max(0, count($history) - 3), min(2, count($history) - 1));
             foreach (array_reverse($prevUsers) as $prev) {
                 $prevTrim = trim((string) $prev);
@@ -166,7 +283,7 @@ class SatekCloudRagService
         }
 
         $summary = trim((string) ($ctx['previous_summary'] ?? ''));
-        if (mb_strlen($latest, 'UTF-8') < 25 && $summary !== '') {
+        if (mb_strlen($latest, 'UTF-8') < 30 && $summary !== '') {
             $parts[] = mb_substr($summary, 0, 120, 'UTF-8');
         }
 
@@ -175,79 +292,290 @@ class SatekCloudRagService
 
     /**
      * @param  list<array{question: string, answer: string}>  $qnaItems
+     * @param  array<string, float>  $idf
+     * @param  list<string>  $vocab
      * @return list<array{question: string, answer: string}>
      */
-    private function selectTopQna(string $query, array $qnaItems, int $limit): array
+    private function selectTopQna(string $query, array $qnaItems, int $limit, array $idf, array $vocab): array
     {
         if ($qnaItems === [] || $query === '') {
             return [];
         }
 
-        $scored = [];
-        foreach ($qnaItems as $item) {
-            $score = $this->text->scoreDocument($query, $item['answer'], $item['question']);
-            if ($score > 0.25) {
-                $scored[] = ['item' => $item, 'score' => $score];
+        $subQueries = $this->decomposeQuery($query);
+        $queries = array_merge([$query], $subQueries);
+
+        $bestScores = [];
+        foreach ($qnaItems as $idx => $item) {
+            $maxScore = 0.0;
+            foreach ($queries as $q) {
+                $s = $this->text->scoreDocumentWithIdf($q, $item['answer'], $item['question'], $idf, $vocab);
+                if ($s > $maxScore) {
+                    $maxScore = $s;
+                }
+            }
+            if ($maxScore > 0.4) {
+                $bestScores[] = ['idx' => $idx, 'item' => $item, 'score' => $maxScore];
             }
         }
 
-        usort($scored, static fn (array $a, array $b): int => $b['score'] <=> $a['score']);
+        usort($bestScores, static fn (array $a, array $b): int => $b['score'] <=> $a['score']);
 
-        return array_map(static fn (array $row): array => $row['item'], array_slice($scored, 0, $limit));
+        return array_map(static fn (array $row): array => $row['item'], array_slice($bestScores, 0, $limit));
     }
 
     /**
-     * @param  list<array{source: string, title: string, content: string}>  $chunks
-     * @return list<array{source: string, title: string, content: string}>
+     * Hybrid RRF + Multi-Topic + Rare-Term Coverage selection across all chunks.
+     *
+     * @param  array<string, mixed>  $index
+     * @return array{0: list<array{source: string, title: string, content: string}>, 1: string}
      */
-    private function selectTopChunks(string $query, array $chunks, int $limit, int $maxChars): array
+    private function selectTopChunksHybrid(string $query, array $index, int $limit, int $maxChars): array
     {
+        /** @var list<array{source: string, title: string, content: string}> $chunks */
+        $chunks = $index['chunks'];
         if ($chunks === []) {
-            return [];
+            return [[], 'sparse'];
         }
 
-        $scored = [];
-        if ($query !== '') {
-            foreach ($chunks as $idx => $chunk) {
-                $docTitle = $chunk['source'] !== '' && $chunk['source'] !== $chunk['title']
-                    ? $chunk['source'].' - '.$chunk['title']
-                    : $chunk['title'];
-                $score = $this->text->scoreDocument($query, $chunk['content'], $docTitle);
-                if ($score > 0.2) {
-                    $scored[] = ['idx' => $idx, 'chunk' => $chunk, 'score' => $score];
+        /** @var array<string, float> $idf */
+        $idf = $index['idf'];
+        /** @var list<string> $vocab */
+        $vocab = $index['vocab'];
+        /** @var array<int, array<string, int>> $chunkTokenSets */
+        $chunkTokenSets = $index['chunk_token_sets'];
+        /** @var array<int, string> $chunkCleanTitles */
+        $chunkCleanTitles = $index['chunk_clean_titles'];
+
+        $subQueries = $this->decomposeQuery($query);
+        $rrfScores = [];
+        $sparseRawScores = [];
+        $subQueryTopIdx = [];
+
+        // 1. Sparse BM25-IDF ranking for full query
+        $fullSparse = $this->rankSparse($query, $chunks, $chunkCleanTitles, $idf, $vocab);
+        foreach ($fullSparse as $rank => $row) {
+            $idx = $row['idx'];
+            $sparseRawScores[$idx] = max($sparseRawScores[$idx] ?? 0.0, $row['score']);
+            $rrfScores[$idx] = ($rrfScores[$idx] ?? 0.0) + (1.25 / (self::RRF_K + ($rank + 1)));
+        }
+
+        // 2. Sparse BM25-IDF ranking per sub-query (Multi-Topic boost)
+        foreach ($subQueries as $sq) {
+            $sqRanked = $this->rankSparse($sq, $chunks, $chunkCleanTitles, $idf, $vocab);
+            if ($sqRanked !== []) {
+                $subQueryTopIdx[] = $sqRanked[0]['idx'];
+            }
+            foreach (array_slice($sqRanked, 0, 10) as $rank => $row) {
+                $idx = $row['idx'];
+                $sparseRawScores[$idx] = max($sparseRawScores[$idx] ?? 0.0, $row['score']);
+                $rrfScores[$idx] = ($rrfScores[$idx] ?? 0.0) + (1.0 / (self::RRF_K + ($rank + 1)));
+            }
+        }
+
+        // 3. Dense multilingual embedding (@cf/baai/bge-m3) ranking via RRF (auto-fallback if unavailable)
+        $mode = 'sparse';
+        if ($query !== '' && $this->embeddings->isEnabled()) {
+            $chunkVectors = $this->embeddings->embedChunksWithCache($chunks);
+            if ($chunkVectors !== []) {
+                $queryVector = $this->embeddings->embedQuery($query);
+                if ($queryVector !== null) {
+                    $mode = 'hybrid';
+                    $denseRanked = [];
+                    foreach ($chunkVectors as $idx => $vec) {
+                        $sim = $this->embeddings->cosineSimilarity($queryVector, $vec);
+                        if ($sim >= 0.30) {
+                            $denseRanked[] = ['idx' => $idx, 'sim' => $sim];
+                        }
+                    }
+                    usort($denseRanked, static fn (array $a, array $b): int => $b['sim'] <=> $a['sim']);
+
+                    foreach (array_slice($denseRanked, 0, 15) as $rank => $row) {
+                        $idx = $row['idx'];
+                        $rrfScores[$idx] = ($rrfScores[$idx] ?? 0.0) + (1.35 / (self::RRF_K + ($rank + 1)));
+                    }
                 }
             }
         }
 
-        usort($scored, static fn (array $a, array $b): int => $b['score'] <=> $a['score']);
+        arsort($rrfScores);
+        $orderedIds = array_keys($rrfScores);
 
-        $picked = [];
+        // 4. Determine high-IDF (rare/specific) tokens from query to guarantee coverage across all mentioned products/topics
+        $rareTerms = $this->extractRareQueryTerms($query, $idf, $vocab, max((int) $index['doc_count'], 1));
+
+        // 5. Build guaranteed seed picks: top-1 of each sub-query + best chunk for each uncovered rare term
+        $pickedIds = [];
         $usedChars = 0;
+        $perFileCounts = [];
 
-        foreach ($scored as $row) {
-            if (count($picked) >= $limit) {
-                break;
+        $isMultiTopic = count($subQueries) >= 2 || count($rareTerms) >= 2;
+        $maxPerFile = $isMultiTopic ? max(2, (int) ceil($limit / 2)) : $limit;
+
+        $tryAdd = function (int $idx, bool $force = false) use (
+            &$pickedIds,
+            &$usedChars,
+            &$perFileCounts,
+            $chunks,
+            $limit,
+            $maxChars,
+            $maxPerFile
+        ): bool {
+            if (in_array($idx, $pickedIds, true)) {
+                return true;
             }
-            $chunkLen = mb_strlen($row['chunk']['content'], 'UTF-8');
-            if ($picked !== [] && ($usedChars + $chunkLen) > $maxChars) {
+            if (count($pickedIds) >= $limit) {
+                return false;
+            }
+            $source = (string) $chunks[$idx]['source'];
+            if (! $force && ($perFileCounts[$source] ?? 0) >= $maxPerFile) {
+                return false;
+            }
+            $chunkLen = mb_strlen($chunks[$idx]['content'], 'UTF-8');
+            if ($pickedIds !== [] && ($usedChars + $chunkLen) > $maxChars && ! $force) {
+                return false;
+            }
+            // Even when forced for rare-term/multi-topic coverage, stay within +25% soft cap
+            if ($pickedIds !== [] && ($usedChars + $chunkLen) > (int) ($maxChars * 1.25)) {
+                return false;
+            }
+            $pickedIds[] = $idx;
+            $usedChars += $chunkLen;
+            $perFileCounts[$source] = ($perFileCounts[$source] ?? 0) + 1;
+
+            return true;
+        };
+
+        // 5a. Ensure #1 overall winner is always included first
+        if (isset($orderedIds[0])) {
+            $tryAdd($orderedIds[0], true);
+        }
+
+        // 5b. Guarantee top chunk for each sub-query
+        foreach (array_unique($subQueryTopIdx) as $sqIdx) {
+            $tryAdd($sqIdx, true);
+        }
+
+        // 5c. Guarantee at least 1 chunk covering every high-IDF rare term in the user's question
+        foreach ($rareTerms as $term) {
+            $alreadyCovered = false;
+            foreach ($pickedIds as $pid) {
+                if (isset($chunkTokenSets[$pid][$term])) {
+                    $alreadyCovered = true;
+                    break;
+                }
+            }
+            if ($alreadyCovered) {
                 continue;
             }
-            $picked[] = $row['chunk'];
-            $usedChars += $chunkLen;
-        }
 
-        // Fallback for greetings/generic questions: include first 2 overview chunks
-        if ($picked === []) {
-            foreach (array_slice($chunks, 0, 2) as $chunk) {
-                $picked[] = $chunk;
+            // Pick highest RRF/sparse chunk containing this rare term (preferring a file not yet at cap)
+            $bestForTerm = null;
+            $bestScore = -1.0;
+            foreach ($chunks as $idx => $chunk) {
+                if (! isset($chunkTokenSets[$idx][$term])) {
+                    continue;
+                }
+                $score = ($rrfScores[$idx] ?? 0.0) * 100.0 + ($sparseRawScores[$idx] ?? 0.0);
+                // Prefer substantive pricing/detail chunks over 1-line file header banners
+                if (mb_strlen($chunk['content'], 'UTF-8') < 180) {
+                    $score *= 0.6;
+                }
+                if ($score > $bestScore) {
+                    $bestScore = $score;
+                    $bestForTerm = $idx;
+                }
+            }
+
+            if ($bestForTerm !== null) {
+                $tryAdd($bestForTerm, true);
             }
         }
 
-        return $picked;
+        // 5d. Fill remaining slots by RRF rank respecting per-file diversity cap
+        foreach ($orderedIds as $idx) {
+            if (count($pickedIds) >= $limit) {
+                break;
+            }
+            $tryAdd($idx, false);
+        }
+
+        // 5e. Fallback if still empty (e.g. generic greeting): take first 2 overview chunks
+        if ($pickedIds === []) {
+            foreach (array_slice(array_keys($chunks), 0, 2) as $idx) {
+                $pickedIds[] = $idx;
+            }
+        }
+
+        $pickedChunks = array_map(static fn (int $idx): array => $chunks[$idx], $pickedIds);
+
+        return [$pickedChunks, $mode];
     }
 
     /**
-     * Compact catalog of source files and section titles so broad "what services do you offer" queries stay complete.
+     * @param  list<array{source: string, title: string, content: string}>  $chunks
+     * @param  array<int, string>  $chunkCleanTitles
+     * @param  array<string, float>  $idf
+     * @param  list<string>  $vocab
+     * @return list<array{idx: int, score: float}>
+     */
+    private function rankSparse(string $query, array $chunks, array $chunkCleanTitles, array $idf, array $vocab): array
+    {
+        if (trim($query) === '') {
+            return [];
+        }
+
+        $ranked = [];
+        foreach ($chunks as $idx => $chunk) {
+            $score = $this->text->scoreDocumentWithIdf(
+                $query,
+                $chunk['content'],
+                $chunkCleanTitles[$idx] ?? $chunk['title'],
+                $idf,
+                $vocab
+            );
+            if ($score > 0.35) {
+                $ranked[] = ['idx' => $idx, 'score' => $score];
+            }
+        }
+
+        usort($ranked, static fn (array $a, array $b): int => $b['score'] <=> $a['score']);
+
+        return $ranked;
+    }
+
+    /**
+     * Identify high-IDF terms in query (appearing in <= 35% of chunks), sorted rarest first.
+     *
+     * @param  array<string, float>  $idf
+     * @param  list<string>  $vocab
+     * @return list<string>
+     */
+    private function extractRareQueryTerms(string $query, array $idf, array $vocab, int $docCount): array
+    {
+        if ($idf === [] || trim($query) === '') {
+            return [];
+        }
+
+        // Threshold for terms appearing in <= 30% of chunks
+        $threshold = log(1.0 + (($docCount - ($docCount * 0.30) + 0.5) / (($docCount * 0.30) + 0.5))) + 0.25;
+        $tokens = $this->text->tokenize($query, true);
+        $rare = [];
+
+        foreach ($tokens as $tok) {
+            $resolved = isset($idf[$tok]) ? $tok : ($this->text->fuzzyResolveToken($tok, $vocab) ?? $tok);
+            if (isset($idf[$resolved]) && $idf[$resolved] >= $threshold) {
+                $rare[$resolved] = $idf[$resolved];
+            }
+        }
+
+        arsort($rare);
+
+        return array_slice(array_keys($rare), 0, 5);
+    }
+
+    /**
+     * Compact catalog of source files and section titles so broad queries stay complete.
      *
      * @param  list<array{source: string, title: string, content: string}>  $chunks
      */
@@ -271,7 +599,7 @@ class SatekCloudRagService
                 : "- {$source}";
         }
 
-        return mb_substr(implode("\n", $lines), 0, 900, 'UTF-8');
+        return mb_substr(implode("\n", $lines), 0, 950, 'UTF-8');
     }
 
     /**
@@ -311,6 +639,19 @@ class SatekCloudRagService
         }
 
         return "<knowledge_base>\n".implode("\n\n", $sections)."\n</knowledge_base>";
+    }
+
+    private function cleanSourceName(string $source): string
+    {
+        $stem = pathinfo($source, PATHINFO_FILENAME) ?: $source;
+        $cleaned = preg_replace('/[_-]+/u', ' ', $stem) ?? $stem;
+
+        return trim(preg_replace('/\s+/u', ' ', $cleaned) ?? $cleaned);
+    }
+
+    private function estimateVietnameseTokens(int $chars): int
+    {
+        return $chars > 0 ? (int) ceil($chars / 2.6) : 0;
     }
 
     private function escapeReplacement(string $replacement): string
