@@ -50,7 +50,10 @@ class SatekChatGuardService
             ? trim($parsed['previous_summary'])
             : null;
 
-        $knownName = $this->normalizeOptionalString($parsed['known_name'] ?? null);
+        $rawKnownName = $this->normalizeOptionalString($parsed['known_name'] ?? null);
+        $knownName = ($rawKnownName !== null && $this->lead->isValidPersonName($rawKnownName))
+            ? $rawKnownName
+            : null;
         $rawKnownPhone = $this->normalizeOptionalString($parsed['known_phone'] ?? null);
         $knownPhone = $rawKnownPhone !== null
             ? ($this->lead->sanitizeModelPhone($rawKnownPhone) ?? $rawKnownPhone)

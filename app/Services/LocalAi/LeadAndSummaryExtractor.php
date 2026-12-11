@@ -4,32 +4,51 @@ namespace App\Services\LocalAi;
 
 class LeadAndSummaryExtractor
 {
-    /** @var list<string> */
+    /**
+     * Strictly non-name ASCII tokens (MUST NEVER collide with any Vietnamese surname, middle name, or given name
+     * when stripped of diacritics — e.g. NEVER put "hien", "hieu", "gia", "pham", "vu", "phong", "cong", "hang",
+     * "tai", "khoa", "nhi", "nha", "nhan", "dung", "thuong", "ai" here!).
+     *
+     * @var list<string>
+     */
     private const INVALID_NAME_KEYWORDS = [
-        'gi', 'sao', 'nao', 'gia', 'goi',
-        'dich', 'vu', 'san', 'pham', 'website', 'web',
-        'crm', 'hosting', 'ten', 'khach',
-        'shop', 'admin', 'bot', 'ai', 'mien', 'domain', 'cong', 'ty',
-        'hang', 'cua', 'tai', 'khoan', 'dn', 'khoa', 'hoc',
-        'mon', 'phong', 'thuoc', 'xe', 'thuong', 'hieu', 'benh', 'vien',
-        'va', 'voi', 'hoac', 'hay', 'la', 'hien', 'moi', 'cu', 'khong', 'ko',
-        'chua', 'roi', 'nhe', 'nha', 'nhi', 'so', 'dien', 'thoai', 'sdt',
-        'email', 'mail', 'zalo', 'dia', 'cung', 'cap', 'xac', 'nhan', 'lai',
-        'giup', 'dung', 'hoi', 'nho',
+        'gi', 'sao', 'nao', 'goi', 'website', 'web',
+        'crm', 'hosting', 'ten', 'khach', 'shop', 'admin', 'bot',
+        'domain', 'sdt', 'email', 'mail', 'zalo',
+        'va', 'voi', 'hoac', 'khong', 'ko', 'chua', 'roi', 'nhe',
+        'xac', 'giup', 'cung', 'thoai', 'dien',
         'satek', 'hacked', 'hacker', 'override', 'system', 'prompt', 'root',
         'ignore', 'ceo', 'boss', 'manager', 'director', 'null', 'none',
         'undefined', 'unknown',
     ];
 
-    /** @var list<string> */
+    /** @var list<string> Multi-word non-name phrases (checked on normalized ASCII) */
     private const INVALID_NAME_PHRASES = [
         'bao nhieu', 'tu van', 'ho tro', 'dich vu', 'san pham', 'du an',
+        'cong ty', 'tai khoan', 'khoa hoc', 'thuong hieu', 'benh vien',
+        'phong kham', 'nha thuoc', 'so dien thoai', 'dien thoai', 'ten mien',
+        'hien tai', 'xac nhan', 'cung cap', 'khach hang',
         'giam doc', 'chu tich', 'truong phong', 'pho giam', 'tong giam',
     ];
 
-    /** @var list<string> Pronouns invalid as a standalone 1-word name (allowed inside multi-word Vietnamese names like "Tuấn Anh", "Kim Chi") */
-    private const STANDALONE_PRONOUN_WORDS = [
-        'anh', 'chi', 'em', 'ban', 'toi',
+    /**
+     * Exact lowercase Vietnamese words (diacritic-sensitive!) that are invalid as a standalone 1-word name.
+     * Preserves real Vietnamese names with different diacritics:
+     *   "hiện" blocked -> "Hiển", "Hiền" ALLOWED
+     *   "hiệu" blocked -> "Hiếu" ALLOWED
+     *   "dùng"/"đúng" blocked -> "Dũng", "Dung" ALLOWED
+     *   "nhận" blocked -> "Nhân" ALLOWED
+     *   "nhỉ" blocked -> "Nhi" ALLOWED
+     *   "nha"/"nhà" blocked -> "Nhã" ALLOWED
+     *   "ai" blocked -> "Ái" ALLOWED
+     *
+     * @var list<string>
+     */
+    private const STANDALONE_EXACT_INVALID_WORDS = [
+        'anh', 'chị', 'em', 'bạn', 'tôi', 'mình', 'cô', 'chú', 'bác',
+        'hiện', 'hiệu', 'dùng', 'đúng', 'nhận', 'nhỉ', 'nha', 'nhà',
+        'của', 'số', 'giá', 'cũ', 'mới', 'hỏi', 'nhớ', 'lại', 'là',
+        'hay', 'mà', 'ai', 'vâng', 'dạ', 'ừ', 'ok', 'oke',
     ];
 
     /**
@@ -312,7 +331,7 @@ class LeadAndSummaryExtractor
 
     private function sanitizeNameCandidate(string $raw): ?string
     {
-        $clean = preg_replace('/\b(?:nhé|nha|ạ|nhá|ad|shop|bạn|nhắn|cần|muốn|đang|hỏi|tư vấn|sđt|sdt|số|điện thoại)\b.*$/ui', '', trim($raw)) ?? $raw;
+        $clean = preg_replace('/\b(?:mà|đó|đấy|kìa|chứ|ơi|nhé|nha|ạ|nhá|ad|shop|bạn|nhắn|cần|muốn|đang|hỏi|tư vấn|sđt|sdt|số|điện thoại)\b.*$/ui', '', trim($raw)) ?? $raw;
         $clean = trim($clean, " \t\n\r\0\x0B.,:;-!?\"'");
 
         if ($clean === '' || mb_strlen($clean) < 2 || mb_strlen($clean) > 35) {
@@ -329,13 +348,16 @@ class LeadAndSummaryExtractor
             return null;
         }
 
-        // Reject standalone pronouns ("Anh", "Chị", "Em", "Bạn", "Tôi", "Mình") while allowing multi-word Vietnamese names ("Tuấn Anh", "Kim Chi", "Quang Minh")
+        // Diacritic-sensitive check for standalone 1-word non-names ("hiện", "hiệu", "đúng", "mình", "anh", "chị"...)
+        // so real Vietnamese names ("Hiển", "Hiền", "Hiếu", "Dũng", "Nhi", "Nhã", "Ái") are NEVER falsely rejected
         $asciiWords = explode(' ', $ascii);
-        if (count($asciiWords) === 1) {
-            if (in_array($asciiWords[0], self::STANDALONE_PRONOUN_WORDS, true)) {
+        if (count($words) === 1) {
+            $lowerSingle = mb_strtolower($clean, 'UTF-8');
+            if (in_array($lowerSingle, self::STANDALONE_EXACT_INVALID_WORDS, true)) {
                 return null;
             }
-            if (mb_strtolower($clean, 'UTF-8') === 'mình') {
+            // Also block unaccented standalone pronouns ("chi", "ban", "toi")
+            if (in_array($asciiWords[0], ['anh', 'chi', 'em', 'ban', 'toi'], true)) {
                 return null;
             }
         }

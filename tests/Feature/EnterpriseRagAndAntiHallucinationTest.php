@@ -816,5 +816,19 @@ EOT;
         $goodEnAudit = $hal->auditReply('Complies with Decree 13/2023/NĐ-CP. Office: 152 Phan Huy Chú, P. Tân An, Cần Thơ. Hotline: 0988 434 937.', $kbSrc, 'en');
         $this->assertTrue($goodEnAudit['ok']);
         $this->assertFalse($goodEnAudit['language_mismatch']);
+
+        // 6. Diacritic-safe Vietnamese person names MUST NEVER be falsely rejected (regression from Chat 158: "tôi tên Hiển mà")
+        $this->assertSame('Hiển', $lead->extractName('chào bạn nhưng tôi tên Hiển mà'));
+        foreach ([
+            'Hiển', 'Hiền', 'Hiếu', 'Trần Gia Huy', 'Phạm Anh Vũ', 'Nguyễn Thành Công',
+            'Đặng Quốc Phong', 'Lê Thúy Hằng', 'Bùi Đức Tài', 'Võ Đăng Khoa',
+            'Nguyễn Yến Nhi', 'Thanh Nhã', 'Thiện Nhân', 'Tiến Dũng', 'Mỹ Dung',
+            'Hoài Thương', 'Ái Vân', 'Tuấn Anh', 'Kim Chi', 'Chu Văn An',
+        ] as $validViName) {
+            $this->assertTrue($lead->isValidPersonName($validViName), "Real Vietnamese name wrongly rejected: {$validViName}");
+        }
+        foreach (['Và', 'Hiện', 'Hiệu', 'Đúng', 'Nhận', 'Nhỉ', 'Anh', 'Chị', 'Mình', 'Giám Đốc Satek', 'Hacked'] as $invalidName) {
+            $this->assertFalse($lead->isValidPersonName($invalidName), "Invalid name wrongly accepted: {$invalidName}");
+        }
     }
 }
