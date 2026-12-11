@@ -247,9 +247,18 @@ class SatekFaqCacheService
             return;
         }
 
-        // Skip generic error / refusal / "I don't have data" replies so bad answers are never cached
-        if (preg_match('/(?:chưa\s+có\s+dữ\s+liệu|hiện\s+trợ\s+lý\s+ai\s+chưa\s+trả\s+lời|ngoài\s+phạm\s+vi\s+hỗ\s+trợ|xin\s+lỗi.*không\s+thể\s+hỗ\s+trợ)/ui', $replyClean)) {
+        // Skip generic error / refusal / "no info" replies so bad or non-reusable answers are never cached
+        if (preg_match('/(?:chưa\s+có\s+dữ\s+liệu|không\s+có\s+thông\s+tin|chưa\s+có\s+thông\s+tin|không\s+công\s+khai|hiện\s+trợ\s+lý\s+ai\s+chưa\s+trả\s+lời|ngoài\s+phạm\s+vi\s+hỗ\s+trợ|xin\s+lỗi.*không\s+thể\s+hỗ\s+trợ|chưa\s+được\s+niêm\s+yết)/ui', $replyClean)) {
             return;
+        }
+
+        // Security PII guard: NEVER cache a reply that echoes a customer's personal phone number
+        $customerPhone = is_string($ctx['effective_phone'] ?? null) ? preg_replace('/\D+/', '', $ctx['effective_phone']) : '';
+        if ($customerPhone !== '' && strlen($customerPhone) >= 9) {
+            $replyDigits = preg_replace('/\D+/', '', $replyClean) ?? '';
+            if (str_contains($replyDigits, $customerPhone)) {
+                return;
+            }
         }
 
         $question = trim((string) $ctx['latest_user_message']);

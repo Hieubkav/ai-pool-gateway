@@ -374,4 +374,52 @@ EOT;
         $this->assertNotEmpty($badAudit['ungrounded_prices']);
         $this->assertNotEmpty($badAudit['ungrounded_urls']);
     }
+
+    public function test_faq_cache_never_stores_replies_containing_customer_phone_or_abstention(): void
+    {
+        $guard = app(SatekChatGuardService::class);
+        $faq = app(\App\Services\Satek\SatekFaqCacheService::class);
+
+        $sys = $this->buildRichMultiFilePrompt("<file name=\"a.txt\">[1. GIÁ]\nGói A 500.000đ.\n</file>")
+            ."\n\n# THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT\n- Số điện thoại: 0988434937";
+        $payload = [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $sys],
+                ['role' => 'user', 'content' => 'Gói A bên mình gồm những gì và giá bao nhiêu?'],
+            ],
+        ];
+        $ctx = $guard->analyze($payload);
+
+        // Reply echoing customer phone 0988 434 937 must NEVER be cached
+        $faq->storeFromResponseBody($ctx, $payload, [
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'name' => null,
+                        'phone' => null,
+                        'summary' => 'Khách hỏi gói A.',
+                        'reply' => 'Gói A có giá 500.000đ/tháng. Chuyên viên sẽ gọi lại cho bạn qua số 0988 434 937 nhé.',
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ]);
+
+        // Reply stating "không có thông tin" must NEVER be cached
+        $faq->storeFromResponseBody($ctx, $payload, [
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'name' => null,
+                        'phone' => null,
+                        'summary' => 'Khách hỏi gói Z99.',
+                        'reply' => 'Xin lỗi, hiện tại chúng tôi không có thông tin về Gói Z99 trong danh mục sản phẩm hiện hành.',
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ]);
+
+        $this->assertSame(0, AiFaqCache::query()->count());
+    }
 }
