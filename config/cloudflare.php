@@ -135,9 +135,9 @@ return [
 
     'fast_router_handoff_enabled' => filter_var(env('CF_AI_FAST_ROUTER_HANDOFF_ENABLED', true), FILTER_VALIDATE_BOOL),
 
-    'fast_router_qna_threshold' => (float) env('CF_AI_FAST_ROUTER_QNA_THRESHOLD', 0.88),
+    'fast_router_qna_threshold' => (float) env('CF_AI_FAST_ROUTER_QNA_THRESHOLD', 0.84),
 
-    'fast_router_qna_margin' => (float) env('CF_AI_FAST_ROUTER_QNA_MARGIN', 0.12),
+    'fast_router_qna_margin' => (float) env('CF_AI_FAST_ROUTER_QNA_MARGIN', 0.10),
 
     'fast_router_intent_threshold' => (float) env('CF_AI_FAST_ROUTER_INTENT_THRESHOLD', 0.86),
 

@@ -233,8 +233,27 @@ class SatekCloudRagService
         // High-IDF threshold: terms appearing in <= ~35% of corpus chunks
         $threshold = log(1.0 + (($n - ($n * 0.35) + 0.5) / (($n * 0.35) + 0.5))) + 0.25;
 
+        // Exclude generic Vietnamese/English question verbs & modifiers so paraphrases ("thuê" vs "đăng ký", "cảm ơn" vs "cam kết") never break entity matching
+        $genericQueryVerbs = [
+            'gia', 'chi', 'phi', 'thue', 'dang', 'ky', 'goi', 'loai', 'mua', 'ban',
+            'bao', 'nhieu', 'may', 'tien', 'thang', 'nam', 'kem', 'dat', 'tron', 'thap',
+            'nhat', 're', 'khoang', 'moi', 'mot', 'sao', 'dau', 'nao', 'cho', 'hoi',
+            'gui', 'xac', 'thuc', 'chay', 'lam', 'ben', 'cam', 'on', 'dich', 'vu',
+            'san', 'pham', 'cong', 'ty', 'he', 'thong', 'ho', 'tro', 'can', 'muon',
+            'tinh', 'theo', 'voi', 'cua', 'het', 'la', 'co', 'duoc', 'khong', 'trong',
+            'price', 'cost', 'fee', 'plan', 'package', 'service', 'buy', 'rent', 'month', 'year',
+        ];
+
         foreach ($tokens as $tok) {
-            $resolved = isset($idf[$tok]) ? $tok : ($this->text->fuzzyResolveToken($tok, $vocab) ?? $tok);
+            if (in_array($tok, $genericQueryVerbs, true)) {
+                continue;
+            }
+            $resolved = isset($idf[$tok])
+                ? $tok
+                : (strlen($tok) >= 4 ? ($this->text->fuzzyResolveToken($tok, $vocab) ?? $tok) : $tok);
+            if (in_array($resolved, $genericQueryVerbs, true)) {
+                continue;
+            }
             if (isset($idf[$resolved]) && $idf[$resolved] >= $threshold) {
                 $entities[] = $resolved;
             }

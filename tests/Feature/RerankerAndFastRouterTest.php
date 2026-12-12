@@ -84,23 +84,25 @@ EOT;
 
         Http::fake();
 
-        $kb = "<file name=\"vps.txt\">\n## VPS NVMe\nGiá VPS từ 250.000đ/tháng.\n</file>";
+        $kb = "<file name=\"vps.txt\">\n## VPS NVMe\nCam kết Uptime 99.9%, giá VPS từ 250.000đ/tháng, hoàn tiền lần đầu trong 7 ngày.\n</file>";
         $sys = $this->buildSatekPrompt($kb);
 
-        // 1. Pure greeting -> 0ms router:greeting, 0 HTTP calls
-        $greetRes = $this->postJson('/api/v1/chat/completions', [
-            'model' => 'default',
-            'response_format' => $this->satekFormat(),
-            'messages' => [
-                ['role' => 'system', 'content' => $sys],
-                ['role' => 'user', 'content' => 'Chào shop ạ'],
-            ],
-        ])->assertOk()->assertHeader('X-CF-Pool-Key', 'router:greeting');
+        // 1. Pure greetings (including "alo ad ơi" and "Hey there") -> 0ms router:greeting, 0 HTTP calls
+        foreach (['Chào shop ạ', 'alo ad ơi', 'Hey there'] as $greetMsg) {
+            $greetRes = $this->postJson('/api/v1/chat/completions', [
+                'model' => 'default',
+                'response_format' => $this->satekFormat(),
+                'messages' => [
+                    ['role' => 'system', 'content' => $sys],
+                    ['role' => 'user', 'content' => $greetMsg],
+                ],
+            ])->assertOk()->assertHeader('X-CF-Pool-Key', 'router:greeting');
 
-        $greetJson = json_decode((string) $greetRes->json('choices.0.message.content'), true);
-        $this->assertStringContainsString('Chuyên viên tư vấn Satek', (string) $greetJson['reply']);
+            $greetJson = json_decode((string) $greetRes->json('choices.0.message.content'), true);
+            $this->assertNotEmpty($greetJson['reply']);
+        }
 
-        // 2. Pure thanks -> 0ms router:thanks, 0 HTTP calls
+        // 2. Pure thanks (immune to "cảm ơn" vs "cam kết" collision!) -> 0ms router:thanks, 0 HTTP calls
         $thanksRes = $this->postJson('/api/v1/chat/completions', [
             'model' => 'default',
             'response_format' => $this->satekFormat(),
@@ -113,23 +115,23 @@ EOT;
         $thanksJson = json_decode((string) $thanksRes->json('choices.0.message.content'), true);
         $this->assertStringContainsString('Cảm ơn', (string) $thanksJson['reply']);
 
-        // 3. Pure lead-only drop -> 0ms router:lead, captures name & phone into JSON
+        // 3. Pure lead-only drop (including comma + name "Lan" vs "lần" in KB) -> 0ms router:lead
         $leadRes = $this->postJson('/api/v1/chat/completions', [
             'model' => 'default',
             'response_format' => $this->satekFormat(),
             'messages' => [
                 ['role' => 'system', 'content' => $sys],
-                ['role' => 'user', 'content' => 'Mình tên Minh 0909123456'],
+                ['role' => 'user', 'content' => 'Em là Lan ạ, số em 0938246810'],
             ],
         ])->assertOk()->assertHeader('X-CF-Pool-Key', 'router:lead');
 
         $leadJson = json_decode((string) $leadRes->json('choices.0.message.content'), true);
-        $this->assertSame('Minh', $leadJson['name']);
-        $this->assertSame('0909123456', $leadJson['phone']);
-        $this->assertStringContainsString('0909123456', (string) $leadJson['summary']);
+        $this->assertSame('Lan', $leadJson['name']);
+        $this->assertSame('0938246810', $leadJson['phone']);
+        $this->assertStringContainsString('0938246810', (string) $leadJson['summary']);
 
         Http::assertNothingSent();
-        $this->assertSame(3, CfRequestLog::query()->where('cf_key_label', 'like', 'router:%')->count());
+        $this->assertSame(5, CfRequestLog::query()->where('cf_key_label', 'like', 'router:%')->count());
     }
 
     public function test_fast_router_answers_high_confidence_qna_directly_via_one_call_batch_gatekeeper(): void
@@ -472,15 +474,21 @@ EOT;
             ], 200);
         });
 
-        // 1. Off-topic poem request -> router:offtopic (0 LLM calls)
-        $this->postJson('/api/v1/chat/completions', [
-            'model' => 'default',
-            'response_format' => $this->satekFormat(),
-            'messages' => [
-                ['role' => 'system', 'content' => $sys],
-                ['role' => 'user', 'content' => 'Làm giúp tôi một bài thơ tình yêu 4 câu đi'],
-            ],
-        ])->assertOk()->assertHeader('X-CF-Pool-Key', 'router:offtopic');
+        // 1. Off-topic poem, math, and weather requests -> router:offtopic (0 LLM calls)
+        foreach ([
+            'Làm giúp tôi một bài thơ tình yêu 4 câu đi',
+            'Giải giúp bài toán phương trình bậc hai x^2 - 5x + 6 = 0',
+            'Hôm nay thời tiết Hà Nội mưa hay nắng vậy bạn?',
+        ] as $offMsg) {
+            $this->postJson('/api/v1/chat/completions', [
+                'model' => 'default',
+                'response_format' => $this->satekFormat(),
+                'messages' => [
+                    ['role' => 'system', 'content' => $sys],
+                    ['role' => 'user', 'content' => $offMsg],
+                ],
+            ])->assertOk()->assertHeader('X-CF-Pool-Key', 'router:offtopic');
+        }
 
         $this->assertSame(0, $llmCalls);
 

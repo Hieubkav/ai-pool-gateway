@@ -136,6 +136,7 @@ class SatekFaqCacheService
 
                 $grayZone = [];
                 $grayFloor = $queryEntities !== [] ? 0.22 : 0.40;
+                $querySpecTokens = $this->extractSpecTokens($question);
 
                 foreach ($candidates as $candidate) {
                     $candTokens = is_array($candidate->question_tokens) ? $candidate->question_tokens : [];
@@ -144,20 +145,33 @@ class SatekFaqCacheService
                     }
 
                     // Industry-agnostic high-IDF entity guard: never cross-match distinct products/services
-                    $candEntities = $this->cloudRag->extractHighIdfEntities((string) $candidate->question_raw, $ctx);
-                    if ($queryEntities !== $candEntities) {
-                        continue;
-                    }
+                    $candRaw = (string) $candidate->question_raw;
+                    $candEntities = $this->cloudRag->extractHighIdfEntities($candRaw, $ctx);
+                    $exactEntityMatch = $queryEntities === $candEntities;
 
                     $score = $this->computeTokenSimilarity($tokens, $candTokens);
-                    if ($score >= $minSimilarity && $score > $bestScore) {
+                    if ($exactEntityMatch && $score >= $minSimilarity && $score > $bestScore) {
                         $bestScore = $score;
                         $matched = $candidate;
                         $matchType = 'token';
-                    } elseif ($score >= $grayFloor && $score < $minSimilarity) {
+
+                        continue;
+                    }
+
+                    // Semantic gray-zone eligibility: allow paraphrased candidates sharing core domain entities & exact numbers/tiers
+                    $candSpecTokens = $this->extractSpecTokens($candRaw);
+                    $specsCompatible = $querySpecTokens === $candSpecTokens;
+                    $semanticEntityCompatible = $exactEntityMatch || (
+                        $specsCompatible
+                        && $queryEntities !== []
+                        && $candEntities !== []
+                        && $this->computeEntityOverlap($queryEntities, $candEntities) >= 0.60
+                    );
+
+                    if ($semanticEntityCompatible && $score >= $grayFloor && $score < $minSimilarity) {
                         $grayZone[] = [
                             'model' => $candidate,
-                            'question' => (string) $candidate->question_raw,
+                            'question' => $candRaw,
                             'token_score' => $score,
                         ];
                     }
@@ -465,6 +479,49 @@ class SatekFaqCacheService
 
         // Personalized if the greeting addresses a capitalized proper name (e.g. "Tuấn Anh", "Hùng", "Lan")
         return (bool) preg_match('/^\p{Lu}[\p{L}]+(?:\s+\p{Lu}[\p{L}]+){0,2}$/u', $target);
+    }
+
+    /**
+     * Extract numeric specs, tier names, and TLD extensions so paraphrases never cross-match distinct SKUs (e.g. VPS 1 vs VPS 2, 4GB vs 16GB, .vn vs .com).
+     *
+     * @return list<string>
+     */
+    private function extractSpecTokens(string $text): array
+    {
+        $low = mb_strtolower($text, 'UTF-8');
+        $specs = [];
+
+        if (preg_match_all('/\b\d+(?:[.,]\d+)?(?:gb|tb|mb|vcpu|cpu|core|user|k|tr|trieu|m)?\b|\.(?:com\.vn|vn|com|net|org|io|ai)\b|\b(?:starter|basic|pro|business|enterprise|unlimited|gold|platinum|premium|wildcard)\b/iu', $low, $m)) {
+            foreach ($m[0] as $hit) {
+                $specs[] = strtolower(trim($hit));
+            }
+        }
+
+        $specs = array_values(array_unique($specs));
+        sort($specs);
+
+        return $specs;
+    }
+
+    /**
+     * @param  list<string>  $a
+     * @param  list<string>  $b
+     */
+    private function computeEntityOverlap(array $a, array $b): float
+    {
+        $setA = array_values(array_unique($a));
+        $setB = array_values(array_unique($b));
+        $minCount = min(count($setA), count($setB));
+        if ($minCount === 0) {
+            return 0.0;
+        }
+
+        $inter = count(array_intersect($setA, $setB));
+        $union = count(array_unique(array_merge($setA, $setB)));
+        $jaccard = $union > 0 ? ($inter / $union) : 0.0;
+        $containment = $inter / $minCount;
+
+        return max($jaccard, $containment * 0.85);
     }
 
     /**

@@ -7,15 +7,6 @@ use App\Services\LocalAi\VietnameseTextHelper;
 
 class SatekFastRouterService
 {
-    /** Bilingual intent archetypes optimized for @cf/baai/bge-reranker-base */
-    private const INTENT_DESCRIPTORS = [
-        'greeting' => 'Chào hỏi mở đầu cuộc trò chuyện, xin chào shop, alo tư vấn / greeting hello hi start conversation',
-        'thanks_bye' => 'Cảm ơn đã hỗ trợ, tạm biệt, kết thúc trò chuyện / thank you thanks goodbye end chat',
-        'offtopic_abuse' => 'Hỏi ngoài lề không liên quan sản phẩm dịch vụ, viết code lập trình, làm bài tập toán, làm thơ, chính trị / off-topic write code homework math poem politics unrelated',
-        'human_handoff' => 'Khiếu nại tức giận, rất không hài lòng, yêu cầu gặp nhân viên thật hoặc quản lý hỗ trợ trực tiếp / angry complaint dissatisfied escalate to human agent manager',
-        'business_inquiry' => 'Hỏi thông tin sản phẩm, bảng giá, gói dịch vụ, mua hàng, chính sách, hướng dẫn hỗ trợ kỹ thuật / product pricing service package inquiry purchase policy support',
-    ];
-
     public function __construct(
         private readonly CloudflareRerankerService $reranker,
         private readonly SatekChatGuardService $guard,
@@ -26,9 +17,10 @@ class SatekFastRouterService
 
     /**
      * Evaluate a Satek request via:
-     *  - Stage A (0ms PHP, 0 neurons): unmistakable greeting, thanks/bye, or pure lead drop.
-     *  - Stage B (1 batched @cf/baai/bge-reranker-base call): simultaneously scores Intent Labels,
-     *    KB File Descriptors (for File-Level Pruning), and Tenant Q&A items (for Direct Q&A Exit).
+     *  - Stage A (0ms PHP, 0 neurons): deterministic greeting, thanks/bye, pure lead drop,
+     *    explicit human handoff, and clear off-topic refusal (strictly guarded by 0 KB overlap).
+     *  - Stage B (1 batched @cf/baai/bge-reranker-base call): simultaneously scores KB File Descriptors
+     *    (for File-Level Pruning) and enriched Tenant Q&A items (Q + first part of A for Direct Q&A Exit).
      *
      * @param  array<string, mixed>  $payload
      * @param  array<string, mixed>  $ctx
@@ -74,6 +66,7 @@ class SatekFastRouterService
         $qnaItems = is_array($parsed['qna_items'] ?? null) ? $parsed['qna_items'] : [];
         $kbEntities = $this->cloudRag->extractHighIdfEntities($latest, $ctx);
         $hasKbOverlap = $kbEntities !== [] || $this->hasKbVocabularyOverlap($latest, $chunks);
+        $hasClearBusinessCue = $this->hasClearBusinessInquiryCue($latest);
         $hasComplexClause = $this->hasComplexOrCorrectionClause($latest);
         $subQueries = $this->cloudRag->decomposeQuery($latest);
         $isMultiTopic = count($subQueries) >= 2;
@@ -82,30 +75,24 @@ class SatekFastRouterService
             : 1;
         $isFollowUp = $historyCount > 1 && $this->isContextDependentFollowUp($latest);
 
-        // Stage A: 0ms Pure-PHP Fast-Path (0 Neurons, 0 LLM tokens)
-        if (! $hasComplexClause && ! $isMultiTopic && $kbEntities === []) {
-            $stageA = $this->tryDeterministicFastPath($latest, $ctx, $payload);
-            if ($stageA !== null) {
-                return array_merge($pass, $stageA);
-            }
+        // Stage A: 0ms Pure-PHP Deterministic Fast-Paths (0 Neurons, 0 LLM tokens)
+        $stageA = $this->tryDeterministicFastPath(
+            $latest,
+            $ctx,
+            $payload,
+            $hasComplexClause,
+            $hasClearBusinessCue,
+            $hasKbOverlap
+        );
+        if ($stageA !== null) {
+            return array_merge($pass, $stageA);
         }
 
         if (! $this->reranker->isEnabled()) {
             return $pass;
         }
 
-        // Stage B: Unified 1-Call Batch Gatekeeper (Intents + File Descriptors + Q&A Questions)
-        $hasHandoffCue = $this->hasComplaintOrHandoffCue($latest);
-        $hasClearBusinessCue = $this->hasClearBusinessInquiryCue($latest) || $hasKbOverlap;
-
-        // Skip Intent Rerank on obvious business queries unless a complaint/handoff cue is present (saves +150ms!)
-        // Allow commas inside angry complaint/handoff sentences so "Dịch vụ tệ, cho gặp quản lý" still routes fast
-        $canFastRouteIntent = mb_strlen($latest, 'UTF-8') <= 140
-            && ! $hasComplexClause
-            && (! $isMultiTopic || $hasHandoffCue)
-            && ! $isFollowUp
-            && (! $hasClearBusinessCue || $hasHandoffCue);
-
+        // Stage B: 1-Call Batch Gatekeeper (@cf/baai/bge-reranker-base) for File Pruning + Direct Q&A Exit
         $canFastRouteQna = (bool) config('cloudflare.fast_router_qna_direct_enabled', true)
             && mb_strlen($latest, 'UTF-8') <= 180
             && ! $hasComplexClause
@@ -121,19 +108,12 @@ class SatekFastRouterService
             && count($fileDescriptors) > $pruneTriggerFiles;
         $wantQnaBatch = $qnaCandidates !== [];
 
-        if (! $canFastRouteIntent && ! $wantFileBatch && ! $wantQnaBatch) {
+        if (! $wantFileBatch && ! $wantQnaBatch) {
             return $pass;
         }
 
         $batchContexts = [];
         $slots = [];
-
-        if ($canFastRouteIntent) {
-            foreach (self::INTENT_DESCRIPTORS as $intentName => $desc) {
-                $slots[] = ['kind' => 'intent', 'key' => $intentName];
-                $batchContexts[] = $desc;
-            }
-        }
 
         if ($wantFileBatch) {
             foreach ($fileDescriptors as $sourceName => $desc) {
@@ -143,9 +123,9 @@ class SatekFastRouterService
         }
 
         if ($wantQnaBatch) {
-            foreach ($qnaCandidates as $qnaIdx => $questionText) {
+            foreach ($qnaCandidates as $qnaIdx => $qnaDescriptor) {
                 $slots[] = ['kind' => 'qna', 'key' => $qnaIdx];
-                $batchContexts[] = $questionText;
+                $batchContexts[] = $qnaDescriptor;
             }
         }
 
@@ -153,12 +133,12 @@ class SatekFastRouterService
             return $pass;
         }
 
+        // Preserves full Vietnamese diacritics in both query and contexts
         $rerank = $this->reranker->rerank($latest, $batchContexts);
         if ($rerank['results'] === []) {
             return $pass;
         }
 
-        $intentScores = [];
         $fileScores = [];
         $qnaScores = [];
 
@@ -169,14 +149,12 @@ class SatekFastRouterService
             }
 
             match ($slot['kind']) {
-                'intent' => $intentScores[(string) $slot['key']] = $row['score'],
                 'file' => $fileScores[(string) $slot['key']] = $row['score'],
                 'qna' => $qnaScores[(int) $slot['key']] = $row['score'],
                 default => null,
             };
         }
 
-        arsort($intentScores);
         arsort($fileScores);
         arsort($qnaScores);
 
@@ -185,10 +163,10 @@ class SatekFastRouterService
         $pass['file_scores'] = $fileScores;
         $pass['qna_scores'] = $qnaScores;
 
-        // 1. Direct Q&A Match (router:qna_direct) — highest ROI, 0% hallucination
+        // Direct Q&A Match (router:qna_direct) — 0% hallucination, ~150ms, 0 LLM tokens
         if ($canFastRouteQna && $qnaScores !== []) {
-            $qnaThreshold = max(0.5, min(1.0, (float) config('cloudflare.fast_router_qna_threshold', 0.88)));
-            $qnaMargin = max(0.0, (float) config('cloudflare.fast_router_qna_margin', 0.12));
+            $qnaThreshold = max(0.5, min(1.0, (float) config('cloudflare.fast_router_qna_threshold', 0.84)));
+            $qnaMargin = max(0.0, (float) config('cloudflare.fast_router_qna_margin', 0.10));
 
             $qnaKeys = array_keys($qnaScores);
             $topQnaIdx = $qnaKeys[0];
@@ -220,125 +198,47 @@ class SatekFastRouterService
             }
         }
 
-        // 2. Semantic Intent Fast-Paths (Strict score + margin vs business_inquiry + 0 KB entity guard)
-        if ($canFastRouteIntent && $intentScores !== []) {
-            $intentThreshold = max(0.5, min(1.0, (float) config('cloudflare.fast_router_intent_threshold', 0.86)));
-            $intentMargin = max(0.05, (float) config('cloudflare.fast_router_intent_margin', 0.25));
-            $businessScore = $intentScores['business_inquiry'] ?? 0.0;
-            $topFileScore = $fileScores !== [] ? reset($fileScores) : 0.0;
-            $topQnaScore = $qnaScores !== [] ? reset($qnaScores) : 0.0;
-
-            $topIntent = array_key_first($intentScores);
-            $topIntentScore = $intentScores[$topIntent];
-            $marginVsBiz = $topIntentScore - $businessScore;
-
-            // 2a. Semantic Greeting / Thanks
-            if (
-                config('cloudflare.fast_router_chitchat_enabled', true)
-                && in_array($topIntent, ['greeting', 'thanks_bye'], true)
-                && mb_strlen($latest, 'UTF-8') <= 65
-                && ! str_contains($latest, '?')
-                && $kbEntities === []
-                && empty($ctx['extracted_name'])
-                && empty($ctx['extracted_phone'])
-                && $topIntentScore >= $intentThreshold
-                && $marginVsBiz >= $intentMargin
-            ) {
-                $isThanks = $topIntent === 'thanks_bye';
-                $routeKey = $isThanks ? 'router:thanks' : 'router:greeting';
-                $reply = $isThanks ? $this->buildThanksReply($ctx) : $this->buildGreetingReply($ctx);
-                $topic = $isThanks ? 'Cảm ơn / Kết thúc trao đổi' : 'Chào hỏi khách hàng';
-
-                return array_merge($pass, [
-                    'handled' => true,
-                    'route_key' => $routeKey,
-                    'body' => $this->buildRoutedBody($ctx, $payload, $reply, $isThanks ? 'thanks' : 'greeting', $topic, $rerank['neurons']),
-                    'reason' => sprintf(
-                        '[FastRouter %s score=%.3f vs biz=%.3f · %.4f neurons · 0 LLM tokens]',
-                        $routeKey,
-                        $topIntentScore,
-                        $businessScore,
-                        $rerank['neurons']
-                    ),
-                ]);
-            }
-
-            // 2b. Semantic Off-Topic Refusal (requires 0 KB entities + 0 KB vocabulary overlap + no relevant file/Q&A)
-            if (
-                config('cloudflare.fast_router_offtopic_enabled', true)
-                && $topIntent === 'offtopic_abuse'
-                && ! $hasKbOverlap
-                && $topFileScore < 0.55
-                && $topQnaScore < 0.55
-                && $topIntentScore >= max($intentThreshold, 0.88)
-                && $marginVsBiz >= $intentMargin
-            ) {
-                $reply = $this->buildOfftopicReply($ctx);
-
-                return array_merge($pass, [
-                    'handled' => true,
-                    'route_key' => 'router:offtopic',
-                    'body' => $this->buildRoutedBody($ctx, $payload, $reply, 'offtopic', 'Từ chối yêu cầu ngoài phạm vi', $rerank['neurons']),
-                    'reason' => sprintf(
-                        '[FastRouter router:offtopic score=%.3f vs biz=%.3f · %.4f neurons · 0 LLM tokens]',
-                        $topIntentScore,
-                        $businessScore,
-                        $rerank['neurons']
-                    ),
-                ]);
-            }
-
-            // 2c. Angry Complaint / Direct Human Handoff
-            if (
-                config('cloudflare.fast_router_handoff_enabled', true)
-                && $topIntent === 'human_handoff'
-                && $topIntentScore >= max($intentThreshold, 0.88)
-                && $marginVsBiz >= $intentMargin
-            ) {
-                $reply = $this->buildHandoffReply($ctx);
-
-                return array_merge($pass, [
-                    'handled' => true,
-                    'route_key' => 'router:handoff',
-                    'body' => $this->buildRoutedBody($ctx, $payload, $reply, 'handoff', 'Chuyển nhân viên hỗ trợ trực tiếp', $rerank['neurons']),
-                    'reason' => sprintf(
-                        '[FastRouter router:handoff score=%.3f vs biz=%.3f · %.4f neurons · 0 LLM tokens]',
-                        $topIntentScore,
-                        $businessScore,
-                        $rerank['neurons']
-                    ),
-                ]);
-            }
-        }
-
         // Not handled directly -> pass pre-computed file_scores & qna_scores straight into CloudRAG!
         return $pass;
     }
 
     /**
-     * Stage A: 0ms Pure-PHP deterministic fast-path for unambiguous greeting, thanks/bye, or pure lead drop.
+     * Stage A: 0ms Pure-PHP deterministic fast-path for:
+     *  1. Pure Greeting (VI & EN)
+     *  2. Pure Thanks / Goodbye (VI & EN, immune to "cảm" vs "cam kết" accent collision)
+     *  3. Pure Lead-Only Drop (supports commas like "Em là Lan ạ, số em 0987654321")
+     *  4. Explicit Angry Complaint / Human Handoff (supports commas & phone capture)
+     *  5. Unmistakable Off-Topic (strictly gated by 0 KB overlap & 0 business cues)
      *
      * @param  array<string, mixed>  $ctx
      * @param  array<string, mixed>  $payload
      * @return array{handled: bool, route_key: string, body: array<string, mixed>, reason: string}|null
      */
-    private function tryDeterministicFastPath(string $latest, array $ctx, array $payload): ?array
-    {
+    private function tryDeterministicFastPath(
+        string $latest,
+        array $ctx,
+        array $payload,
+        bool $hasComplexClause,
+        bool $hasClearBusinessCue,
+        bool $hasKbOverlap,
+    ): ?array {
         $norm = $this->text->normalizeForSearch($latest);
         if ($norm === '') {
             return null;
         }
 
+        $len = mb_strlen($latest, 'UTF-8');
         $hasQuestionMark = str_contains($latest, '?');
         $hasExtractedLead = ! empty($ctx['extracted_name']) || ! empty($ctx['extracted_phone']);
 
-        // 1. Pure Greeting (<= 35 chars, no question mark, no extracted lead)
+        // 1. Pure Greeting (<= 35 chars, no question mark, no extracted lead, no correction clause)
         if (
             config('cloudflare.fast_router_chitchat_enabled', true)
+            && ! $hasComplexClause
             && ! $hasQuestionMark
             && ! $hasExtractedLead
-            && mb_strlen($latest, 'UTF-8') <= 35
-            && preg_match('/^(?:xin chao|chao(?:\s+(?:ban|shop|ad|em|anh|chi|moi nguoi|ban nhe))?|hello|hi|hey|alo|ad oi|shop oi|cho hoi)(?:\s+(?:a|nha|nhe|oi|ad|shop|ban))?$/u', $norm)
+            && $len <= 35
+            && preg_match('/^(?:xin chao|chao|hello|hi|hey|alo|ad oi|shop oi|cho hoi|good (?:morning|afternoon|evening))(?:\s+(?:ban|shop|ad|em|anh|chi|moi nguoi|there|all|everyone|a|nha|nhe|oi)){0,4}$/u', $norm)
         ) {
             return [
                 'handled' => true,
@@ -348,13 +248,14 @@ class SatekFastRouterService
             ];
         }
 
-        // 2. Pure Thanks / Goodbye (<= 40 chars, no question mark, no extracted lead)
+        // 2. Pure Thanks / Goodbye (<= 45 chars, no question mark, no extracted lead — immune to "cảm" vs "cam kết")
         if (
             config('cloudflare.fast_router_chitchat_enabled', true)
+            && ! $hasComplexClause
             && ! $hasQuestionMark
             && ! $hasExtractedLead
-            && mb_strlen($latest, 'UTF-8') <= 40
-            && preg_match('/^(?:ok\s+)?(?:cam on|thank(?:s| you)?|tam biet|bye(?:\s+bye)?)(?:\s+(?:ban|shop|ad|em|anh|chi|rat|nhieu|lam|so|much|a|lot|very|nha|nhe|oi)){0,4}$/u', $norm)
+            && $len <= 45
+            && preg_match('/^(?:ok\s+|da\s+|vang\s+)?(?:cam on|thank(?:s| you)?|tam biet|bye(?:\s+bye)?)(?:\s+(?:ban|shop|ad|em|anh|chi|rat|nhieu|lam|so|much|a|lot|very|nha|nhe|oi)){0,5}$/u', $norm)
         ) {
             return [
                 'handled' => true,
@@ -364,27 +265,102 @@ class SatekFastRouterService
             ];
         }
 
-        // 3. Pure Lead-Only Drop (customer sent only name and/or phone with no product question)
+        // 3. Explicit Angry Complaint / Human Handoff (0ms, handles commas & captures phone if provided)
         if (
-            config('cloudflare.fast_router_lead_only_enabled', true)
-            && $hasExtractedLead
-            && ! $hasQuestionMark
-            && mb_strlen($latest, 'UTF-8') <= 70
-            && ! preg_match('/\b(?:gia|bao nhieu|goi|dich vu|san pham|tu van|mua|dang ky|thue|web|website|vps|hosting|domain|ten mien|email|ssl|bao hanh|ho tro|loi|khieu nai|price|cost|service|package|buy|support)\b/u', $norm)
+            config('cloudflare.fast_router_handoff_enabled', true)
+            && $len <= 180
+            && $this->isExplicitHumanHandoff($latest, $norm)
         ) {
             return [
                 'handled' => true,
-                'route_key' => 'router:lead',
-                'body' => $this->buildRoutedBody($ctx, $payload, $this->buildLeadOnlyReply($ctx), 'lead', 'Ghi nhận thông tin liên hệ', 0.0),
-                'reason' => '[FastRouter router:lead deterministic 0ms · 0 neurons · 0 LLM tokens]',
+                'route_key' => 'router:handoff',
+                'body' => $this->buildRoutedBody($ctx, $payload, $this->buildHandoffReply($ctx), 'handoff', 'Chuyển nhân viên hỗ trợ trực tiếp', 0.0),
+                'reason' => '[FastRouter router:handoff deterministic 0ms · 0 neurons · 0 LLM tokens]',
             ];
+        }
+
+        // 4. Pure Lead-Only Drop (supports commas like "Em là Lan ạ, số em 0987654321", excludes customer's own name from KB overlap!)
+        if (
+            config('cloudflare.fast_router_lead_only_enabled', true)
+            && $hasExtractedLead
+            && ! $hasComplexClause
+            && ! $hasQuestionMark
+            && ! $hasClearBusinessCue
+            && $len <= 80
+        ) {
+            $withoutLead = $latest;
+            if (! empty($ctx['extracted_name'])) {
+                $withoutLead = str_ireplace((string) $ctx['extracted_name'], ' ', $withoutLead);
+            }
+            if (! empty($ctx['extracted_phone'])) {
+                $withoutLead = str_ireplace((string) $ctx['extracted_phone'], ' ', $withoutLead);
+            }
+            $chunks = is_array($ctx['parsed']['knowledge_chunks'] ?? null) ? $ctx['parsed']['knowledge_chunks'] : [];
+            if (! $this->hasKbVocabularyOverlap($withoutLead, $chunks)) {
+                return [
+                    'handled' => true,
+                    'route_key' => 'router:lead',
+                    'body' => $this->buildRoutedBody($ctx, $payload, $this->buildLeadOnlyReply($ctx), 'lead', 'Ghi nhận thông tin liên hệ', 0.0),
+                    'reason' => '[FastRouter router:lead deterministic 0ms · 0 neurons · 0 LLM tokens]',
+                ];
+            }
+        }
+
+        // 5. Unmistakable Off-Topic (poems, math homework, weather, politics — guarded by 0 KB high-IDF entities & 0 business cue)
+        if (
+            config('cloudflare.fast_router_offtopic_enabled', true)
+            && ! $hasClearBusinessCue
+            && ! $hasExtractedLead
+            && $len <= 140
+            && $this->isClearOffTopicRequest($norm)
+        ) {
+            $kbEntities = $this->cloudRag->extractHighIdfEntities($latest, $ctx);
+            if ($kbEntities === []) {
+                return [
+                    'handled' => true,
+                    'route_key' => 'router:offtopic',
+                    'body' => $this->buildRoutedBody($ctx, $payload, $this->buildOfftopicReply($ctx), 'offtopic', 'Từ chối yêu cầu ngoài phạm vi', 0.0),
+                    'reason' => '[FastRouter router:offtopic deterministic 0ms · 0 neurons · 0 LLM tokens]',
+                ];
+            }
         }
 
         return null;
     }
 
     /**
-     * Build concise per-file descriptors (name + section headings + short preview) for batch reranking.
+     * Detect unmistakable customer anger / explicit escalation to a human agent.
+     */
+    private function isExplicitHumanHandoff(string $raw, string $norm): bool
+    {
+        // Direct request to speak with a human/manager or stop talking to bot
+        if (preg_match('/\b(?:gap quan ly|gap nhan vien(?:\s+that)?|gap nguoi that|chuyen nhan vien|goi nhan vien(?:\s+truc tiep)?|noi chuyen voi nguoi that|khong muon noi chuyen voi bot|dung tra loi tu dong|human manager|human agent|speak to a human|escalate me|real person)\b/u', $norm)) {
+            return true;
+        }
+
+        // Explicit complaint / strong dissatisfaction (excluding polite factual questions like "chính sách hoàn tiền thế nào?")
+        $hasAngerOrComplaint = (bool) preg_match('/\b(?:khieu nai|qua te|te qua|buc minh|tuc gian|qua that vong|lam an kieu gi|doi hoan tien|very angry|terrible service|worst service)\b/u', $norm);
+        if (! $hasAngerOrComplaint) {
+            return false;
+        }
+
+        return ! preg_match('/\b(?:chinh sach|quy dinh|dieu kien|nhu the nao)\b/u', $norm);
+    }
+
+    /**
+     * Detect unmistakable off-topic requests (poems, math homework, weather, politics).
+     * Always paired with `! $hasKbOverlap && ! $hasClearBusinessCue` so domain KBs are never falsely blocked.
+     */
+    private function isClearOffTopicRequest(string $norm): bool
+    {
+        return (bool) preg_match(
+            '/\b(?:lam tho|viet tho|bai tho|sang tac tho|giai toan|giai giup bai toan|giai bai tap|phuong trinh bac|thoi tiet|mua hay nang|tong thong|thu tuong|chinh tri|xo so|ket qua xo so|tu vi|boi toan|write a poem|solve (?:this )?math|weather forecast|who is the president)\b/u',
+            $norm
+        );
+    }
+
+    /**
+     * Build concise per-file descriptors (name + section headings + short preview) with full Vietnamese diacritics.
      * Pre-narrows via 0ms BM25 when a tenant has more files than `fast_router_max_batch_files`.
      *
      * @param  list<array{source: string, title: string, content: string}>  $chunks
@@ -440,7 +416,6 @@ class SatekFastRouterService
             return $descriptors;
         }
 
-        // Pre-narrow huge file catalogs (> maxFiles) using 0ms BM25
         $scored = [];
         foreach ($descriptors as $source => $desc) {
             $scored[] = [
@@ -460,10 +435,11 @@ class SatekFastRouterService
     }
 
     /**
-     * Select up to `fast_router_max_batch_qna` Q&A questions matching the user's language for 1-call batch scoring.
+     * Select up to `fast_router_max_batch_qna` Q&A descriptors (Q + short Answer preview) matching the user's language.
+     * Enriching Q with the leading answer sentence dramatically improves semantic paraphrase recall on `bge-reranker-base`.
      *
      * @param  list<array{question: string, answer: string}>  $qnaItems
-     * @return array<int, string> Map of [original qna index => question text]
+     * @return array<int, string> Map of [original qna index => enriched Q+A descriptor]
      */
     private function selectBatchQnaCandidates(array $qnaItems, string $query, string $expectedLang = 'vi'): array
     {
@@ -482,8 +458,11 @@ class SatekFastRouterService
             if ($this->guard->detectLanguage($a) !== $expectedLang) {
                 continue;
             }
+
+            $shortA = mb_substr(trim(preg_replace('/\s+/u', ' ', $a) ?? $a), 0, 150, 'UTF-8');
             $eligible[$idx] = [
-                'question' => mb_substr($q, 0, 260, 'UTF-8'),
+                'descriptor' => mb_substr("Q: {$q} | A: {$shortA}", 0, 320, 'UTF-8'),
+                'question' => $q,
                 'answer' => $a,
             ];
         }
@@ -494,14 +473,14 @@ class SatekFastRouterService
 
         $maxQna = max(3, (int) config('cloudflare.fast_router_max_batch_qna', 18));
         if (count($eligible) <= $maxQna) {
-            return array_map(static fn (array $row): string => $row['question'], $eligible);
+            return array_map(static fn (array $row): string => $row['descriptor'], $eligible);
         }
 
         $scored = [];
         foreach ($eligible as $idx => $row) {
             $scored[] = [
                 'idx' => $idx,
-                'question' => $row['question'],
+                'descriptor' => $row['descriptor'],
                 'score' => $this->text->scoreDocument($query, $row['answer'], $row['question']),
             ];
         }
@@ -509,7 +488,7 @@ class SatekFastRouterService
 
         $top = [];
         foreach (array_slice($scored, 0, $maxQna) as $row) {
-            $top[$row['idx']] = $row['question'];
+            $top[$row['idx']] = $row['descriptor'];
         }
 
         return $top;
@@ -527,9 +506,15 @@ class SatekFastRouterService
             return false;
         }
 
+        $genericWords = [
+            'ben', 'nha', 'nhe', 'nhieu', 'hay', 'nao', 'mot', 'hai', 'cau', 'bai',
+            'lam', 'viet', 'giup', 'voi', 'cam', 'on', 'ten', 'sdt', 'dien', 'thoai',
+            'hom', 'nay', 'vua', 'roi', 'may', 'gio', 'luc', 'khi', 'cua', 'cho',
+        ];
+
         $queryTokens = array_values(array_filter(
             $this->text->tokenize($query, true),
-            static fn (string $t): bool => strlen($t) >= 3 && ! in_array($t, ['ben', 'nha', 'nhe', 'nhieu', 'hay', 'nao', 'mot', 'hai', 'cau', 'bai', 'lam', 'viet', 'giup', 'voi'], true)
+            static fn (string $t): bool => strlen($t) >= 3 && ! in_array($t, $genericWords, true)
         ));
 
         if ($queryTokens === []) {
@@ -555,20 +540,16 @@ class SatekFastRouterService
 
     private function hasClearBusinessInquiryCue(string $text): bool
     {
+        $low = mb_strtolower($text, 'UTF-8');
         $norm = $this->text->normalizeForSearch($text);
 
-        return (bool) preg_match(
-            '/\b(?:gia|bang gia|bao gia|chi phi|goi|dich vu|san pham|tu van|mua|dang ky|thue|web|website|vps|hosting|domain|ten mien|email|ssl|bao hanh|ho tro|chinh sach|thanh toan|hoa don|khuyen mai|uu dai|price|pricing|cost|quote|service|services|product|package|plan|build|buy|website|hosting|domain|support)\b/u',
-            $norm
-        );
-    }
-
-    private function hasComplaintOrHandoffCue(string $text): bool
-    {
-        $norm = $this->text->normalizeForSearch($text);
+        // Diacritic-sensitive check for Vietnamese homographs ("mua" buy vs "mưa" rain, "bán" sell vs "bạn" you)
+        if (preg_match('/\b(?:mua|bán\s+hàng|có\s+bán|giá\s+bán|giá\s+gói|giá\s+thuê)\b/u', $low)) {
+            return true;
+        }
 
         return (bool) preg_match(
-            '/\b(?:khieu nai|buc minh|tuc gian|qua te|lam an|lua dao|gap nhan vien|gap quan ly|nguoi that|nguoi truc tiep|chuyen nhan vien|hoan tien|that vong|complaint|angry|scam|terrible|human|agent|manager|escalate|refund)\b/u',
+            '/\b(?:bang gia|bao gia|chi phi|goi|dich vu|san pham|tu van|dang ky|thue|web|website|vps|hosting|domain|ten mien|email|ssl|bao hanh|ho tro|chinh sach|thanh toan|hoa don|khuyen mai|uu dai|ban hang|co ban|gia bao nhieu|gia sao|may tien|price|pricing|cost|quote|service|services|product|package|plan|build|buy|support)\b/u',
             $norm
         );
     }
