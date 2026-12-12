@@ -10,6 +10,7 @@ use App\Services\LocalAi\LocalGatewayService;
 use App\Services\Satek\SatekChatGuardService;
 use App\Services\Satek\SatekCloudRagService;
 use App\Services\Satek\SatekFaqCacheService;
+use App\Services\Satek\SatekFastRouterService;
 use App\Services\Satek\SatekHallucinationGuardService;
 use Illuminate\Http\Client\ConnectionException;
 use Throwable;
@@ -25,6 +26,7 @@ class CfGatewayService
         private readonly SatekCloudRagService $cloudRag,
         private readonly SatekFaqCacheService $faqCache,
         private readonly SatekHallucinationGuardService $hallucinationGuard,
+        private readonly SatekFastRouterService $fastRouter,
     ) {}
 
     /**
@@ -125,13 +127,15 @@ class CfGatewayService
                 $cachedContent = is_string($cachedBody['choices'][0]['message']['content'] ?? null)
                     ? $cachedBody['choices'][0]['message']['content']
                     : null;
+                $matchType = (string) ($cached['match_type'] ?? 'exact');
+                $cacheKeyLabel = $matchType === 'semantic' ? 'cache:faq_semantic' : 'cache:faq';
 
                 $this->recordLog(
                     $user,
                     $widgetClient,
                     $tokenName,
                     null,
-                    'cache:faq',
+                    $cacheKeyLabel,
                     $resolvedModel,
                     200,
                     is_array($cachedBody['usage'] ?? null) ? $cachedBody['usage'] : null,
@@ -139,14 +143,14 @@ class CfGatewayService
                     null,
                     $requestMessages,
                     $cachedContent,
-                    "FAQ cache hit #{$cached['cache_id']} (similarity: {$cached['similarity']})"
+                    "FAQ cache hit ({$matchType}) #{$cached['cache_id']} (similarity: {$cached['similarity']})"
                 );
 
                 return [
                     'ok' => true,
                     'status' => 200,
                     'data' => $cachedBody,
-                    'key_name' => 'cache:faq',
+                    'key_name' => $cacheKeyLabel,
                 ];
             }
 
@@ -184,6 +188,45 @@ class CfGatewayService
             }
         }
 
+        $gatekeeperHints = [];
+        if ($satekCtx['is_satek']) {
+            // 4. Unified 1-Call Batch Gatekeeper & Zero-LLM Fast Router (0ms PHP + @cf/baai/bge-reranker-base)
+            $routeStart = hrtime(true);
+            $gatekeeperHints = $this->fastRouter->evaluate($payload, $satekCtx);
+
+            if (! empty($gatekeeperHints['handled']) && is_array($gatekeeperHints['body'] ?? null)) {
+                $routeDurationMs = max(1, $this->elapsedMs($routeStart));
+                $routeKey = (string) ($gatekeeperHints['route_key'] ?? 'router:fast');
+                $routeBody = $gatekeeperHints['body'];
+                $routeContent = is_string($routeBody['choices'][0]['message']['content'] ?? null)
+                    ? $routeBody['choices'][0]['message']['content']
+                    : null;
+
+                $this->recordLog(
+                    $user,
+                    $widgetClient,
+                    $tokenName,
+                    null,
+                    $routeKey,
+                    $resolvedModel,
+                    200,
+                    is_array($routeBody['usage'] ?? null) ? $routeBody['usage'] : null,
+                    $routeDurationMs,
+                    null,
+                    $requestMessages,
+                    $routeContent,
+                    is_string($gatekeeperHints['reason'] ?? null) ? $gatekeeperHints['reason'] : null
+                );
+
+                return [
+                    'ok' => true,
+                    'status' => 200,
+                    'data' => $routeBody,
+                    'key_name' => $routeKey,
+                ];
+            }
+        }
+
         $upstreamPayload = $payload;
         $ragMeta = [
             'compressed' => false,
@@ -192,9 +235,10 @@ class CfGatewayService
             'compressed_tokens' => 0,
             'selected_chunks' => 0,
             'selected_qna' => 0,
+            'pruned_files' => null,
         ];
         if ($satekCtx['is_satek']) {
-            $ragMeta = $this->cloudRag->compressPayload($upstreamPayload, $satekCtx);
+            $ragMeta = $this->cloudRag->compressPayload($upstreamPayload, $satekCtx, $gatekeeperHints);
             $upstreamPayload = $this->satekGuard->preProcessPayload($ragMeta['payload'], $satekCtx);
         }
 
@@ -353,7 +397,8 @@ class CfGatewayService
 
                 $diagNotes = [];
                 if ($ragMeta['compressed']) {
-                    $diagNotes[] = "[CloudRAG {$ragMeta['mode']} {$ragMeta['original_tokens']}→{$ragMeta['compressed_tokens']} tok · {$ragMeta['selected_chunks']} chunks · {$ragMeta['selected_qna']} Q&A]";
+                    $fileNote = ! empty($ragMeta['pruned_files']) ? " · files {$ragMeta['pruned_files']}" : '';
+                    $diagNotes[] = "[CloudRAG {$ragMeta['mode']}{$fileNote} {$ragMeta['original_tokens']}→{$ragMeta['compressed_tokens']} tok · {$ragMeta['selected_chunks']} chunks · {$ragMeta['selected_qna']} Q&A]";
                 }
                 if ($hallucinationNote !== null) {
                     $diagNotes[] = $hallucinationNote;

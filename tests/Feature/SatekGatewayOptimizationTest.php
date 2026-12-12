@@ -173,7 +173,7 @@ EOT;
         ], JSON_UNESCAPED_UNICODE);
 
         Http::fake([
-            '*' => Http::sequence()
+            '*/chat/completions' => Http::sequence()
                 ->push([
                     'id' => 'chatcmpl-lead',
                     'object' => 'chat.completion',
@@ -195,6 +195,7 @@ EOT;
                     ])], 'finish_reason' => 'stop']],
                     'usage' => ['prompt_tokens' => 200, 'completion_tokens' => 60, 'total_tokens' => 260],
                 ], 200),
+            '*/ai/run/@cf/baai/bge-reranker-base' => Http::response(['result' => ['response' => []], 'success' => true], 200),
         ]);
 
         $res1 = $this->postJson('/api/v1/chat/completions', [
@@ -334,7 +335,11 @@ EOT;
         ]);
 
         $upstreamCalls = 0;
-        Http::fake(function () use (&$upstreamCalls) {
+        Http::fake(function (Request $request) use (&$upstreamCalls) {
+            if (str_contains($request->url(), '/ai/run/@cf/baai/bge-reranker-base')) {
+                return Http::response(['result' => ['response' => []], 'success' => true], 200);
+            }
+
             $upstreamCalls++;
 
             return Http::response([

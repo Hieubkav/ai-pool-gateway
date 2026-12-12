@@ -14,14 +14,16 @@ class SatekCloudRagService
         private readonly SatekPromptParser $parser,
         private readonly VietnameseTextHelper $text,
         private readonly CloudflareEmbeddingService $embeddings,
+        private readonly CloudflareRerankerService $reranker,
     ) {}
 
     /**
      * Compress oversized Satek `<knowledge_base>` and `<qna_list>` blocks via Enterprise Hybrid RAG
-     * (Sparse BM25-IDF + Dense @cf/baai/bge-m3 merged with RRF + Multi-Topic Coverage).
+     * (File-Level Batch Pruning + Sparse BM25-IDF + Dense @cf/baai/bge-m3 + @cf/baai/bge-reranker-base merged with RRF).
      *
      * @param  array<string, mixed>  $payload
      * @param  array<string, mixed>  $ctx
+     * @param  array<string, mixed>  $gatekeeperHints
      * @return array{
      *     payload: array<string, mixed>,
      *     compressed: bool,
@@ -29,10 +31,11 @@ class SatekCloudRagService
      *     original_tokens: int,
      *     compressed_tokens: int,
      *     selected_chunks: int,
-     *     selected_qna: int
+     *     selected_qna: int,
+     *     pruned_files: ?string
      * }
      */
-    public function compressPayload(array $payload, array $ctx): array
+    public function compressPayload(array $payload, array $ctx, array $gatekeeperHints = []): array
     {
         $noop = [
             'payload' => $payload,
@@ -42,6 +45,7 @@ class SatekCloudRagService
             'compressed_tokens' => 0,
             'selected_chunks' => 0,
             'selected_qna' => 0,
+            'pruned_files' => null,
         ];
 
         if (! config('cloudflare.cloud_rag_enabled', true) || ! ($ctx['is_satek_structured'] ?? false)) {
@@ -142,20 +146,25 @@ class SatekCloudRagService
         $historyCount = max(0, count($messages) - 2);
         $maxChars = $historyCount >= 6 ? max(3600, $baseMaxChars - 600) : $baseMaxChars;
 
+        $qnaScoreHints = is_array($gatekeeperHints['qna_scores'] ?? null) ? $gatekeeperHints['qna_scores'] : [];
+        $fileScoreHints = is_array($gatekeeperHints['file_scores'] ?? null) ? $gatekeeperHints['file_scores'] : [];
+
         $selectedQna = $this->selectTopQna(
             $query,
             $index['qna_items'],
             $maxQna,
             $index['qna_idf'],
-            $index['qna_vocab']
+            $index['qna_vocab'],
+            $qnaScoreHints
         );
 
-        [$selectedChunks, $retrievalMode] = $this->selectTopChunksHybrid(
+        [$selectedChunks, $retrievalMode, $prunedFiles] = $this->selectTopChunksHybrid(
             $query,
             $latestUserOnly !== '' ? $latestUserOnly : $query,
             $index,
             $maxChunks,
-            $maxChars
+            $maxChars,
+            $fileScoreHints
         );
 
         $newSystemPrompt = $systemPrompt;
@@ -193,6 +202,7 @@ class SatekCloudRagService
             'compressed_tokens' => $compressedTotalTokens,
             'selected_chunks' => count($selectedChunks),
             'selected_qna' => count($selectedQna),
+            'pruned_files' => $prunedFiles,
         ];
     }
 
@@ -325,10 +335,17 @@ class SatekCloudRagService
      * @param  list<array{question: string, answer: string}>  $qnaItems
      * @param  array<string, float>  $idf
      * @param  list<string>  $vocab
+     * @param  array<int, float>  $qnaScoreHints
      * @return list<array{question: string, answer: string}>
      */
-    private function selectTopQna(string $query, array $qnaItems, int $limit, array $idf, array $vocab): array
-    {
+    private function selectTopQna(
+        string $query,
+        array $qnaItems,
+        int $limit,
+        array $idf,
+        array $vocab,
+        array $qnaScoreHints = [],
+    ): array {
         if ($qnaItems === [] || $query === '') {
             return [];
         }
@@ -345,8 +362,12 @@ class SatekCloudRagService
                     $maxScore = $s;
                 }
             }
-            if ($maxScore > 0.4) {
-                $bestScores[] = ['idx' => $idx, 'item' => $item, 'score' => $maxScore];
+
+            $semanticScore = is_numeric($qnaScoreHints[$idx] ?? null) ? (float) $qnaScoreHints[$idx] : 0.0;
+            $combined = $maxScore + ($semanticScore >= 0.45 ? ($semanticScore * 3.5) : 0.0);
+
+            if ($combined > 0.4) {
+                $bestScores[] = ['idx' => $idx, 'item' => $item, 'score' => $combined];
             }
         }
 
@@ -356,17 +377,24 @@ class SatekCloudRagService
     }
 
     /**
-     * Hybrid RRF + Multi-Topic + Authoritative Title-Owner Coverage selection across all chunks.
+     * Hybrid RRF + File-Level Batch Pruning + Cross-Encoder Rerank + Multi-Topic Coverage selection across chunks.
      *
      * @param  array<string, mixed>  $index
-     * @return array{0: list<array{source: string, title: string, content: string}>, 1: string}
+     * @param  array<string, float>  $fileScoreHints
+     * @return array{0: list<array{source: string, title: string, content: string}>, 1: string, 2: ?string}
      */
-    private function selectTopChunksHybrid(string $query, string $primaryUserQuery, array $index, int $limit, int $maxChars): array
-    {
+    private function selectTopChunksHybrid(
+        string $query,
+        string $primaryUserQuery,
+        array $index,
+        int $limit,
+        int $maxChars,
+        array $fileScoreHints = [],
+    ): array {
         /** @var list<array{source: string, title: string, content: string}> $chunks */
         $chunks = $index['chunks'];
         if ($chunks === []) {
-            return [[], 'sparse'];
+            return [[], 'sparse', null];
         }
 
         /** @var array<string, float> $idf */
@@ -381,12 +409,33 @@ class SatekCloudRagService
         $chunkCleanTitles = $index['chunk_clean_titles'];
 
         $subQueries = $this->decomposeQuery($query);
+
+        // Compute authoritative title-owner & rare-term anchors early so File-Level Pruning never drops dedicated service files
+        $titleOwnerTerms = $this->extractTitleOwnerTokens($primaryUserQuery, $index);
+        $rareTerms = $this->extractRareQueryTerms($primaryUserQuery, $idf, $vocab, max((int) $index['doc_count'], 1));
+        if ($titleOwnerTerms === [] && $rareTerms === [] && $query !== $primaryUserQuery) {
+            $titleOwnerTerms = $this->extractTitleOwnerTokens($query, $index);
+            $rareTerms = $this->extractRareQueryTerms($query, $idf, $vocab, max((int) $index['doc_count'], 1));
+        }
+        $mustCoverTerms = array_values(array_unique(array_merge($titleOwnerTerms, $rareTerms)));
+        $isMultiTopic = count($subQueries) >= 2 || count($mustCoverTerms) >= 2;
+
+        // 0. File-Level Batch Pruning using Gatekeeper file_scores (reduces noise & BGE-M3 calls on large multi-file KBs)
+        [$activeChunks, $activeTitles, $prunedFilesNote] = $this->applyFileLevelPruning(
+            $chunks,
+            $chunkCleanTitles,
+            $chunkTitleTokenSets,
+            $fileScoreHints,
+            $titleOwnerTerms,
+            count($subQueries) >= 2
+        );
+
         $rrfScores = [];
         $sparseRawScores = [];
         $subQueryTopIdx = [];
 
-        // 1. Sparse BM25-IDF ranking for full query
-        $fullSparse = $this->rankSparse($query, $chunks, $chunkCleanTitles, $idf, $vocab);
+        // 1. Sparse BM25-IDF ranking for full query (on active scoped chunks)
+        $fullSparse = $this->rankSparse($query, $activeChunks, $activeTitles, $idf, $vocab);
         foreach ($fullSparse as $rank => $row) {
             $idx = $row['idx'];
             $sparseRawScores[$idx] = max($sparseRawScores[$idx] ?? 0.0, $row['score']);
@@ -395,7 +444,7 @@ class SatekCloudRagService
 
         // 2. Sparse BM25-IDF ranking per sub-query (Multi-Topic boost)
         foreach ($subQueries as $sq) {
-            $sqRanked = $this->rankSparse($sq, $chunks, $chunkCleanTitles, $idf, $vocab);
+            $sqRanked = $this->rankSparse($sq, $activeChunks, $activeTitles, $idf, $vocab);
             if ($sqRanked !== []) {
                 $subQueryTopIdx[] = $sqRanked[0]['idx'];
             }
@@ -406,19 +455,25 @@ class SatekCloudRagService
             }
         }
 
-        // 3. Dense multilingual embedding (@cf/baai/bge-m3) ranking via RRF (auto-fallback if unavailable)
+        // 3. Dense multilingual embedding (@cf/baai/bge-m3) ranking via RRF (runs only on pruned active chunks)
         $mode = 'sparse';
         if ($query !== '' && $this->embeddings->isEnabled()) {
-            $chunkVectors = $this->embeddings->embedChunksWithCache($chunks);
+            $localToOrig = array_keys($activeChunks);
+            $activeChunkList = array_values($activeChunks);
+            $chunkVectors = $this->embeddings->embedChunksWithCache($activeChunkList);
             if ($chunkVectors !== []) {
                 $queryVector = $this->embeddings->embedQuery($query);
                 if ($queryVector !== null) {
                     $mode = 'hybrid';
                     $denseRanked = [];
-                    foreach ($chunkVectors as $idx => $vec) {
+                    foreach ($chunkVectors as $localIdx => $vec) {
+                        $origIdx = $localToOrig[$localIdx] ?? null;
+                        if ($origIdx === null) {
+                            continue;
+                        }
                         $sim = $this->embeddings->cosineSimilarity($queryVector, $vec);
                         if ($sim >= 0.30) {
-                            $denseRanked[] = ['idx' => $idx, 'sim' => $sim];
+                            $denseRanked[] = ['idx' => $origIdx, 'sim' => $sim];
                         }
                     }
                     usort($denseRanked, static fn (array $a, array $b): int => $b['sim'] <=> $a['sim']);
@@ -431,24 +486,56 @@ class SatekCloudRagService
             }
         }
 
+        // Include file-level prior gently into RRF for active chunks
+        if ($fileScoreHints !== []) {
+            foreach ($activeChunks as $idx => $chunk) {
+                $fScore = (float) ($fileScoreHints[$chunk['source']] ?? 0.0);
+                if ($fScore >= 0.35) {
+                    $rrfScores[$idx] = ($rrfScores[$idx] ?? 0.0) + ($fScore * 0.012);
+                }
+            }
+        }
+
         arsort($rrfScores);
         $orderedIds = array_keys($rrfScores);
 
-        // 4. Prioritize tokens from the user's ACTUAL latest message first (title-owner tokens + rare IDF terms)
-        $titleOwnerTerms = $this->extractTitleOwnerTokens($primaryUserQuery, $index);
-        $rareTerms = $this->extractRareQueryTerms($primaryUserQuery, $idf, $vocab, max((int) $index['doc_count'], 1));
-        if ($titleOwnerTerms === [] && $rareTerms === [] && $query !== $primaryUserQuery) {
-            $titleOwnerTerms = $this->extractTitleOwnerTokens($query, $index);
-            $rareTerms = $this->extractRareQueryTerms($query, $idf, $vocab, max((int) $index['doc_count'], 1));
+        // 3b. Cross-Encoder Chunk Rerank Fusion (@cf/baai/bge-reranker-base) when candidates exceed slot budget
+        if (
+            config('cloudflare.rag_reranker_enabled', true)
+            && $this->reranker->isEnabled()
+            && count($orderedIds) > $limit
+        ) {
+            $candBudget = max($limit + 2, (int) config('cloudflare.rag_reranker_candidates', 10));
+            $candIds = array_slice($orderedIds, 0, $candBudget);
+            $candTexts = [];
+            foreach ($candIds as $cIdx) {
+                $cTitle = $chunkCleanTitles[$cIdx] ?? $chunks[$cIdx]['title'];
+                $candTexts[] = "[{$cTitle}]\n{$chunks[$cIdx]['content']}";
+            }
+
+            $rerankQuery = $primaryUserQuery !== '' ? $primaryUserQuery : $query;
+            $reranked = $this->reranker->rerank($rerankQuery, $candTexts, count($candIds));
+
+            if ($reranked['results'] !== []) {
+                $mode .= '+rerank';
+                foreach ($reranked['results'] as $rank => $row) {
+                    $cIdx = $candIds[$row['id']] ?? null;
+                    if ($cIdx === null) {
+                        continue;
+                    }
+                    $bonus = $row['score'] >= 0.70 ? 0.008 : 0.0;
+                    $rrfScores[$cIdx] = ($rrfScores[$cIdx] ?? 0.0) + (1.40 / (self::RRF_K + ($rank + 1))) + $bonus;
+                }
+                arsort($rrfScores);
+                $orderedIds = array_keys($rrfScores);
+            }
         }
-        $mustCoverTerms = array_values(array_unique(array_merge($titleOwnerTerms, $rareTerms)));
 
         // 5. Build guaranteed seed picks: title-owner / rare-term anchors + sub-query winners
         $pickedIds = [];
         $usedChars = 0;
         $perFileCounts = [];
 
-        $isMultiTopic = count($subQueries) >= 2 || count($mustCoverTerms) >= 2;
         $maxPerFile = $isMultiTopic ? max(2, (int) ceil($limit / 2)) : $limit;
 
         $tryAdd = function (int $idx, bool $force = false) use (
@@ -487,7 +574,7 @@ class SatekCloudRagService
         // 5a. Guarantee authoritative title-owner / rare-term chunks FIRST so overview pages never starve dedicated service files
         foreach ($mustCoverTerms as $term) {
             $hasTitleOwnerInCorpus = false;
-            foreach ($chunks as $idx => $chunk) {
+            foreach ($activeChunks as $idx => $chunk) {
                 if (isset($chunkTitleTokenSets[$idx][$term])) {
                     $hasTitleOwnerInCorpus = true;
                     break;
@@ -507,7 +594,7 @@ class SatekCloudRagService
 
             $bestForTerm = null;
             $bestScore = -1.0;
-            foreach ($chunks as $idx => $chunk) {
+            foreach ($activeChunks as $idx => $chunk) {
                 $inTitle = isset($chunkTitleTokenSets[$idx][$term]);
                 $inBody = isset($chunkTokenSets[$idx][$term]);
                 if ($hasTitleOwnerInCorpus ? ! $inTitle : ! $inBody) {
@@ -554,7 +641,100 @@ class SatekCloudRagService
 
         $pickedChunks = array_map(static fn (int $idx): array => $chunks[$idx], $pickedIds);
 
-        return [$pickedChunks, $mode];
+        return [$pickedChunks, $mode, $prunedFilesNote];
+    }
+
+    /**
+     * Prune multi-file KB down to Top K winning files from the 1-Call Batch Gatekeeper while preserving
+     * any file matching authoritative title-owner / rare-term anchors. Auto-falls back to full corpus
+     * when no file meets the confidence threshold.
+     *
+     * @param  list<array{source: string, title: string, content: string}>  $chunks
+     * @param  array<int, string>  $chunkCleanTitles
+     * @param  array<int, array<string, int>>  $chunkTitleTokenSets
+     * @param  array<string, float>  $fileScoreHints
+     * @param  list<string>  $mustCoverTerms
+     * @return array{0: array<int, array{source: string, title: string, content: string}>, 1: array<int, string>, 2: ?string}
+     */
+    private function applyFileLevelPruning(
+        array $chunks,
+        array $chunkCleanTitles,
+        array $chunkTitleTokenSets,
+        array $fileScoreHints,
+        array $mustCoverTerms,
+        bool $isMultiTopic,
+    ): array {
+        if (! config('cloudflare.rag_file_pruning_enabled', true) || $fileScoreHints === []) {
+            return [$chunks, $chunkCleanTitles, null];
+        }
+
+        $allSources = [];
+        foreach ($chunks as $chunk) {
+            $src = (string) ($chunk['source'] ?? '');
+            if ($src !== '') {
+                $allSources[$src] = true;
+            }
+        }
+
+        $totalFiles = count($allSources);
+        $baseMaxFiles = max(2, (int) config('cloudflare.rag_file_pruning_max_files', 3));
+        $maxFiles = $isMultiTopic ? ($baseMaxFiles + 1) : $baseMaxFiles;
+
+        if ($totalFiles <= $maxFiles) {
+            return [$chunks, $chunkCleanTitles, null];
+        }
+
+        $minScore = max(0.05, min(0.95, (float) config('cloudflare.rag_file_pruning_min_score', 0.35)));
+        arsort($fileScoreHints);
+        $topScore = (float) reset($fileScoreHints);
+
+        // Safety fallback: if no file is confident (e.g., broad overview query), search full corpus
+        if ($topScore < $minScore) {
+            return [$chunks, $chunkCleanTitles, null];
+        }
+
+        $allowedSources = [];
+        foreach ($fileScoreHints as $source => $score) {
+            if (! isset($allSources[$source]) || $score < $minScore) {
+                continue;
+            }
+            $allowedSources[$source] = true;
+            if (count($allowedSources) >= $maxFiles) {
+                break;
+            }
+        }
+
+        // Anchor safety: always preserve files whose titles own any must-cover query term
+        foreach ($mustCoverTerms as $term) {
+            foreach ($chunks as $idx => $chunk) {
+                if (isset($chunkTitleTokenSets[$idx][$term])) {
+                    $src = (string) ($chunk['source'] ?? '');
+                    if ($src !== '') {
+                        $allowedSources[$src] = true;
+                    }
+                }
+            }
+        }
+
+        if ($allowedSources === [] || count($allowedSources) >= $totalFiles) {
+            return [$chunks, $chunkCleanTitles, null];
+        }
+
+        $prunedChunks = [];
+        $prunedTitles = [];
+        foreach ($chunks as $idx => $chunk) {
+            $src = (string) ($chunk['source'] ?? '');
+            if (isset($allowedSources[$src])) {
+                $prunedChunks[$idx] = $chunk;
+                $prunedTitles[$idx] = $chunkCleanTitles[$idx] ?? $chunk['title'];
+            }
+        }
+
+        if ($prunedChunks === []) {
+            return [$chunks, $chunkCleanTitles, null];
+        }
+
+        return [$prunedChunks, $prunedTitles, count($allowedSources).'/'.$totalFiles];
     }
 
     /**
@@ -583,12 +763,17 @@ class SatekCloudRagService
         }
 
         // Ignore generic boilerplate title words (e.g. "dich", "vu", "bang", "gia", "satek", "01", "02")
-        $genericTitleNoise = ['dich', 'vu', 'bang', 'gia', 'tong', 'quan', 'chi', 'tiet', 'thong', 'tin', 'chinh', 'sach', 'quy', 'dinh', 'goi', 'satek', 'vn', 'com', 'nhom'];
+        $genericTitleNoise = ['dich', 'vu', 'bang', 'gia', 'tong', 'quan', 'chi', 'tiet', 'thong', 'tin', 'chinh', 'sach', 'quy', 'dinh', 'goi', 'satek', 'vn', 'com', 'nhom', 'bao', 'nhieu', 'thue', 'mua', 'ban', 'sao', 'ben'];
         $tokens = $this->text->tokenize($query, true);
         $matched = [];
 
         foreach ($tokens as $tok) {
-            $resolved = isset($titleDf[$tok]) ? $tok : ($this->text->fuzzyResolveToken($tok, $vocab) ?? $tok);
+            if (in_array($tok, $genericTitleNoise, true) || ctype_digit($tok)) {
+                continue;
+            }
+            $resolved = isset($titleDf[$tok])
+                ? $tok
+                : (strlen($tok) >= 4 ? ($this->text->fuzzyResolveToken($tok, $vocab) ?? $tok) : $tok);
             if (! isset($titleDf[$resolved]) || ctype_digit($resolved) || in_array($resolved, $genericTitleNoise, true)) {
                 continue;
             }

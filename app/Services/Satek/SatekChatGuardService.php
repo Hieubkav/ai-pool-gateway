@@ -746,7 +746,7 @@ class SatekChatGuardService
         ];
     }
 
-    private function extractPrimaryContactHint(string $systemPrompt): ?string
+    public function extractPrimaryContactHint(string $systemPrompt): ?string
     {
         if (trim($systemPrompt) === '') {
             return null;

@@ -115,6 +115,54 @@ return [
 
     'embedding_timeout' => (int) env('CF_AI_EMBEDDING_TIMEOUT', 4),
 
+    // Cross-Encoder Reranker (@cf/baai/bge-reranker-base: 283 neurons / 1M input tokens)
+    'reranker_enabled' => filter_var(env('CF_AI_RERANKER_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'reranker_model' => env('CF_AI_RERANKER_MODEL', '@cf/baai/bge-reranker-base'),
+
+    'reranker_timeout' => (int) env('CF_AI_RERANKER_TIMEOUT', 2),
+
+    // Unified 1-Call Batch Gatekeeper & Zero-LLM Fast Router
+    'fast_router_enabled' => filter_var(env('CF_AI_FAST_ROUTER_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'fast_router_chitchat_enabled' => filter_var(env('CF_AI_FAST_ROUTER_CHITCHAT_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'fast_router_lead_only_enabled' => filter_var(env('CF_AI_FAST_ROUTER_LEAD_ONLY_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'fast_router_qna_direct_enabled' => filter_var(env('CF_AI_FAST_ROUTER_QNA_DIRECT_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'fast_router_offtopic_enabled' => filter_var(env('CF_AI_FAST_ROUTER_OFFTOPIC_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'fast_router_handoff_enabled' => filter_var(env('CF_AI_FAST_ROUTER_HANDOFF_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'fast_router_qna_threshold' => (float) env('CF_AI_FAST_ROUTER_QNA_THRESHOLD', 0.88),
+
+    'fast_router_qna_margin' => (float) env('CF_AI_FAST_ROUTER_QNA_MARGIN', 0.12),
+
+    'fast_router_intent_threshold' => (float) env('CF_AI_FAST_ROUTER_INTENT_THRESHOLD', 0.86),
+
+    'fast_router_intent_margin' => (float) env('CF_AI_FAST_ROUTER_INTENT_MARGIN', 0.25),
+
+    'fast_router_max_batch_files' => (int) env('CF_AI_FAST_ROUTER_MAX_BATCH_FILES', 25),
+
+    'fast_router_max_batch_qna' => (int) env('CF_AI_FAST_ROUTER_MAX_BATCH_QNA', 18),
+
+    // File-Level Pruning & Chunk-Level Cross-Encoder Reranking inside Cloud RAG
+    'rag_file_pruning_enabled' => filter_var(env('CF_AI_RAG_FILE_PRUNING_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'rag_file_pruning_max_files' => (int) env('CF_AI_RAG_FILE_PRUNING_MAX_FILES', 3),
+
+    'rag_file_pruning_min_score' => (float) env('CF_AI_RAG_FILE_PRUNING_MIN_SCORE', 0.35),
+
+    'rag_reranker_enabled' => filter_var(env('CF_AI_RAG_RERANKER_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'rag_reranker_candidates' => (int) env('CF_AI_RAG_RERANKER_CANDIDATES', 10),
+
+    // Semantic FAQ Cache Promotion (Gray-zone token similarity 0.45..minSimilarity)
+    'faq_cache_reranker_enabled' => filter_var(env('CF_AI_FAQ_CACHE_RERANKER_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'faq_cache_reranker_threshold' => (float) env('CF_AI_FAQ_CACHE_RERANKER_THRESHOLD', 0.86),
+
     'hallucination_guard_enabled' => filter_var(env('CF_AI_HALLUCINATION_GUARD_ENABLED', true), FILTER_VALIDATE_BOOL),
 
     'hallucination_auto_repair' => filter_var(env('CF_AI_HALLUCINATION_AUTO_REPAIR', true), FILTER_VALIDATE_BOOL),

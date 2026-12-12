@@ -24,6 +24,7 @@ class SatekFaqCacheService
         private readonly SatekChatGuardService $guard,
         private readonly SatekCloudRagService $cloudRag,
         private readonly SatekHallucinationGuardService $hallucinationGuard,
+        private readonly CloudflareRerankerService $reranker,
     ) {}
 
     /**
@@ -117,6 +118,8 @@ class SatekFaqCacheService
 
             $matched = $exact;
             $bestScore = $exact ? 1.0 : 0.0;
+            $matchType = $exact ? 'exact' : 'token';
+            $rerankNeurons = 0.0;
 
             // 2. Strict similarity scan across recent/popular FAQs for same kb_hash + language
             if (! $matched) {
@@ -130,6 +133,9 @@ class SatekFaqCacheService
                     ->orderByDesc('id')
                     ->limit(200)
                     ->get();
+
+                $grayZone = [];
+                $grayFloor = $queryEntities !== [] ? 0.22 : 0.40;
 
                 foreach ($candidates as $candidate) {
                     $candTokens = is_array($candidate->question_tokens) ? $candidate->question_tokens : [];
@@ -147,6 +153,36 @@ class SatekFaqCacheService
                     if ($score >= $minSimilarity && $score > $bestScore) {
                         $bestScore = $score;
                         $matched = $candidate;
+                        $matchType = 'token';
+                    } elseif ($score >= $grayFloor && $score < $minSimilarity) {
+                        $grayZone[] = [
+                            'model' => $candidate,
+                            'question' => (string) $candidate->question_raw,
+                            'token_score' => $score,
+                        ];
+                    }
+                }
+
+                // 2b. Semantic FAQ Cache promotion via @cf/baai/bge-reranker-base for paraphrased gray-zone candidates
+                if (
+                    ! $matched
+                    && $grayZone !== []
+                    && config('cloudflare.faq_cache_reranker_enabled', true)
+                    && $this->reranker->isEnabled()
+                ) {
+                    usort($grayZone, static fn (array $a, array $b): int => $b['token_score'] <=> $a['token_score']);
+                    $topGray = array_slice($grayZone, 0, 5);
+                    $grayQuestions = array_map(static fn (array $row): string => $row['question'], $topGray);
+
+                    $reranked = $this->reranker->rerank($question, $grayQuestions, 1);
+                    $rerankNeurons = $reranked['neurons'];
+                    $topHit = $reranked['results'][0] ?? null;
+                    $rerankThreshold = max(0.5, min(1.0, (float) config('cloudflare.faq_cache_reranker_threshold', 0.86)));
+
+                    if (is_array($topHit) && $topHit['score'] >= $rerankThreshold && isset($topGray[$topHit['id']])) {
+                        $matched = $topGray[$topHit['id']]['model'];
+                        $bestScore = $topHit['score'];
+                        $matchType = 'semantic';
                     }
                 }
             }
@@ -200,6 +236,7 @@ class SatekFaqCacheService
             return [
                 'cache_id' => $matched->id,
                 'similarity' => round($bestScore, 4),
+                'match_type' => $matchType,
                 'body' => [
                     'id' => 'chatcmpl-faq-cache-'.$matched->id.'-'.bin2hex(random_bytes(4)),
                     'object' => 'chat.completion',
@@ -219,7 +256,7 @@ class SatekFaqCacheService
                         'prompt_tokens' => 0,
                         'completion_tokens' => 0,
                         'total_tokens' => 0,
-                        'neurons' => 0.0,
+                        'neurons' => round($rerankNeurons, 4),
                     ],
                 ],
             ];
