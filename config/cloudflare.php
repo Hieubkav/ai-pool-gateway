@@ -83,7 +83,7 @@ return [
 
     'timeout' => (int) env('CF_AI_TIMEOUT', 60),
 
-    'max_retries' => (int) env('CF_AI_MAX_RETRIES', 3),
+    'max_retries' => (int) env('CF_AI_MAX_RETRIES', 5),
 
     'cooldown_seconds' => (int) env('CF_AI_COOLDOWN_SECONDS', 60),
 

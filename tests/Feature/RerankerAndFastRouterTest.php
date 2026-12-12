@@ -474,11 +474,13 @@ EOT;
             ], 200);
         });
 
-        // 1. Off-topic poem, math, and weather requests -> router:offtopic (0 LLM calls)
+        // 1. Off-topic poem, math, weather, politics, and lottery requests -> router:offtopic (0 LLM calls)
         foreach ([
             'Làm giúp tôi một bài thơ tình yêu 4 câu đi',
             'Giải giúp bài toán phương trình bậc hai x^2 - 5x + 6 = 0',
             'Hôm nay thời tiết Hà Nội mưa hay nắng vậy bạn?',
+            'Ai là tổng thống Mỹ nhiệm kỳ vừa rồi vậy?',
+            'Xem kết quả xổ số miền Bắc hôm nay giúp tôi',
         ] as $offMsg) {
             $this->postJson('/api/v1/chat/completions', [
                 'model' => 'default',

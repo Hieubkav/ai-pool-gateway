@@ -306,21 +306,21 @@ class SatekFastRouterService
             }
         }
 
-        // 5. Unmistakable Off-Topic (poems, math homework, weather, politics — guarded by 0 KB high-IDF entities & 0 business cue)
+        // 5. Unmistakable Off-Topic (poems, math homework, weather, politics, lottery)
+        // Guarded by phrase-level KB check (never tripped by single-word collisions like "miền Bắc" vs "tên miền")
         if (
             config('cloudflare.fast_router_offtopic_enabled', true)
             && ! $hasClearBusinessCue
             && ! $hasExtractedLead
             && $len <= 140
-            && $this->isClearOffTopicRequest($norm)
         ) {
-            $kbEntities = $this->cloudRag->extractHighIdfEntities($latest, $ctx);
-            if ($kbEntities === []) {
+            $offTopicCategory = $this->detectClearOffTopicCategory($norm);
+            if ($offTopicCategory !== null && ! $this->kbCoversOffTopicCategory($offTopicCategory, $ctx)) {
                 return [
                     'handled' => true,
                     'route_key' => 'router:offtopic',
                     'body' => $this->buildRoutedBody($ctx, $payload, $this->buildOfftopicReply($ctx), 'offtopic', 'Từ chối yêu cầu ngoài phạm vi', 0.0),
-                    'reason' => '[FastRouter router:offtopic deterministic 0ms · 0 neurons · 0 LLM tokens]',
+                    'reason' => "[FastRouter router:offtopic ({$offTopicCategory}) deterministic 0ms · 0 neurons · 0 LLM tokens]",
                 ];
             }
         }
@@ -348,15 +348,51 @@ class SatekFastRouterService
     }
 
     /**
-     * Detect unmistakable off-topic requests (poems, math homework, weather, politics).
-     * Always paired with `! $hasKbOverlap && ! $hasClearBusinessCue` so domain KBs are never falsely blocked.
+     * Detect unmistakable off-topic category (poems, math homework, weather, politics, lottery/astrology).
+     * Paired with `kbCoversOffTopicCategory()` so a tutoring/weather/astrology tenant is never falsely blocked,
+     * while avoiding single-word collisions like "miền Bắc" vs "tên miền" or "kết quả" vs "cam kết".
      */
-    private function isClearOffTopicRequest(string $norm): bool
+    private function detectClearOffTopicCategory(string $norm): ?string
     {
-        return (bool) preg_match(
-            '/\b(?:lam tho|viet tho|bai tho|sang tac tho|giai toan|giai giup bai toan|giai bai tap|phuong trinh bac|thoi tiet|mua hay nang|tong thong|thu tuong|chinh tri|xo so|ket qua xo so|tu vi|boi toan|write a poem|solve (?:this )?math|weather forecast|who is the president)\b/u',
-            $norm
-        );
+        $patterns = [
+            'poetry' => '/\b(?:lam tho|viet tho|bai tho|sang tac tho|tho luc bat|write a poem)\b/u',
+            'math' => '/\b(?:giai toan|giai giup bai toan|giai bai tap|phuong trinh bac|solve (?:this )?math)\b/u',
+            'weather' => '/\b(?:thoi tiet|mua hay nang|du bao thoi tiet|weather forecast)\b/u',
+            'politics' => '/\b(?:tong thong|thu tuong|chinh tri|who is the president)\b/u',
+            'lottery' => '/\b(?:xo so|ket qua xo so|tu vi|boi toan)\b/u',
+        ];
+
+        foreach ($patterns as $category => $regex) {
+            if (preg_match($regex, $norm)) {
+                return $category;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Check whether the tenant's KB genuinely covers that off-topic domain (e.g., math tutoring or weather API).
+     *
+     * @param  array<string, mixed>  $ctx
+     */
+    private function kbCoversOffTopicCategory(string $category, array $ctx): bool
+    {
+        $systemPrompt = (string) ($ctx['parsed']['system_prompt'] ?? '');
+        if ($systemPrompt === '') {
+            return false;
+        }
+
+        $kbNorm = $this->text->normalizeForSearch($systemPrompt);
+
+        return match ($category) {
+            'poetry' => (bool) preg_match('/\b(?:lam tho|bai tho|sang tac tho|van hoc)\b/u', $kbNorm),
+            'math' => (bool) preg_match('/\b(?:giai toan|phuong trinh|gia su toan|luyen thi toan)\b/u', $kbNorm),
+            'weather' => (bool) preg_match('/\b(?:du bao thoi tiet|thoi tiet|weather api)\b/u', $kbNorm),
+            'politics' => (bool) preg_match('/\b(?:tong thong|chinh tri|bau cu)\b/u', $kbNorm),
+            'lottery' => (bool) preg_match('/\b(?:xo so|tu vi|phong thuy|boi toan)\b/u', $kbNorm),
+            default => false,
+        };
     }
 
     /**
