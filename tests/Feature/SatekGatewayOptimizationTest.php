@@ -990,4 +990,85 @@ EOT;
         $this->assertStringNotContainsString('Họ tên', $reply);
         $this->assertStringContainsString('SĐT', $reply);
     }
+
+    public function test_fallback_system2_escalation_prefers_fast_groq_over_lower_usage_cloudflare(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.env_keys' => [
+                ['provider' => 'cloudflare', 'name' => 'KEY1', 'account_id' => '11111111111111111111111111111111', 'api_token' => 'cf-fast-fallback'],
+                ['provider' => 'groq', 'name' => 'GROQ1', 'account_id' => 'groq', 'api_token' => 'gsk-fast-fallback'],
+            ],
+            'cloudflare.adaptive_model_routing_enabled' => true,
+        ]);
+
+        // Give GROQ1 50% token usage on 120b so normal smart_balance picks KEY1 (0%) first,
+        // while verifying fallback_system2 escalation prioritizes fast GROQ1 (120b) over CF!
+        $pool = app(\App\Services\Cloudflare\CfKeyPoolService::class);
+        $groqKey = $pool->allKeys()->first(fn ($k) => $k->name === 'GROQ1');
+        $pool->recordProviderUsage(
+            $groqKey,
+            new \Illuminate\Http\Client\Response(new \GuzzleHttp\Psr7\Response(200, [
+                'x-ratelimit-remaining-requests' => '950',
+                'x-ratelimit-remaining-tokens' => '7500',
+            ])),
+            ['total_tokens' => 100000],
+            'openai/gpt-oss-120b',
+        );
+
+        Http::fake([
+            'https://api.groq.com/openai/v1/chat/completions' => Http::sequence()
+                ->push([
+                    'error' => [
+                        'message' => 'Failed to generate JSON.',
+                        'type' => 'invalid_request_error',
+                        'code' => 'json_validate_failed',
+                    ],
+                ], 400)
+                ->push([
+                    'id' => 'chatcmpl-fast-groq-120b',
+                    'object' => 'chat.completion',
+                    'created' => time(),
+                    'model' => 'openai/gpt-oss-120b',
+                    'choices' => [[
+                        'index' => 0,
+                        'message' => [
+                            'role' => 'assistant',
+                            'content' => json_encode([
+                                'name' => null,
+                                'phone' => null,
+                                'summary' => 'Khách hỏi gói Web1.',
+                                'reply' => 'Gói thuê website Web1 giá 129.000đ/tháng ạ.',
+                            ], JSON_UNESCAPED_UNICODE),
+                        ],
+                        'finish_reason' => 'stop',
+                    ]],
+                    'usage' => ['prompt_tokens' => 380, 'completion_tokens' => 45, 'total_tokens' => 425],
+                ], 200),
+            'https://api.cloudflare.com/*' => function () {
+                $this->fail('Cloudflare should not be called first when fast Groq 120b is available during fallback_system2.');
+            },
+            '*/ai/run/@cf/baai/bge-reranker-base' => Http::response(['result' => ['response' => []], 'success' => true], 200),
+        ]);
+
+        $kb = "<file name=\"web.txt\">\nGói Web1 thuê 129.000đ/tháng, 10+ trang, Hosting 2 GB.\n</file>";
+        $res = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekResponseFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(kbContent: $kb)],
+                ['role' => 'user', 'content' => 'Thuê web gói Web1 dùng sao?'],
+            ],
+        ])->assertOk();
+
+        $decoded = json_decode((string) $res->json('choices.0.message.content'), true);
+        $this->assertStringContainsString('129.000đ', (string) ($decoded['reply'] ?? ''));
+
+        $sentUrls = collect(Http::recorded())->map(fn (array $pair): string => $pair[0]->url());
+        $this->assertSame([
+            'https://api.groq.com/openai/v1/chat/completions',
+            'https://api.groq.com/openai/v1/chat/completions',
+        ], $sentUrls->values()->all());
+    }
 }

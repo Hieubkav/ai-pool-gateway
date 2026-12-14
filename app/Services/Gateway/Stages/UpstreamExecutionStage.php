@@ -44,15 +44,16 @@ class UpstreamExecutionStage
             );
         }
 
+        $pipelineStartedAt = hrtime(true);
         $originalEffort = $context->payload['reasoning_effort'] ?? null;
         $routing = $this->resolveAdaptiveTier($context);
         $maxAttempts = max((int) config('cloudflare.max_retries', 3), 1);
 
-        $outcome = $this->executeTierAttempts($context, $routing, $maxAttempts, $originalEffort);
+        $outcome = $this->executeTierAttempts($context, $routing, $maxAttempts, $originalEffort, $pipelineStartedAt);
         if (! $outcome['ok'] && $routing['tier'] === 'system1' && ! empty($outcome['escalate_system2'])) {
             $system2Model = (string) config('cloudflare.default_model', '@cf/openai/gpt-oss-120b');
             $escalatedRouting = ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'fallback_system2'];
-            $outcome = $this->executeTierAttempts($context, $escalatedRouting, $maxAttempts, $originalEffort);
+            $outcome = $this->executeTierAttempts($context, $escalatedRouting, $maxAttempts, $originalEffort, $pipelineStartedAt);
         }
 
         return [
@@ -69,7 +70,7 @@ class UpstreamExecutionStage
      * @param  array{tier: string, model: string, reason: ?string}  $routing
      * @return array{ok: bool, status: int, data: array<string, mixed>, key_name?: ?string, escalate_system2?: bool}
      */
-    private function executeTierAttempts(GatewayContext $context, array $routing, int $maxAttempts, mixed $originalEffort): array
+    private function executeTierAttempts(GatewayContext $context, array $routing, int $maxAttempts, mixed $originalEffort, int $pipelineStartedAt): array
     {
         $targetModel = $routing['model'];
         if ($routing['tier'] !== 'custom' && $targetModel !== '') {
@@ -84,7 +85,17 @@ class UpstreamExecutionStage
             }
         }
 
-        $candidates = $this->pool->pickCandidates($maxAttempts, $context->upstreamPayload, $targetModel);
+        $isEscalation = ($routing['reason'] ?? null) === 'fallback_system2';
+        $fetchLimit = $isEscalation ? max($maxAttempts * 3, 8) : $maxAttempts;
+        $candidates = $this->pool->pickCandidates($fetchLimit, $context->upstreamPayload, $targetModel);
+
+        if ($isEscalation && $candidates->isNotEmpty()) {
+            // When escalating after a System-1 stumble, prefer fast Groq (~2s) ahead of slower Cloudflare (~15-25s) to stay well inside CRM's 30s timeout
+            $candidates = $candidates
+                ->sortByDesc(static fn (PoolKey $candidate): int => $candidate->isGroq() ? 1 : 0)
+                ->values()
+                ->take($maxAttempts);
+        }
 
         if ($candidates->isEmpty()) {
             $this->logger->record(
@@ -112,15 +123,27 @@ class UpstreamExecutionStage
         $lastStatus = 502;
         $lastError = GatewayContext::openAiError('Upstream AI request failed.', 'upstream_error', 'upstream_error');
         $lastKeyName = null;
+        $configuredTimeout = max(5, (int) config('cloudflare.timeout', 60));
 
-        foreach ($candidates as $key) {
+        foreach ($candidates as $idx => $key) {
             /** @var PoolKey $key */
             $lastKeyName = $key->name;
             $keyModel = $this->client->resolveModelForKey($key, $targetModel !== '' ? $targetModel : ($context->payload['model'] ?? null));
             $startedAt = hrtime(true);
 
+            // Enforce remaining SLA budget on retries/escalations so cumulative wait stays inside Satek CRM's 30s client timeout
+            $timeoutOverride = null;
+            if ($context->isSatek() && ($idx > 0 || $isEscalation)) {
+                $elapsedSec = (int) floor((hrtime(true) - $pipelineStartedAt) / 1_000_000_000);
+                $remainingBudget = 24 - $elapsedSec;
+                if ($idx > 0 && $remainingBudget < 6) {
+                    break;
+                }
+                $timeoutOverride = max(8, min($configuredTimeout, $remainingBudget));
+            }
+
             try {
-                $response = $this->client->chatCompletions($key, $context->upstreamPayload);
+                $response = $this->client->chatCompletions($key, $context->upstreamPayload, $timeoutOverride);
             } catch (ConnectionException $e) {
                 $durationMs = GatewayContext::elapsedMs($startedAt);
                 $this->pool->markTransientFailure($key, 'timeout', $e->getMessage());

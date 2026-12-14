@@ -82,7 +82,7 @@ class CloudflareAiClient
      *
      * @param  array<string, mixed>  $inputPayload
      */
-    public function chatCompletions(PoolKey $key, array $inputPayload): Response
+    public function chatCompletions(PoolKey $key, array $inputPayload, ?int $timeoutSeconds = null): Response
     {
         if ($key->isGroq()) {
             $baseUrl = rtrim((string) config('cloudflare.groq_base_url', 'https://api.groq.com/openai/v1'), '/');
@@ -93,11 +93,12 @@ class CloudflareAiClient
         }
 
         $payload = $this->buildUpstreamPayload($key, $inputPayload);
+        $timeout = max(5, $timeoutSeconds ?? (int) config('cloudflare.timeout', 60));
 
         return Http::withToken($key->apiToken)
             ->acceptJson()
             ->asJson()
-            ->timeout((int) config('cloudflare.timeout', 60))
+            ->timeout($timeout)
             ->post($url, $payload);
     }
 
