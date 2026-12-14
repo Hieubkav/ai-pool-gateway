@@ -33,17 +33,19 @@ ADMIN1_PASSWORD="admin"
 Vào `/admin`, tạo một **Widget Site Key** (ví dụ cho `shopa.vn`), sau đó copy đoạn `<script>` dán trước thẻ `</body>` trên website đó:
 
 ```html
-<script src="https://api-cua-ban.com/cdn/ai-chat.js" data-code="cw_live_xxxxxxxx"></script>
+<script src="https://api-cua-ban.com/cdn/widget.iife.js" data-code="cw_live_xxxxxxxx" async></script>
 ```
 
 Có thể điều khiển bằng JavaScript API: `window.AIChatWidget.open()`, `.close()`, `.toggle()`, `.reset()`.
 
-## 4. API Chuẩn OpenAI (Server-to-Server)
+## 4. Kiến trúc & API Chuẩn OpenAI (Server-to-Server)
 
+- **Gateway Pipeline (`app/Services/Gateway/`)**: `SecurityAndMediaStage` → `FaqCacheStage` → `AbuseBurstStage` → `FastRouterStage` → `UpstreamExecutionStage` (Cloud RAG + Pool Failover + Hallucination Guard), kèm ghi log & lưu FAQ cache bất đồng bộ sau khi trả HTTP response (`afterResponse`).
 - `POST /api/chat/completions` & `POST /api/v1/chat/completions` (Bearer token từ `/admin` hoặc `php artisan api:create-token`)
 - `GET /api/models` & `GET /api/v1/models`
 - `GET /api/pool/status`
 - `GET /api/health`
+- `GET/POST /v1/shared/chats/...` & `POST /v1/media` (CDN Chat Widget)
 
 ## 5. Khi đẩy lên Hosting Vietnix (có Redis cổng 6379)
 

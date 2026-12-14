@@ -2,7 +2,6 @@
 
 use App\Http\Controllers\Api\ChatCompletionController;
 use App\Http\Controllers\Api\PoolController;
-use App\Http\Controllers\Api\WidgetController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
@@ -23,11 +22,6 @@ Route::get('/health', function () {
     ], $dbOk ? 200 : 503);
 });
 
-Route::prefix('widget')->group(function () {
-    Route::get('/config', [WidgetController::class, 'config']);
-    Route::post('/chat', [WidgetController::class, 'chat']);
-});
-
 Route::middleware('auth:sanctum')->group(function () {
     Route::get('/user', fn (Request $request) => $request->user());
 
@@ -41,4 +35,3 @@ Route::middleware('auth:sanctum')->group(function () {
 });
 
 Route::prefix('v1')->group(base_path('routes/v1.php'));
-Route::prefix('v1beta')->group(base_path('routes/v1beta.php'));

@@ -4,7 +4,6 @@ namespace Tests\Feature;
 
 use App\Models\AiChunkEmbedding;
 use App\Models\AiFaqCache;
-use App\Models\CfKey;
 use App\Models\CfRequestLog;
 use App\Models\User;
 use App\Services\Cloudflare\CfKeyPoolService;
@@ -75,11 +74,10 @@ EOT;
     {
         Sanctum::actingAs(User::factory()->create(), ['*']);
 
-        CfKey::create([
-            'name' => 'cf-fast-1',
-            'account_id' => '11111111111111111111111111111111',
-            'api_token' => 'cf-secret-1',
-            'is_active' => true,
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'cf-fast-1', 'account_id' => '11111111111111111111111111111111', 'api_token' => 'cf-secret-1'],
+            ],
         ]);
 
         Http::fake();
@@ -144,11 +142,10 @@ EOT;
             'cloudflare.fast_router_qna_margin' => 0.12,
         ]);
 
-        CfKey::create([
-            'name' => 'cf-qna-1',
-            'account_id' => '22222222222222222222222222222222',
-            'api_token' => 'cf-secret-qna',
-            'is_active' => true,
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'cf-qna-1', 'account_id' => '22222222222222222222222222222222', 'api_token' => 'cf-secret-qna'],
+            ],
         ]);
 
         $qna = <<<EOT
@@ -216,11 +213,10 @@ EOT;
             'cloudflare.rag_reranker_enabled' => false,
         ]);
 
-        CfKey::create([
-            'name' => 'cf-prune-1',
-            'account_id' => '33333333333333333333333333333333',
-            'api_token' => 'cf-secret-prune',
-            'is_active' => true,
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'cf-prune-1', 'account_id' => '33333333333333333333333333333333', 'api_token' => 'cf-secret-prune'],
+            ],
         ]);
 
         $filler = str_repeat('Nội dung chi tiết mô tả quy trình triển khai tiêu chuẩn dành cho khách hàng doanh nghiệp. ', 10);
@@ -335,11 +331,10 @@ EOT;
             'cloudflare.rag_reranker_enabled' => false,
         ]);
 
-        CfKey::create([
-            'name' => 'cf-fallback-1',
-            'account_id' => '44444444444444444444444444444444',
-            'api_token' => 'cf-secret-fb',
-            'is_active' => true,
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'cf-fallback-1', 'account_id' => '44444444444444444444444444444444', 'api_token' => 'cf-secret-fb'],
+            ],
         ]);
 
         $filler = str_repeat('Thông tin chi tiết dịch vụ hỗ trợ vận hành hệ thống doanh nghiệp. ', 10);
@@ -418,11 +413,10 @@ EOT;
             'cloudflare.fast_router_handoff_enabled' => true,
         ]);
 
-        CfKey::create([
-            'name' => 'cf-intent-1',
-            'account_id' => '55555555555555555555555555555555',
-            'api_token' => 'cf-secret-intent',
-            'is_active' => true,
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'cf-intent-1', 'account_id' => '55555555555555555555555555555555', 'api_token' => 'cf-secret-intent'],
+            ],
         ]);
 
         $kb = "<file name=\"hosting.txt\">\n## Hosting & API\nHotline hỗ trợ: 0909888777. Hỗ trợ chạy code PHP và Laravel.\n</file>";
@@ -533,11 +527,10 @@ EOT;
             'cloudflare.fast_router_enabled' => false,
         ]);
 
-        CfKey::create([
-            'name' => 'cf-semcache-1',
-            'account_id' => '66666666666666666666666666666666',
-            'api_token' => 'cf-secret-sem',
-            'is_active' => true,
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'cf-semcache-1', 'account_id' => '66666666666666666666666666666666', 'api_token' => 'cf-secret-sem'],
+            ],
         ]);
 
         $kb = <<<EOT
@@ -632,11 +625,10 @@ EOT;
             'cloudflare.rag_reranker_enabled' => true,
         ]);
 
-        CfKey::create([
-            'name' => 'cf-chunk-1',
-            'account_id' => '77777777777777777777777777777777',
-            'api_token' => 'cf-secret-chunk',
-            'is_active' => true,
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'cf-chunk-1', 'account_id' => '77777777777777777777777777777777', 'api_token' => 'cf-secret-chunk'],
+            ],
         ]);
 
         $filler = str_repeat('Dịch vụ hạ tầng điện toán đám mây tốc độ cao cho doanh nghiệp Việt Nam. ', 10);

@@ -2,7 +2,6 @@
 
 namespace Tests\Feature;
 
-use App\Models\CfKey;
 use App\Models\CfRequestLog;
 use App\Models\User;
 use App\Services\Cloudflare\CfKeyPoolService;
@@ -40,11 +39,10 @@ class ChatCompletionsPoolTest extends TestCase
     {
         Sanctum::actingAs(User::factory()->create(), ['*']);
 
-        $key = CfKey::create([
-            'name' => 'acc-1',
-            'account_id' => '11111111111111111111111111111111',
-            'api_token' => 'cf-secret-token-1111',
-            'is_active' => true,
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'acc-1', 'account_id' => '11111111111111111111111111111111', 'api_token' => 'cf-secret-token-1111'],
+            ],
         ]);
 
         Http::fake([
@@ -91,9 +89,10 @@ class ChatCompletionsPoolTest extends TestCase
                 && $data['stream'] === false;
         });
 
-        $this->assertSame(1, $key->fresh()->success_count);
+        $pool = app(CfKeyPoolService::class);
+        $this->assertSame(1, $pool->statsOf($pool->allKeys()->first())['success_count']);
         $this->assertDatabaseHas('cf_request_logs', [
-            'cf_key_id' => $key->id,
+            'cf_key_label' => 'acc-1',
             'model' => '@cf/openai/gpt-oss-120b',
             'status_code' => 200,
             'total_tokens' => 30,
@@ -104,11 +103,10 @@ class ChatCompletionsPoolTest extends TestCase
     {
         Sanctum::actingAs(User::factory()->create(), ['*']);
 
-        CfKey::create([
-            'name' => 'acc-alias',
-            'account_id' => '22222222222222222222222222222222',
-            'api_token' => 'cf-secret-token-2222',
-            'is_active' => true,
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'acc-alias', 'account_id' => '22222222222222222222222222222222', 'api_token' => 'cf-secret-token-2222'],
+            ],
         ]);
 
         Http::fake([
@@ -152,18 +150,11 @@ class ChatCompletionsPoolTest extends TestCase
     {
         Sanctum::actingAs(User::factory()->create(), ['*']);
 
-        CfKey::create([
-            'name' => 'acc-1',
-            'account_id' => '11111111111111111111111111111111',
-            'api_token' => 'token-1',
-            'is_active' => true,
-        ]);
-
-        CfKey::create([
-            'name' => 'acc-2',
-            'account_id' => '22222222222222222222222222222222',
-            'api_token' => 'token-2',
-            'is_active' => true,
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'acc-1', 'account_id' => '11111111111111111111111111111111', 'api_token' => 'token-1'],
+                ['name' => 'acc-2', 'account_id' => '22222222222222222222222222222222', 'api_token' => 'token-2'],
+            ],
         ]);
 
         Http::fake([
@@ -194,18 +185,11 @@ class ChatCompletionsPoolTest extends TestCase
     {
         Sanctum::actingAs(User::factory()->create(), ['*']);
 
-        $key1 = CfKey::create([
-            'name' => 'acc-1',
-            'account_id' => '11111111111111111111111111111111',
-            'api_token' => 'token-1',
-            'is_active' => true,
-        ]);
-
-        $key2 = CfKey::create([
-            'name' => 'acc-2',
-            'account_id' => '22222222222222222222222222222222',
-            'api_token' => 'token-2',
-            'is_active' => true,
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'acc-1', 'account_id' => '11111111111111111111111111111111', 'api_token' => 'token-1'],
+                ['name' => 'acc-2', 'account_id' => '22222222222222222222222222222222', 'api_token' => 'token-2'],
+            ],
         ]);
 
         Http::fake([
@@ -232,44 +216,33 @@ class ChatCompletionsPoolTest extends TestCase
             ->assertHeader('X-CF-Pool-Key', 'acc-2')
             ->assertJsonPath('choices.0.message.content', 'Recovered by acc-2');
 
-        $key1->refresh();
-        $this->assertNotNull($key1->exhausted_until);
-        $this->assertSame('4006', $key1->last_error_code);
-        $this->assertSame('exhausted', app(CfKeyPoolService::class)->statusOf($key1));
-        $this->assertSame(1, $key2->fresh()->success_count);
+        $pool = app(CfKeyPoolService::class);
+        $key1 = $pool->allKeys()->firstWhere('name', 'acc-1');
+        $key2 = $pool->allKeys()->firstWhere('name', 'acc-2');
+
+        $this->assertSame('exhausted', $pool->statusOf($key1));
+        $this->assertSame('4006', $pool->statsOf($key1)['last_error_code']);
+        $this->assertSame(1, $pool->statsOf($key2)['success_count']);
 
         // Next call should go directly to acc-2 without hitting acc-1 again
         $this->postJson('/api/chat/completions', [
             'messages' => [['role' => 'user', 'content' => 'Second call']],
         ])->assertOk()->assertHeader('X-CF-Pool-Key', 'acc-2');
 
-        $this->assertSame(1, CfRequestLog::where('cf_key_id', $key1->id)->count());
-        $this->assertSame(2, CfRequestLog::where('cf_key_id', $key2->id)->count());
+        $this->assertSame(1, CfRequestLog::where('cf_key_label', 'acc-1')->count());
+        $this->assertSame(2, CfRequestLog::where('cf_key_label', 'acc-2')->count());
     }
 
     public function test_pool_marks_429_cooldown_and_401_disabled(): void
     {
         Sanctum::actingAs(User::factory()->create(), ['*']);
 
-        $key1 = CfKey::create([
-            'name' => 'acc-bad',
-            'account_id' => '11111111111111111111111111111111',
-            'api_token' => 'bad-token',
-            'is_active' => true,
-        ]);
-
-        $key2 = CfKey::create([
-            'name' => 'acc-rate',
-            'account_id' => '22222222222222222222222222222222',
-            'api_token' => 'rate-token',
-            'is_active' => true,
-        ]);
-
-        $key3 = CfKey::create([
-            'name' => 'acc-good',
-            'account_id' => '33333333333333333333333333333333',
-            'api_token' => 'good-token',
-            'is_active' => true,
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'acc-bad', 'account_id' => '11111111111111111111111111111111', 'api_token' => 'bad-token'],
+                ['name' => 'acc-rate', 'account_id' => '22222222222222222222222222222222', 'api_token' => 'rate-token'],
+                ['name' => 'acc-good', 'account_id' => '33333333333333333333333333333333', 'api_token' => 'good-token'],
+            ],
         ]);
 
         Http::fake([
@@ -294,14 +267,16 @@ class ChatCompletionsPoolTest extends TestCase
             'messages' => [['role' => 'user', 'content' => 'Hello']],
         ])->assertOk()->assertHeader('X-CF-Pool-Key', 'acc-good');
 
-        $this->assertFalse($key1->fresh()->is_active);
-        $this->assertNotNull($key2->fresh()->cooldown_until);
-        $this->assertSame(1, $key3->fresh()->success_count);
+        $pool = app(CfKeyPoolService::class);
+        $this->assertSame('disabled', $pool->statusOf($pool->allKeys()->firstWhere('name', 'acc-bad')));
+        $this->assertSame('cooldown', $pool->statusOf($pool->allKeys()->firstWhere('name', 'acc-rate')));
+        $this->assertSame(1, $pool->statsOf($pool->allKeys()->firstWhere('name', 'acc-good'))['success_count']);
     }
 
     public function test_returns_503_when_no_pool_keys_are_available(): void
     {
         Sanctum::actingAs(User::factory()->create(), ['*']);
+        config(['cloudflare.env_keys' => []]);
 
         $this->postJson('/api/chat/completions', [
             'messages' => [['role' => 'user', 'content' => 'Hello']],
@@ -313,11 +288,10 @@ class ChatCompletionsPoolTest extends TestCase
     {
         Sanctum::actingAs(User::factory()->create(), ['*']);
 
-        CfKey::create([
-            'name' => 'acc-secret',
-            'account_id' => 'abcdef1234567890abcdef1234567890',
-            'api_token' => 'super-secret-cf-token-xyz9',
-            'is_active' => true,
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'acc-secret', 'account_id' => 'abcdef1234567890abcdef1234567890', 'api_token' => 'super-secret-cf-token-xyz9'],
+            ],
         ]);
 
         $statusResponse = $this->getJson('/api/pool/status')->assertOk();

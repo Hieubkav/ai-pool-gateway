@@ -3,7 +3,6 @@
 namespace Tests\Feature;
 
 use App\Models\AiFaqCache;
-use App\Models\CfKey;
 use App\Models\CfRequestLog;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -87,11 +86,10 @@ EOT;
     {
         Sanctum::actingAs(User::factory()->create(), ['*']);
 
-        CfKey::create([
-            'name' => 'cf-guard-1',
-            'account_id' => '11111111111111111111111111111111',
-            'api_token' => 'cf-secret-guard',
-            'is_active' => true,
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'cf-guard-1', 'account_id' => '11111111111111111111111111111111', 'api_token' => 'cf-secret-guard'],
+            ],
         ]);
 
         // Simulate upstream model ignoring system prompt and still appending phone ask CTA + forgetting phone in summary
@@ -157,11 +155,10 @@ EOT;
     {
         Sanctum::actingAs(User::factory()->create(), ['*']);
 
-        CfKey::create([
-            'name' => 'cf-guard-2',
-            'account_id' => '22222222222222222222222222222222',
-            'api_token' => 'cf-secret-guard-2',
-            'is_active' => true,
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'cf-guard-2', 'account_id' => '22222222222222222222222222222222', 'api_token' => 'cf-secret-guard-2'],
+            ],
         ]);
 
         // Test 1: Backfill missed name + phone when upstream returns null
@@ -327,11 +324,10 @@ EOT;
     {
         Sanctum::actingAs(User::factory()->create(), ['*']);
 
-        CfKey::create([
-            'name' => 'cf-faq-1',
-            'account_id' => '44444444444444444444444444444444',
-            'api_token' => 'cf-secret-faq',
-            'is_active' => true,
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'cf-faq-1', 'account_id' => '44444444444444444444444444444444', 'api_token' => 'cf-secret-faq'],
+            ],
         ]);
 
         $upstreamCalls = 0;
@@ -422,11 +418,10 @@ EOT;
     {
         Sanctum::actingAs(User::factory()->create(), ['*']);
 
-        CfKey::create([
-            'name' => 'cf-suffix-1',
-            'account_id' => '55555555555555555555555555555555',
-            'api_token' => 'cf-secret-suffix',
-            'is_active' => true,
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'cf-suffix-1', 'account_id' => '55555555555555555555555555555555', 'api_token' => 'cf-secret-suffix'],
+            ],
         ]);
 
         Http::fake([

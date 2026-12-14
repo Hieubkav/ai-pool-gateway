@@ -2,8 +2,8 @@
 
 namespace App\Services\Satek;
 
-use App\Services\LocalAi\SatekPromptParser;
-use App\Services\LocalAi\VietnameseTextHelper;
+use App\Services\Nlp\SatekPromptParser;
+use App\Services\Nlp\VietnameseTextHelper;
 use Illuminate\Support\Facades\Cache;
 
 class SatekCloudRagService

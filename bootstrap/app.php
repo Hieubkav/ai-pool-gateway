@@ -16,10 +16,6 @@ return Application::configure(basePath: dirname(__DIR__))
             Route::middleware('api')
                 ->prefix('v1')
                 ->group(base_path('routes/v1.php'));
-
-            Route::middleware('api')
-                ->prefix('v1beta')
-                ->group(base_path('routes/v1beta.php'));
         },
     )
     ->withMiddleware(function (Middleware $middleware) {
@@ -29,7 +25,6 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $middleware->validateCsrfTokens(except: [
             'v1/*',
-            'v1beta/*',
             'api/*',
         ]);
 
@@ -37,6 +32,6 @@ return Application::configure(basePath: dirname(__DIR__))
     })
     ->withExceptions(function (Exceptions $exceptions) {
         $exceptions->shouldRenderJsonWhen(function ($request, Throwable $e) {
-            return $request->is('api/*', 'v1/*', 'v1beta/*') || $request->expectsJson();
+            return $request->is('api/*', 'v1/*') || $request->expectsJson();
         });
     })->create();

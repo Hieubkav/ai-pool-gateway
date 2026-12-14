@@ -1,6 +1,6 @@
 <?php
 
-namespace App\Services\LocalAi;
+namespace App\Services\Nlp;
 
 class SatekPromptParser
 {

@@ -39,11 +39,6 @@ class CfRequestLog extends Model
         ];
     }
 
-    public function cfKey(): BelongsTo
-    {
-        return $this->belongsTo(CfKey::class);
-    }
-
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);

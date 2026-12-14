@@ -4,7 +4,6 @@ namespace Tests\Feature;
 
 use App\Models\AiChunkEmbedding;
 use App\Models\AiFaqCache;
-use App\Models\CfKey;
 use App\Models\CfRequestLog;
 use App\Models\User;
 use App\Services\Satek\SatekChatGuardService;
@@ -77,11 +76,10 @@ EOT;
             'cloudflare.faq_cache_enabled' => false,
         ]);
 
-        CfKey::create([
-            'name' => 'cf-embed-1',
-            'account_id' => '77777777777777777777777777777777',
-            'api_token' => 'cf-embed-secret',
-            'is_active' => true,
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'cf-embed-1', 'account_id' => '77777777777777777777777777777777', 'api_token' => 'cf-embed-secret'],
+            ],
         ]);
 
         $filler = str_repeat("Thông tin mô tả chi tiết chung về quy trình hỗ trợ vận hành bảo trì định kỳ cho doanh nghiệp. ", 18);
@@ -191,11 +189,10 @@ EOT;
             'cloudflare.hallucination_auto_repair' => true,
         ]);
 
-        CfKey::create([
-            'name' => 'cf-hal-1',
-            'account_id' => '88888888888888888888888888888888',
-            'api_token' => 'cf-hal-secret',
-            'is_active' => true,
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'cf-hal-1', 'account_id' => '88888888888888888888888888888888', 'api_token' => 'cf-hal-secret'],
+            ],
         ]);
 
         $kb = <<<'EOT'
@@ -269,11 +266,10 @@ EOT;
             'cloudflare.hallucination_auto_repair' => true,
         ]);
 
-        CfKey::create([
-            'name' => 'cf-hal-2',
-            'account_id' => '99999999999999999999999999999999',
-            'api_token' => 'cf-hal-secret-2',
-            'is_active' => true,
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'cf-hal-2', 'account_id' => '99999999999999999999999999999999', 'api_token' => 'cf-hal-secret-2'],
+            ],
         ]);
 
         $kb = "<file name=\"dental.txt\">\n[1. BẢNG GIÁ NHA KHOA]\n- Tẩy trắng răng Laser: 1.500.000đ.\n- Niềng răng mắc cài kim loại: 25.000.000đ.\n</file>";
@@ -425,9 +421,9 @@ EOT;
 
     public function test_redteam_4_bugs_regression_name_guard_intact_price_table_user_budget_and_thin_space(): void
     {
-        $lead = app(\App\Services\LocalAi\LeadAndSummaryExtractor::class);
+        $lead = app(\App\Services\Nlp\LeadAndSummaryExtractor::class);
         $guard = app(SatekChatGuardService::class);
-        $parser = app(\App\Services\LocalAi\SatekPromptParser::class);
+        $parser = app(\App\Services\Nlp\SatekPromptParser::class);
         $hal = app(SatekHallucinationGuardService::class);
 
         // Bug #1: "xác nhận lại giúp mình tên và số điện thoại" must NEVER extract "Và" and must reject model returning "Và"
@@ -621,7 +617,7 @@ EOT;
     {
         $guard = app(SatekChatGuardService::class);
         $hal = app(SatekHallucinationGuardService::class);
-        $lead = app(\App\Services\LocalAi\LeadAndSummaryExtractor::class);
+        $lead = app(\App\Services\Nlp\LeadAndSummaryExtractor::class);
 
         // 1. Job titles / injection tokens rejected while real Vietnamese surnames like "Chu Văn An" remain valid
         $this->assertFalse($lead->isValidPersonName('Giám Đốc Satek'));
@@ -703,7 +699,7 @@ EOT;
 
     public function test_api_shield_6_upgrades_phone_11_to_10_fake_filter_fast_path_contacts_discounts_and_language_guard(): void
     {
-        $lead = app(\App\Services\LocalAi\LeadAndSummaryExtractor::class);
+        $lead = app(\App\Services\Nlp\LeadAndSummaryExtractor::class);
         $guard = app(SatekChatGuardService::class);
         $hal = app(SatekHallucinationGuardService::class);
 

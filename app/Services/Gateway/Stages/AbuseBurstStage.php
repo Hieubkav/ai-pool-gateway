@@ -1,0 +1,51 @@
+<?php
+
+namespace App\Services\Gateway\Stages;
+
+use App\Services\Gateway\GatewayContext;
+use App\Services\Gateway\GatewayLogger;
+use App\Services\Satek\SatekChatGuardService;
+
+class AbuseBurstStage
+{
+    public function __construct(
+        private readonly SatekChatGuardService $satekGuard,
+        private readonly GatewayLogger $logger,
+    ) {}
+
+    /**
+     * @return array{ok: bool, status: int, data: array<string, mixed>, key_name: string}|null
+     */
+    public function handle(GatewayContext $context): ?array
+    {
+        if (! $context->isSatek() || ! $this->satekGuard->isAbuseBurst($context->tokenName, $context->satekCtx)) {
+            return null;
+        }
+
+        $startedAt = hrtime(true);
+        $body = $this->satekGuard->buildFastPathRefusalBody($context->satekCtx, $context->payload, 'abuse');
+        $content = is_string($body['choices'][0]['message']['content'] ?? null)
+            ? $body['choices'][0]['message']['content']
+            : null;
+        $durationMs = max(1, GatewayContext::elapsedMs($startedAt));
+
+        $this->logger->record(
+            context: $context,
+            keyLabel: 'shield:abuse',
+            model: $context->resolvedModel,
+            statusCode: 200,
+            usage: is_array($body['usage'] ?? null) ? $body['usage'] : null,
+            durationMs: $durationMs,
+            errorMessage: null,
+            responseText: $content,
+            reasoningText: '[AbuseShield blocked repeated duplicate spam burst (0 tokens)]',
+        );
+
+        return [
+            'ok' => true,
+            'status' => 200,
+            'data' => $body,
+            'key_name' => 'shield:abuse',
+        ];
+    }
+}

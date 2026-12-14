@@ -3,8 +3,8 @@
 namespace App\Services\Satek;
 
 use App\Models\AiFaqCache;
-use App\Services\LocalAi\LeadAndSummaryExtractor;
-use App\Services\LocalAi\VietnameseTextHelper;
+use App\Services\Nlp\LeadAndSummaryExtractor;
+use App\Services\Nlp\VietnameseTextHelper;
 use Illuminate\Support\Facades\Cache;
 use Throwable;
 

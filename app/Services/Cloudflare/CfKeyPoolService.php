@@ -2,14 +2,12 @@
 
 namespace App\Services\Cloudflare;
 
-use App\Models\CfKey;
 use App\Models\GatewaySetting;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Schema;
 
 class CfKeyPoolService
 {
@@ -20,8 +18,6 @@ class CfKeyPoolService
     /** @var list<string> */
     public const STRATEGIES = [
         'smart_balance',
-        'smart_balance_fallback',
-        'local_only',
         'groq_first',
         'cloudflare_first',
         'round_robin',
@@ -61,7 +57,7 @@ class CfKeyPoolService
     }
 
     /**
-     * Load all configured AI pool keys from .env (KEY1, GROQ1...) and optional DB table.
+     * Load all configured AI pool keys from .env (KEY1, GROQ1...).
      *
      * @return Collection<int, PoolKey>
      */
@@ -84,7 +80,6 @@ class CfKeyPoolService
                 accountId: (string) ($envKey['account_id'] ?? ($provider === 'groq' ? 'groq' : '')),
                 apiToken: $token,
                 source: 'env',
-                dbModel: null,
                 provider: $provider,
             );
 
@@ -92,29 +87,6 @@ class CfKeyPoolService
             if (! isset($seen[$fp])) {
                 $seen[$fp] = true;
                 $items->push($key);
-            }
-        }
-
-        if ($this->hasDbTable()) {
-            foreach (CfKey::query()->orderBy('id')->get() as $dbKey) {
-                $token = (string) $dbKey->api_token;
-                $provider = str_starts_with($token, 'gsk_') ? 'groq' : 'cloudflare';
-
-                $key = new PoolKey(
-                    id: 'db:'.$dbKey->id,
-                    name: $dbKey->name,
-                    accountId: $dbKey->account_id,
-                    apiToken: $token,
-                    source: 'db',
-                    dbModel: $dbKey,
-                    provider: $provider,
-                );
-
-                $fp = $key->fingerprint();
-                if (! isset($seen[$fp])) {
-                    $seen[$fp] = true;
-                    $items->push($key);
-                }
             }
         }
 
@@ -132,7 +104,7 @@ class CfKeyPoolService
         $now = CarbonImmutable::now('UTC');
 
         $healthy = $this->allKeys()
-            ->filter(fn (PoolKey $key): bool => $this->isAvailable($key, $now))
+            ->filter(fn (PoolKey $key): bool => $this->isAvailable($key))
             ->values();
 
         if ($healthy->isEmpty()) {
@@ -193,22 +165,8 @@ class CfKeyPoolService
         return $ranked->take($take);
     }
 
-    public function isAvailable(PoolKey $key, ?CarbonImmutable $now = null): bool
+    public function isAvailable(PoolKey $key): bool
     {
-        $now ??= CarbonImmutable::now('UTC');
-
-        if ($key->dbModel) {
-            if (! $key->dbModel->is_active) {
-                return false;
-            }
-            if ($key->dbModel->exhausted_until && $key->dbModel->exhausted_until->isFuture()) {
-                return false;
-            }
-            if ($key->dbModel->cooldown_until && $key->dbModel->cooldown_until->isFuture()) {
-                return false;
-            }
-        }
-
         $cache = $this->cache();
         $fp = $key->fingerprint();
 
@@ -217,33 +175,20 @@ class CfKeyPoolService
             && ! $cache->has($this->cooldownCacheKey($fp));
     }
 
-    public function statusOf(PoolKey|CfKey $key): string
+    public function statusOf(PoolKey $key): string
     {
-        if ($key instanceof CfKey) {
-            $token = (string) $key->api_token;
-            $key = new PoolKey(
-                id: 'db:'.$key->id,
-                name: $key->name,
-                accountId: $key->account_id,
-                apiToken: $token,
-                source: 'db',
-                dbModel: $key,
-                provider: str_starts_with($token, 'gsk_') ? 'groq' : 'cloudflare',
-            );
-        }
-
         $cache = $this->cache();
         $fp = $key->fingerprint();
 
-        if (($key->dbModel && ! $key->dbModel->is_active) || $cache->has($this->disabledCacheKey($fp))) {
+        if ($cache->has($this->disabledCacheKey($fp))) {
             return 'disabled';
         }
 
-        if (($key->dbModel?->exhausted_until && $key->dbModel->exhausted_until->isFuture()) || $cache->has($this->exhaustedCacheKey($fp))) {
+        if ($cache->has($this->exhaustedCacheKey($fp))) {
             return 'exhausted';
         }
 
-        if (($key->dbModel?->cooldown_until && $key->dbModel->cooldown_until->isFuture()) || $cache->has($this->cooldownCacheKey($fp))) {
+        if ($cache->has($this->cooldownCacheKey($fp))) {
             return 'cooldown';
         }
 
@@ -497,13 +442,11 @@ class CfKeyPoolService
         $cache = $this->cache();
         $fp = $key->fingerprint();
 
-        $db = $key->dbModel;
-
         return [
-            'success_count' => $db ? $db->success_count : (int) $cache->get($this->statsSuccessKey($fp), 0),
-            'failure_count' => $db ? $db->failure_count : (int) $cache->get($this->statsFailKey($fp), 0),
-            'last_used_at' => $db?->last_used_at?->toIso8601String() ?? $cache->get($this->statsLastUsedKey($fp)),
-            'last_error_code' => $db?->last_error_code ?? $cache->get($this->statsLastErrKey($fp)),
+            'success_count' => (int) $cache->get($this->statsSuccessKey($fp), 0),
+            'failure_count' => (int) $cache->get($this->statsFailKey($fp), 0),
+            'last_used_at' => $cache->get($this->statsLastUsedKey($fp)),
+            'last_error_code' => $cache->get($this->statsLastErrKey($fp)),
         ];
     }
 
@@ -516,16 +459,6 @@ class CfKeyPoolService
         $cache->forget($this->statsLastErrKey($fp));
         $this->incrementCounter($cache, $this->statsSuccessKey($fp), $now->addDays(7));
         $cache->put($this->statsLastUsedKey($fp), $now->toIso8601String(), $now->addDays(7));
-
-        if ($key->dbModel) {
-            $key->dbModel->forceFill([
-                'success_count' => $key->dbModel->success_count + 1,
-                'last_used_at' => $now,
-                'cooldown_until' => null,
-                'last_error_code' => null,
-                'last_error_message' => null,
-            ])->save();
-        }
     }
 
     public function markRateLimited(PoolKey $key, string $message = 'HTTP 429 rate limited', ?int $retryAfterSeconds = null): void
@@ -538,16 +471,6 @@ class CfKeyPoolService
 
         $cache->put($this->cooldownCacheKey($fp), 1, $until);
         $this->recordFailureStats($cache, $fp, $now, '429');
-
-        if ($key->dbModel) {
-            $key->dbModel->forceFill([
-                'failure_count' => $key->dbModel->failure_count + 1,
-                'last_used_at' => $now,
-                'cooldown_until' => $until,
-                'last_error_code' => '429',
-                'last_error_message' => mb_substr($message, 0, 1000),
-            ])->save();
-        }
     }
 
     public function markExhausted(PoolKey $key, string $code = '4006', string $message = 'Daily free allocation exhausted'): void
@@ -559,16 +482,6 @@ class CfKeyPoolService
 
         $cache->put($this->exhaustedCacheKey($fp), 1, $nextUtcReset);
         $this->recordFailureStats($cache, $fp, $now, $code);
-
-        if ($key->dbModel) {
-            $key->dbModel->forceFill([
-                'failure_count' => $key->dbModel->failure_count + 1,
-                'last_used_at' => $now,
-                'exhausted_until' => $nextUtcReset,
-                'last_error_code' => $code,
-                'last_error_message' => mb_substr($message, 0, 1000),
-            ])->save();
-        }
     }
 
     public function markUnauthorized(PoolKey $key, string $code, string $message): void
@@ -579,16 +492,6 @@ class CfKeyPoolService
 
         $cache->put($this->disabledCacheKey($fp), 1, $now->addDay());
         $this->recordFailureStats($cache, $fp, $now, $code);
-
-        if ($key->dbModel) {
-            $key->dbModel->forceFill([
-                'is_active' => false,
-                'failure_count' => $key->dbModel->failure_count + 1,
-                'last_used_at' => $now,
-                'last_error_code' => $code,
-                'last_error_message' => mb_substr($message, 0, 1000),
-            ])->save();
-        }
     }
 
     public function markTransientFailure(PoolKey $key, string $code, string $message): void
@@ -600,45 +503,11 @@ class CfKeyPoolService
 
         $cache->put($this->cooldownCacheKey($fp), 1, $until);
         $this->recordFailureStats($cache, $fp, $now, $code);
-
-        if ($key->dbModel) {
-            $key->dbModel->forceFill([
-                'failure_count' => $key->dbModel->failure_count + 1,
-                'last_used_at' => $now,
-                'cooldown_until' => $until,
-                'last_error_code' => $code,
-                'last_error_message' => mb_substr($message, 0, 1000),
-            ])->save();
-        }
     }
 
     public function resetPoolKey(PoolKey $key): void
     {
         $fp = $key->fingerprint();
-        $cache = $this->cache();
-        $cache->forget($this->cooldownCacheKey($fp));
-        $cache->forget($this->exhaustedCacheKey($fp));
-        $cache->forget($this->disabledCacheKey($fp));
-        $cache->forget($this->statsLastErrKey($fp));
-
-        if ($key->dbModel) {
-            $this->resetKey($key->dbModel);
-        }
-    }
-
-    public function resetKey(CfKey $key): void
-    {
-        $key->forceFill([
-            'is_active' => true,
-            'cooldown_until' => null,
-            'exhausted_until' => null,
-            'last_error_code' => null,
-            'last_error_message' => null,
-        ])->save();
-
-        $token = (string) $key->api_token;
-        $provider = str_starts_with($token, 'gsk_') ? 'groq' : 'cloudflare';
-        $fp = hash('sha256', $provider.'|'.$key->account_id.'|'.$token);
         $cache = $this->cache();
         $cache->forget($this->cooldownCacheKey($fp));
         $cache->forget($this->exhaustedCacheKey($fp));
@@ -726,15 +595,6 @@ class CfKeyPoolService
     private function groqTokensCacheKey(string $fp, string $utcDate): string
     {
         return "cf_pool:groq_tokens:{$fp}:{$utcDate}";
-    }
-
-    private function hasDbTable(): bool
-    {
-        try {
-            return Schema::hasTable('cf_keys');
-        } catch (\Throwable) {
-            return false;
-        }
     }
 
     private function cache(): CacheRepository

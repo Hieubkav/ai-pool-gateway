@@ -2,8 +2,8 @@
 
 namespace App\Services\Satek;
 
-use App\Services\LocalAi\LeadAndSummaryExtractor;
-use App\Services\LocalAi\SatekPromptParser;
+use App\Services\Nlp\LeadAndSummaryExtractor;
+use App\Services\Nlp\SatekPromptParser;
 use Illuminate\Support\Facades\Cache;
 
 class SatekChatGuardService

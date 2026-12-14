@@ -2,7 +2,7 @@
 
 namespace Tests\Feature;
 
-use App\Services\LocalAi\LeadAndSummaryExtractor;
+use App\Services\Nlp\LeadAndSummaryExtractor;
 use App\Services\Satek\SatekChatGuardService;
 use Tests\TestCase;
 

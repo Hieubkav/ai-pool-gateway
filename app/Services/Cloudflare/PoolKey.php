@@ -2,8 +2,6 @@
 
 namespace App\Services\Cloudflare;
 
-use App\Models\CfKey;
-
 readonly class PoolKey
 {
     public function __construct(
@@ -11,8 +9,7 @@ readonly class PoolKey
         public string $name,
         public string $accountId,
         public string $apiToken,
-        public string $source,
-        public ?CfKey $dbModel = null,
+        public string $source = 'env',
         public string $provider = 'cloudflare',
     ) {}
 
