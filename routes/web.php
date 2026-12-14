@@ -56,6 +56,12 @@ Route::prefix('admin')->name('admin.')->group(function () {
         Route::post('/tokens', [TokenAdminController::class, 'store'])->name('tokens.store');
         Route::delete('/tokens/{id}', [TokenAdminController::class, 'destroy'])->name('tokens.delete');
 
+        Route::post('/simulator/profiles', [SimulatorAdminController::class, 'storeProfile'])->name('simulator.profiles.store');
+        Route::put('/simulator/profiles/{profile}', [SimulatorAdminController::class, 'updateProfile'])->name('simulator.profiles.update');
+        Route::post('/simulator/profiles/{profile}/duplicate', [SimulatorAdminController::class, 'duplicateProfile'])->name('simulator.profiles.duplicate');
+        Route::delete('/simulator/profiles/{profile}', [SimulatorAdminController::class, 'destroyProfile'])->name('simulator.profiles.delete');
+        Route::post('/simulator/profiles/{profile}/kb-files', [SimulatorAdminController::class, 'uploadKbFiles'])->name('simulator.profiles.kb.upload');
+        Route::delete('/simulator/profiles/{profile}/kb-files/{fileId}', [SimulatorAdminController::class, 'deleteKbFile'])->name('simulator.profiles.kb.delete');
         Route::post('/simulator/chat', [SimulatorAdminController::class, 'chat'])->name('simulator.chat');
     });
 });

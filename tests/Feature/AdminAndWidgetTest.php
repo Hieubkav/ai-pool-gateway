@@ -2,10 +2,12 @@
 
 namespace Tests\Feature;
 
+use App\Models\SimulatorProfile;
 use App\Models\User;
 use App\Models\WidgetClient;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
@@ -519,8 +521,55 @@ class AdminAndWidgetTest extends TestCase
         $this->get('/admin?tab=simulator')
             ->assertOk()
             ->assertSee('FE Config Simulator')
-            ->assertSee('Cấu hình AI')
-            ->assertSee('KB &amp; Q&amp;A', false);
+            ->assertSee('Danh sách Cấu hình Giả lập FE')
+            ->assertSee('Satek CRM (Khuyến mãi + Bảng giá)');
+
+        // Create a new Dental preset profile -> redirects straight into its Workbench
+        $createRes = $this->post('/admin/simulator/profiles', [
+            'preset' => 'dental',
+            'name' => 'Nha khoa Test Live',
+        ]);
+        $dental = SimulatorProfile::where('name', 'Nha khoa Test Live')->firstOrFail();
+        $createRes->assertRedirect(route('admin.dashboard', ['tab' => 'simulator', 'profile' => $dental->id]));
+
+        // Upload a persistent Knowledge Base .txt file to DB
+        $kbUpload = UploadedFile::fake()->createWithContent(
+            'bang_gia_nieng_rang.txt',
+            "## Bảng giá Niềng răng\n- Niềng răng Invisalign: 65.000.000đ.\n- Giảm ngay 10% khi thanh toán trọn gói."
+        );
+        $uploadRes = $this->postJson("/admin/simulator/profiles/{$dental->id}/kb-files", [
+            'files' => [$kbUpload],
+        ])->assertCreated()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('added.0', 'bang_gia_nieng_rang.txt');
+
+        $savedFiles = $dental->fresh()->normalizedKbFiles();
+        $this->assertCount(2, $savedFiles);
+        $uploadedFileId = $savedFiles[1]['id'];
+
+        // Update profile settings + Q&A persistently
+        $this->putJson("/admin/simulator/profiles/{$dental->id}", [
+            'name' => 'Nha khoa Test Live Updated',
+            'role' => 'Tư vấn Nha khoa Test',
+            'pronoun' => 'Em/ Anh-Chị (Thân mật, CSKH)',
+            'tone' => 'friendly',
+            'responseLength' => '4',
+            'temperature' => 0.4,
+            'reasoningEffort' => 'low',
+            'fallbackAction' => 'info',
+            'businessGuidance' => 'Luôn báo đúng giá niềng răng.',
+            'useKnowledge' => true,
+            'useQa' => true,
+            'simulateSatekSchema' => true,
+            'qnaItems' => [['question' => 'Có trả góp không?', 'answer' => 'Có trả góp 0% ạ.']],
+            'kbFiles' => $savedFiles,
+        ])->assertOk()
+            ->assertJsonPath('profile.name', 'Nha khoa Test Live Updated');
+
+        // Delete the uploaded KB file
+        $this->deleteJson("/admin/simulator/profiles/{$dental->id}/kb-files/{$uploadedFileId}")
+            ->assertOk();
+        $this->assertCount(1, $dental->fresh()->normalizedKbFiles());
 
         Http::fake([
             '*' => Http::response([

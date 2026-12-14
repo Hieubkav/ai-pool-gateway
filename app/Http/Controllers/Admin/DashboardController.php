@@ -4,12 +4,14 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\CfRequestLog;
+use App\Models\SimulatorProfile;
 use App\Models\WidgetClient;
 use App\Services\Cloudflare\CfKeyPoolService;
 use App\Services\Cloudflare\PoolKey;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\View\View;
 use Laravel\Sanctum\PersonalAccessToken;
 
@@ -103,6 +105,17 @@ class DashboardController extends Controller
             $requestedTab = $hasLogQuery ? 'logs' : 'pool';
         }
 
+        $simulatorProfiles = collect();
+        $activeSimulatorProfile = null;
+        if (Schema::hasTable('simulator_profiles')) {
+            SimulatorProfile::ensureStarterProfile();
+            $simulatorProfiles = SimulatorProfile::query()->latest('updated_at')->latest('id')->get();
+            $requestedProfileId = $request->query('profile');
+            if (is_numeric($requestedProfileId)) {
+                $activeSimulatorProfile = $simulatorProfiles->firstWhere('id', (int) $requestedProfileId);
+            }
+        }
+
         return view('admin.dashboard', [
             'activeTab' => $requestedTab,
             'poolKeys' => $poolKeys,
@@ -110,6 +123,8 @@ class DashboardController extends Controller
             'widgets' => $widgets,
             'apiTokens' => $apiTokens,
             'recentLogs' => $recentLogs,
+            'simulatorProfiles' => $simulatorProfiles,
+            'activeSimulatorProfile' => $activeSimulatorProfile,
             'logSearch' => $logSearch,
             'logStatus' => $logStatus,
             'logPerPage' => in_array($logPerPage, ['25', '50', '100', 'all'], true) ? $logPerPage : '25',

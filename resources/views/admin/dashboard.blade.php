@@ -902,11 +902,42 @@
         [hidden] { display: none !important; }
         [data-tab-panel][hidden] { display: none !important; }
 
-        /* FE Simulator Tab (Equal-height 2-col workbench, RUI-035, RUI-038, RUI-043) */
+        /* FE Simulator Tab (List-first + Equal-height Workbench + KB Uploader) */
+        .sim-workbench-bar {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            margin-bottom: 14px;
+        }
+        .sim-workbench-left {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 10px;
+            min-width: 0;
+            flex: 1;
+        }
+        .sim-name-input {
+            border: 1px solid transparent;
+            background: transparent;
+            color: var(--grey-900);
+            font-family: inherit;
+            font-size: 16px;
+            font-weight: 700;
+            padding: 4px 8px;
+            border-radius: var(--radius-sm);
+            min-width: 180px;
+            max-width: 340px;
+        }
+        .sim-name-input:hover { background: var(--surface); border-color: var(--grey-300); }
+        .sim-name-input:focus-visible { outline: 2px solid var(--primary-500); background: var(--surface); border-color: transparent; }
+
         .sim-grid {
             display: grid;
-            grid-template-columns: minmax(0, 440px) minmax(0, 1fr);
-            gap: 20px;
+            grid-template-columns: minmax(0, 456px) minmax(0, 1fr);
+            gap: 18px;
             align-items: stretch;
         }
         @media (max-width: 1020px) {
@@ -915,17 +946,17 @@
         .sim-pane {
             display: flex;
             flex-direction: column;
-            height: calc(100vh - 148px);
-            min-height: 520px;
-            max-height: 680px;
+            height: calc(100vh - 196px);
+            min-height: 490px;
+            max-height: 660px;
         }
         @media (max-width: 1020px) {
             .sim-pane { height: auto; min-height: 0; max-height: none; }
             .sim-chat-pane { min-height: 460px; max-height: 620px; }
         }
         .sim-card-head {
-            padding: 12px 16px;
-            min-height: 56px;
+            padding: 11px 16px;
+            min-height: 54px;
             flex-wrap: nowrap;
             gap: 10px;
         }
@@ -935,7 +966,7 @@
             padding: 16px;
             display: flex;
             flex-direction: column;
-            gap: 14px;
+            gap: 12px;
         }
         .sim-pane-body[hidden] { display: none !important; }
         .sim-input-sm {
@@ -946,10 +977,69 @@
         .sim-toggles {
             display: flex;
             flex-wrap: wrap;
-            gap: 16px;
+            gap: 14px;
             padding-top: 12px;
             border-top: 1px solid var(--grey-100);
             margin-top: auto;
+        }
+        .sim-upload-zone {
+            border: 1px dashed var(--grey-300);
+            background: var(--canvas);
+            border-radius: var(--radius-md);
+            padding: 12px 14px;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+        }
+        .sim-inline-editor {
+            background: var(--well);
+            border: 1px solid var(--grey-200);
+            border-radius: var(--radius-md);
+            padding: 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .sim-file-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .sim-file-row {
+            border: 1px solid var(--grey-200);
+            background: var(--surface);
+            border-radius: var(--radius-md);
+            padding: 10px 12px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+        }
+        .sim-file-meta {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            min-width: 0;
+            flex: 1;
+        }
+        .sim-file-name {
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--grey-900);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .sim-qna-card {
+            border: 1px solid var(--grey-200);
+            background: var(--canvas);
+            border-radius: var(--radius-md);
+            padding: 10px 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
         }
         .sim-prompt-box {
             margin: 0;
@@ -1152,7 +1242,7 @@
                         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
                         <span>FE Simulator</span>
                     </span>
-                    <span class="nav-count">Live</span>
+                    <span class="nav-count num">{{ $simulatorProfiles->count() }}</span>
                 </button>
             </nav>
 
@@ -1622,104 +1712,92 @@
             logModal.showModal();
         }
 
-        /* ========== FE Config Simulator ========== */
-        var SIM_STORAGE_KEY = 'cf_admin_fe_sim_v1';
+        /* ========== FE Config Simulator (DB Profiles + KB Upload + Multi-Turn Sandbox) ========== */
+        var simProfiles = Array.isArray(window.__SIM_PROFILES__) ? window.__SIM_PROFILES__ : [];
+        var simCurrentProfile = null;
+        var simKbFiles = [];
+        var simQnaItems = [];
+        var simEditingKbId = null;
         var simHistory = [];
         var simLastSystemPrompt = '';
         var simBusy = false;
+        var simDirty = false;
 
-        var SIM_PRESETS = {
-            satek: {
-                role: 'Trợ lý tư vấn bán hàng Satek',
-                pronoun: 'Em/ Anh-Chị (Thân mật, CSKH)',
-                tone: 'friendly',
-                responseLength: '4',
-                temperature: 0.4,
-                reasoningEffort: 'low',
-                fallbackAction: 'staff',
-                useKnowledge: true,
-                useQa: true,
-                simulateSatekSchema: true,
-                knownName: '',
-                knownPhone: '',
-                businessGuidance: 'Khi khách chào hoặc hỏi mở (như "Hôm nay có gì vui"), hãy trò chuyện thân thiện và giới thiệu chương trình khuyến mãi đang áp dụng.',
-                qnaText: '- Q: Giá gói thiết kế website bao nhiêu?\n  A: Gói thiết kế Website chuẩn SEO bên em hiện từ 4.900.000đ trọn gói năm đầu ạ.\n- Q: Bên bạn hỗ trợ mấy giờ?\n  A: Đội ngũ kỹ thuật Satek hỗ trợ 24/7 qua Zalo và Hotline 0909888777 ạ.',
-                kbText: '<file name="khuyen_mai_thang_12.txt">\n## Chương trình khuyến mãi ưu đãi tháng 12\n- Giảm 20% gói Thiết kế Website doanh nghiệp.\n- Tặng kèm tên miền .COM và chứng chỉ SSL năm đầu khi đăng ký gói Website hoặc Hosting.\n</file>\n<file name="bang_gia_dich_vu.txt">\n## Bảng giá dịch vụ Satek\n- Thiết kế Website chuẩn SEO: từ 4.900.000đ.\n- Hosting NVMe tốc độ cao: từ 99.000đ/tháng.\n- VPS NVMe doanh nghiệp: từ 250.000đ/tháng.\nHotline hỗ trợ: 0909888777.\n</file>'
-            },
-            dental: {
-                role: 'Chuyên viên tư vấn Nha khoa Ánh Dương',
-                pronoun: 'Em/ Anh-Chị (Thân mật, CSKH)',
-                tone: 'friendly',
-                responseLength: '4',
-                temperature: 0.4,
-                reasoningEffort: 'low',
-                fallbackAction: 'info',
-                useKnowledge: true,
-                useQa: true,
-                simulateSatekSchema: true,
-                knownName: '',
-                knownPhone: '',
-                businessGuidance: 'Tư vấn nhẹ nhàng, thân thiện. Khi khách hỏi mở, giới thiệu gói ưu đãi lấy cao răng và tẩy trắng răng tháng này.',
-                qnaText: '- Q: Tẩy trắng răng giá bao nhiêu?\n  A: Tẩy trắng răng Laser Whitening đang ưu đãi còn 1.500.000đ (giá gốc 2.500.000đ) ạ.',
-                kbText: '<file name="nha_khoa_uu_dai.txt">\n## Ưu đãi Nha khoa tháng 12\n- Miễn phí khám tổng quát và chụp phim X-Quang.\n- Giảm 40% Tẩy trắng răng Laser còn 1.500.000đ.\n- Niềng răng mắc cài kim loại trọn gói 25.000.000đ (trả góp 0%).\n</file>'
-            },
-            realestate: {
-                role: 'Chuyên viên tư vấn Bất động sản Vinhomes',
-                pronoun: 'Em/ Anh-Chị (Thân mật, CSKH)',
-                tone: 'consultative',
-                responseLength: '4',
-                temperature: 0.3,
-                reasoningEffort: 'low',
-                fallbackAction: 'staff',
-                useKnowledge: true,
-                useQa: true,
-                simulateSatekSchema: true,
-                knownName: '',
-                knownPhone: '',
-                businessGuidance: 'Tư vấn đúng giá niêm yết chủ đầu tư, không bịa chiết khấu ngoài tài liệu.',
-                qnaText: '- Q: Căn hộ 2PN giá bao nhiêu?\n  A: Căn hộ 2PN (65m2) hiện có giá niêm yết từ 3,2 tỷ đồng, hỗ trợ vay 70% lãi suất 0% trong 18 tháng ạ.',
-                kbText: '<file name="du_an_can_ho.txt">\n## Chính sách ưu đãi mở bán\n- Chiết khấu 5% cho khách thanh toán sớm.\n- Tặng gói nội thất 100 triệu đồng cho 20 khách đầu tiên.\n- Studio 32m2: từ 1,6 tỷ · 2PN 65m2: từ 3,2 tỷ.\n</file>'
-            }
-        };
-
-        function simReadConfig() {
-            return {
-                role: document.getElementById('sim-role').value.trim(),
-                pronoun: document.getElementById('sim-pronoun').value,
-                tone: document.getElementById('sim-tone').value,
-                responseLength: document.getElementById('sim-length').value,
-                temperature: parseFloat(document.getElementById('sim-temp').value || '0.4'),
-                reasoningEffort: document.getElementById('sim-effort').value,
-                fallbackAction: document.getElementById('sim-fallback').value,
-                businessGuidance: document.getElementById('sim-guidance').value,
-                useKnowledge: document.getElementById('sim-use-kb').checked,
-                useQa: document.getElementById('sim-use-qa').checked,
-                simulateSatekSchema: document.getElementById('sim-satek-schema').checked,
-                knownName: document.getElementById('sim-known-name').value.trim(),
-                knownPhone: document.getElementById('sim-known-phone').value.trim(),
-                qnaText: document.getElementById('sim-qna').value,
-                kbText: document.getElementById('sim-kb').value
-            };
+        function simFormatBytes(bytes) {
+            var n = Number(bytes || 0);
+            return n >= 1024 ? (n / 1024).toFixed(1) + ' KB' : (n + ' B');
         }
 
-        function simWriteConfig(cfg) {
-            document.getElementById('sim-role').value = cfg.role || '';
-            document.getElementById('sim-pronoun').value = cfg.pronoun || 'Em/ Anh-Chị (Thân mật, CSKH)';
-            document.getElementById('sim-tone').value = cfg.tone || 'friendly';
-            document.getElementById('sim-length').value = String(cfg.responseLength || '4');
-            document.getElementById('sim-temp').value = String(cfg.temperature ?? 0.4);
-            document.getElementById('sim-temp-val').textContent = String(cfg.temperature ?? 0.4);
-            document.getElementById('sim-effort').value = cfg.reasoningEffort || 'low';
-            document.getElementById('sim-fallback').value = cfg.fallbackAction || 'staff';
-            document.getElementById('sim-guidance').value = cfg.businessGuidance || '';
-            document.getElementById('sim-use-kb').checked = cfg.useKnowledge !== false;
-            document.getElementById('sim-use-qa').checked = cfg.useQa !== false;
-            document.getElementById('sim-satek-schema').checked = cfg.simulateSatekSchema !== false;
-            document.getElementById('sim-known-name').value = cfg.knownName || '';
-            document.getElementById('sim-known-phone').value = cfg.knownPhone || '';
-            document.getElementById('sim-qna').value = cfg.qnaText || '';
-            document.getElementById('sim-kb').value = cfg.kbText || '';
-            document.getElementById('sim-chat-title').textContent = cfg.role || 'Trợ lý AI';
+        function simSetSaveState(state, label) {
+            var badge = document.getElementById('sim-save-badge');
+            if (!badge) return;
+            simDirty = state === 'dirty';
+            badge.className = 'pill ' + (state === 'saved' ? 'pill-ok' : (state === 'error' ? 'pill-err' : 'pill-warn'));
+            badge.textContent = label || (state === 'saved' ? '✓ Đã lưu' : '● Chưa lưu');
+        }
+
+        function simMarkDirty() {
+            var roleVal = document.getElementById('sim-role').value.trim();
+            document.getElementById('sim-chat-title').textContent = roleVal || 'Trợ lý AI';
+            simSetSaveState('dirty', '● Chưa lưu');
+        }
+
+        function simOpenProfile(id, updateUrl) {
+            var found = simProfiles.find(function (p) { return Number(p.id) === Number(id); });
+            if (!found) return;
+            simCurrentProfile = found;
+            simKbFiles = (found.kbFiles || []).map(function (f) { return Object.assign({}, f); });
+            simQnaItems = (found.qnaItems || []).map(function (q) { return Object.assign({}, q); });
+            simEditingKbId = null;
+
+            document.getElementById('sim-profile-name').value = found.name || '';
+            document.getElementById('sim-role').value = found.role || '';
+            document.getElementById('sim-pronoun').value = found.pronoun || 'Em/ Anh-Chị (Thân mật, CSKH)';
+            document.getElementById('sim-tone').value = found.tone || 'friendly';
+            document.getElementById('sim-length').value = String(found.responseLength || '4');
+            document.getElementById('sim-temp').value = String(found.temperature ?? 0.4);
+            document.getElementById('sim-temp-val').textContent = String(found.temperature ?? 0.4);
+            document.getElementById('sim-effort').value = found.reasoningEffort || 'low';
+            document.getElementById('sim-fallback').value = found.fallbackAction || 'staff';
+            document.getElementById('sim-guidance').value = found.businessGuidance || '';
+            document.getElementById('sim-use-kb').checked = found.useKnowledge !== false;
+            document.getElementById('sim-use-qa').checked = found.useQa !== false;
+            document.getElementById('sim-satek-schema').checked = found.simulateSatekSchema !== false;
+            document.getElementById('sim-known-name').value = found.knownName || '';
+            document.getElementById('sim-known-phone').value = found.knownPhone || '';
+            document.getElementById('sim-chat-title').textContent = found.role || found.name || 'Trợ lý AI';
+
+            document.getElementById('sim-list-view').setAttribute('hidden', '');
+            document.getElementById('sim-editor-view').removeAttribute('hidden');
+            document.getElementById('sim-kb-editor').setAttribute('hidden', '');
+
+            simSwitchSubtab('behavior');
+            simRenderKbList();
+            simRenderQnaList();
+            simResetChat();
+            simSetSaveState('saved', '✓ Đã lưu');
+
+            if (updateUrl !== false && window.history && window.history.replaceState) {
+                var url = new URL(window.location.href);
+                url.searchParams.set('tab', 'simulator');
+                url.searchParams.set('profile', String(found.id));
+                window.history.replaceState({}, '', url.toString());
+            }
+        }
+
+        function simBackToList() {
+            if (simDirty && !confirm('Bạn có thay đổi chưa lưu vào DB. Vẫn quay lại danh sách?')) {
+                return;
+            }
+            simCurrentProfile = null;
+            document.getElementById('sim-editor-view').setAttribute('hidden', '');
+            document.getElementById('sim-list-view').removeAttribute('hidden');
+            if (window.history && window.history.replaceState) {
+                var url = new URL(window.location.href);
+                url.searchParams.set('tab', 'simulator');
+                url.searchParams.delete('profile');
+                window.history.replaceState({}, '', url.toString());
+            }
         }
 
         function simSwitchSubtab(name) {
@@ -1732,21 +1810,299 @@
             });
         }
 
-        function simSaveConfig() {
-            var cfg = simReadConfig();
-            document.getElementById('sim-chat-title').textContent = cfg.role || 'Trợ lý AI';
-            try { localStorage.setItem(SIM_STORAGE_KEY, JSON.stringify(cfg)); } catch (e) {}
+        function simReadConfig() {
+            return {
+                name: document.getElementById('sim-profile-name').value.trim() || 'Cấu hình FE',
+                role: document.getElementById('sim-role').value.trim() || 'Trợ lý AI',
+                pronoun: document.getElementById('sim-pronoun').value,
+                tone: document.getElementById('sim-tone').value,
+                responseLength: document.getElementById('sim-length').value,
+                temperature: parseFloat(document.getElementById('sim-temp').value || '0.4'),
+                reasoningEffort: document.getElementById('sim-effort').value,
+                fallbackAction: document.getElementById('sim-fallback').value,
+                businessGuidance: document.getElementById('sim-guidance').value,
+                useKnowledge: document.getElementById('sim-use-kb').checked,
+                useQa: document.getElementById('sim-use-qa').checked,
+                simulateSatekSchema: document.getElementById('sim-satek-schema').checked,
+                knownName: document.getElementById('sim-known-name').value.trim(),
+                knownPhone: document.getElementById('sim-known-phone').value.trim(),
+                kbFiles: simKbFiles,
+                qnaItems: simQnaItems
+            };
         }
 
-        function simApplyPreset(key) {
-            var preset = SIM_PRESETS[key];
-            if (!preset) return;
-            document.querySelectorAll('[data-sim-preset]').forEach(function (b) {
-                b.setAttribute('aria-pressed', b.getAttribute('data-sim-preset') === key ? 'true' : 'false');
+        function simRenderKbList() {
+            document.getElementById('sim-kb-count').textContent = String(simKbFiles.length);
+            var wrap = document.getElementById('sim-kb-list');
+            wrap.innerHTML = '';
+            if (simKbFiles.length === 0) {
+                wrap.innerHTML = '<div class="f-hint" style="text-align:center;padding:18px 8px">Chưa có file tài liệu nào. Bấm <strong>↑ Tải file lên</strong> hoặc <strong>+ Soạn mới</strong> để thêm Kho kiến thức.</div>';
+                return;
+            }
+            simKbFiles.forEach(function (f) {
+                var row = document.createElement('div');
+                row.className = 'sim-file-row';
+
+                var meta = document.createElement('div');
+                meta.className = 'sim-file-meta';
+
+                var cb = document.createElement('input');
+                cb.type = 'checkbox';
+                cb.checked = f.enabled !== false;
+                cb.title = 'Bật/tắt file này khi gửi AI';
+                cb.onchange = function () {
+                    f.enabled = cb.checked;
+                    simMarkDirty();
+                };
+
+                var info = document.createElement('div');
+                info.style.minWidth = '0';
+                var nm = document.createElement('div');
+                nm.className = 'sim-file-name mono';
+                nm.textContent = f.name;
+                nm.title = f.name;
+                var sz = document.createElement('div');
+                sz.className = 'f-hint num';
+                sz.textContent = simFormatBytes((f.content || '').length) + (f.enabled === false ? ' · Đang tắt' : '');
+                info.appendChild(nm);
+                info.appendChild(sz);
+
+                meta.appendChild(cb);
+                meta.appendChild(info);
+
+                var acts = document.createElement('div');
+                acts.className = 'row-actions';
+
+                var editBtn = document.createElement('button');
+                editBtn.type = 'button';
+                editBtn.className = 'btn btn-secondary btn-sm';
+                editBtn.textContent = 'Sửa';
+                editBtn.onclick = function () { simEditKbFile(f.id); };
+
+                var delBtn = document.createElement('button');
+                delBtn.type = 'button';
+                delBtn.className = 'btn btn-danger-ghost btn-sm';
+                delBtn.textContent = 'Xóa';
+                delBtn.onclick = function () { simDeleteKbFile(f.id, f.name); };
+
+                acts.appendChild(editBtn);
+                acts.appendChild(delBtn);
+
+                row.appendChild(meta);
+                row.appendChild(acts);
+                wrap.appendChild(row);
             });
-            simWriteConfig(preset);
-            simSaveConfig();
-            simResetChat();
+        }
+
+        function simStartNewKbFile() {
+            simEditingKbId = null;
+            document.getElementById('sim-kb-edit-name').value = 'tai_lieu_moi.txt';
+            document.getElementById('sim-kb-edit-content').value = '';
+            document.getElementById('sim-kb-editor').removeAttribute('hidden');
+            document.getElementById('sim-kb-edit-name').focus();
+        }
+
+        function simEditKbFile(fileId) {
+            var f = simKbFiles.find(function (item) { return item.id === fileId; });
+            if (!f) return;
+            simEditingKbId = f.id;
+            document.getElementById('sim-kb-edit-name').value = f.name;
+            document.getElementById('sim-kb-edit-content').value = f.content || '';
+            document.getElementById('sim-kb-editor').removeAttribute('hidden');
+            document.getElementById('sim-kb-edit-content').focus();
+        }
+
+        function simCloseKbEditor() {
+            simEditingKbId = null;
+            document.getElementById('sim-kb-editor').setAttribute('hidden', '');
+        }
+
+        async function simCommitKbFileEdit() {
+            var name = document.getElementById('sim-kb-edit-name').value.trim();
+            var content = document.getElementById('sim-kb-edit-content').value;
+            if (!name) { alert('Vui lòng nhập tên file.'); return; }
+            if (simEditingKbId) {
+                var target = simKbFiles.find(function (item) { return item.id === simEditingKbId; });
+                if (target) {
+                    target.name = name;
+                    target.content = content;
+                    target.size = content.length;
+                }
+            } else {
+                simKbFiles.push({
+                    id: 'kb_' + Math.random().toString(36).slice(2, 10),
+                    name: name,
+                    content: content,
+                    size: content.length,
+                    enabled: true
+                });
+            }
+            simCloseKbEditor();
+            simRenderKbList();
+            await simSaveToServer();
+        }
+
+        async function simUploadKbFiles(inputEl) {
+            if (!simCurrentProfile || !inputEl.files || inputEl.files.length === 0) return;
+            var btn = document.getElementById('sim-kb-upload-btn');
+            var fd = new FormData();
+            for (var i = 0; i < inputEl.files.length; i++) {
+                fd.append('files[]', inputEl.files[i]);
+            }
+            btn.disabled = true;
+            btn.textContent = 'Đang tải...';
+
+            try {
+                var res = await fetch(window.__SIM_ROUTES__.updateBase + '/' + simCurrentProfile.id + '/kb-files', {
+                    method: 'POST',
+                    headers: {
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': @json(csrf_token())
+                    },
+                    body: fd
+                });
+                var data = await res.json();
+                if (!res.ok || !data.ok) {
+                    alert(data.message || 'Không thể tải file lên.');
+                } else if (data.profile) {
+                    simSyncProfileCache(data.profile);
+                    simKbFiles = (data.profile.kbFiles || []).map(function (f) { return Object.assign({}, f); });
+                    simRenderKbList();
+                    simSetSaveState('saved', '✓ Đã lưu file KB');
+                }
+            } catch (err) {
+                alert('Lỗi upload: ' + (err && err.message ? err.message : String(err)));
+            } finally {
+                inputEl.value = '';
+                btn.disabled = false;
+                btn.textContent = '↑ Tải file lên';
+            }
+        }
+
+        async function simDeleteKbFile(fileId, fileName) {
+            if (!simCurrentProfile || !confirm('Xóa file "' + fileName + '" khỏi Kho kiến thức?')) return;
+            try {
+                var res = await fetch(window.__SIM_ROUTES__.updateBase + '/' + simCurrentProfile.id + '/kb-files/' + encodeURIComponent(fileId), {
+                    method: 'DELETE',
+                    headers: {
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': @json(csrf_token())
+                    }
+                });
+                var data = await res.json();
+                if (res.ok && data.ok && data.profile) {
+                    simSyncProfileCache(data.profile);
+                    simKbFiles = (data.profile.kbFiles || []).map(function (f) { return Object.assign({}, f); });
+                    simRenderKbList();
+                    simSetSaveState('saved', '✓ Đã cập nhật KB');
+                }
+            } catch (err) {
+                alert('Lỗi xóa file: ' + (err && err.message ? err.message : String(err)));
+            }
+        }
+
+        function simRenderQnaList() {
+            document.getElementById('sim-qna-count').textContent = String(simQnaItems.length);
+            var wrap = document.getElementById('sim-qna-list');
+            wrap.innerHTML = '';
+            if (simQnaItems.length === 0) {
+                wrap.innerHTML = '<div class="f-hint" style="text-align:center;padding:18px 8px">Chưa có Q&amp;A nào. Bấm <strong>+ Thêm Q&amp;A</strong> để tạo câu hỏi thường gặp.</div>';
+                return;
+            }
+            simQnaItems.forEach(function (item, idx) {
+                var card = document.createElement('div');
+                card.className = 'sim-qna-card';
+
+                var head = document.createElement('div');
+                head.style.display = 'flex';
+                head.style.justifyContent = 'space-between';
+                head.style.alignItems = 'center';
+                var lbl = document.createElement('span');
+                lbl.className = 'f-hint';
+                lbl.style.fontWeight = '700';
+                lbl.textContent = 'Q&A #' + (idx + 1);
+                var del = document.createElement('button');
+                del.type = 'button';
+                del.className = 'btn btn-danger-ghost btn-sm';
+                del.textContent = 'Xóa';
+                del.onclick = function () {
+                    simQnaItems.splice(idx, 1);
+                    simRenderQnaList();
+                    simMarkDirty();
+                };
+                head.appendChild(lbl);
+                head.appendChild(del);
+
+                var qInput = document.createElement('input');
+                qInput.type = 'text';
+                qInput.className = 'input-well sim-input-sm';
+                qInput.placeholder = 'Câu hỏi khách thường hỏi...';
+                qInput.value = item.question || '';
+                qInput.oninput = function () { item.question = qInput.value; simMarkDirty(); };
+
+                var aInput = document.createElement('textarea');
+                aInput.className = 'input-well';
+                aInput.style.minHeight = '58px';
+                aInput.style.fontSize = '13px';
+                aInput.placeholder = 'Câu trả lời mẫu...';
+                aInput.value = item.answer || '';
+                aInput.oninput = function () { item.answer = aInput.value; simMarkDirty(); };
+
+                card.appendChild(head);
+                card.appendChild(qInput);
+                card.appendChild(aInput);
+                wrap.appendChild(card);
+            });
+        }
+
+        function simAddQnaItem() {
+            simQnaItems.push({ question: '', answer: '' });
+            simRenderQnaList();
+            simMarkDirty();
+        }
+
+        function simSyncProfileCache(updated) {
+            var idx = simProfiles.findIndex(function (p) { return Number(p.id) === Number(updated.id); });
+            if (idx >= 0) simProfiles[idx] = updated;
+            else simProfiles.unshift(updated);
+            simCurrentProfile = updated;
+        }
+
+        async function simSaveToServer() {
+            if (!simCurrentProfile) return;
+            var btn = document.getElementById('sim-save-btn');
+            var cfg = simReadConfig();
+            btn.disabled = true;
+            btn.textContent = 'Đang lưu...';
+
+            try {
+                var res = await fetch(window.__SIM_ROUTES__.updateBase + '/' + simCurrentProfile.id, {
+                    method: 'PUT',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': @json(csrf_token())
+                    },
+                    body: JSON.stringify(cfg)
+                });
+                var data = await res.json();
+                if (!res.ok || !data.ok) {
+                    simSetSaveState('error', '✕ Lỗi lưu');
+                    alert(data.message || 'Không thể lưu cấu hình.');
+                } else {
+                    simSyncProfileCache(data.profile);
+                    simKbFiles = (data.profile.kbFiles || []).map(function (f) { return Object.assign({}, f); });
+                    simQnaItems = (data.profile.qnaItems || []).map(function (q) { return Object.assign({}, q); });
+                    simRenderKbList();
+                    simRenderQnaList();
+                    simSetSaveState('saved', '✓ Đã lưu DB');
+                }
+            } catch (err) {
+                simSetSaveState('error', '✕ Lỗi mạng');
+            } finally {
+                btn.disabled = false;
+                btn.textContent = 'Lưu cấu hình';
+            }
         }
 
         function simCopyConfigJson(btn) {
@@ -1771,14 +2127,14 @@
                 el.setAttribute('hidden', '');
                 return;
             }
-            el.textContent = simLastSystemPrompt || 'Gửi 1 tin nhắn để xem chính xác System Prompt được ghép từ cấu hình FE.';
+            el.textContent = simLastSystemPrompt || 'Gửi 1 tin nhắn để xem chính xác System Prompt được ghép từ cấu hình FE & các file KB.';
             el.removeAttribute('hidden');
         }
 
         function simResetChat() {
             simHistory = [];
             var box = document.getElementById('sim-messages');
-            box.innerHTML = '<div class="sim-empty-chat">Chọn một câu test nhanh phía trên hoặc gõ tin nhắn bên dưới để kiểm thử trực tiếp cấu hình FE hiện tại.</div>';
+            box.innerHTML = '<div class="sim-empty-chat">Chọn câu mẫu phía trên hoặc gõ tin nhắn bên dưới để test trực tiếp Pipeline thật với Kho kiến thức &amp; cấu hình FE bên trái.</div>';
         }
 
         function simAppendBubble(role, text, meta) {
@@ -1877,7 +2233,7 @@
             btn.disabled = true;
 
             try {
-                var res = await fetch(@json(route('admin.simulator.chat')), {
+                var res = await fetch(window.__SIM_ROUTES__.chat, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
@@ -1914,11 +2270,9 @@
             }
         }
 
-        (function initSimulator() {
-            var saved = null;
-            try { saved = JSON.parse(localStorage.getItem(SIM_STORAGE_KEY) || 'null'); } catch (e) {}
-            simWriteConfig(saved || SIM_PRESETS.satek);
-        })();
+        if (window.__SIM_INITIAL_ID__) {
+            simOpenProfile(window.__SIM_INITIAL_ID__, false);
+        }
     </script>
 </body>
 </html>
