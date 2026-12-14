@@ -629,11 +629,11 @@
         .snippet-bar {
             display: flex;
             align-items: center;
-            gap: 8px;
+            gap: 6px;
             background: var(--well);
             border-radius: var(--radius-md);
-            padding: 6px 8px 6px 10px;
-            max-width: 390px;
+            padding: 5px 6px 5px 10px;
+            max-width: 250px;
         }
         .snippet-text {
             flex: 1;

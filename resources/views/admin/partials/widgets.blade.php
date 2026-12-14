@@ -68,9 +68,9 @@
                             </td>
                             <td>
                                 @if ($w->is_active)
-                                    <span class="pill pill-ok">✓ Hoạt động</span>
+                                    <span class="pill pill-ok">✓ Bật</span>
                                 @else
-                                    <span class="pill pill-err">✕ Tạm tắt</span>
+                                    <span class="pill pill-err">✕ Tắt</span>
                                 @endif
                             </td>
                             <td class="td-num">
