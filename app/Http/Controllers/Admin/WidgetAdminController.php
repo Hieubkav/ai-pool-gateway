@@ -22,6 +22,7 @@ class WidgetAdminController extends Controller
 
         return redirect()
             ->route('admin.dashboard')
+            ->with('active_tab', 'widgets')
             ->with('success', "Đã tạo key CDN cho [{$widget->name}]: {$widget->site_code}");
     }
 
@@ -34,6 +35,7 @@ class WidgetAdminController extends Controller
 
         return redirect()
             ->route('admin.dashboard')
+            ->with('active_tab', 'widgets')
             ->with('success', "Đã cập nhật cấu hình CDN [{$widget->name}].");
     }
 
@@ -45,6 +47,7 @@ class WidgetAdminController extends Controller
 
         return redirect()
             ->route('admin.dashboard')
+            ->with('active_tab', 'widgets')
             ->with('success', "Đã {$state} key CDN [{$widget->name}].");
     }
 
@@ -54,6 +57,7 @@ class WidgetAdminController extends Controller
 
         return redirect()
             ->route('admin.dashboard')
+            ->with('active_tab', 'widgets')
             ->with('success', "Đã xoay mã nhúng mới cho [{$widget->name}]: {$widget->site_code}");
     }
 
@@ -64,6 +68,7 @@ class WidgetAdminController extends Controller
 
         return redirect()
             ->route('admin.dashboard')
+            ->with('active_tab', 'widgets')
             ->with('success', "Đã xóa key CDN [{$name}].");
     }
 

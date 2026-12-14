@@ -29,6 +29,7 @@ class TokenAdminController extends Controller
 
         return redirect()
             ->route('admin.dashboard')
+            ->with('active_tab', 'tokens')
             ->with('new_api_token', $token->plainTextToken)
             ->with('success', "Đã tạo API Token [{$validated['token_name']}]. Hãy copy ngay, hệ thống chỉ hiển thị 1 lần.");
     }
@@ -39,6 +40,7 @@ class TokenAdminController extends Controller
 
         return redirect()
             ->route('admin.dashboard')
+            ->with('active_tab', 'tokens')
             ->with('success', 'Đã thu hồi API Token.');
     }
 }

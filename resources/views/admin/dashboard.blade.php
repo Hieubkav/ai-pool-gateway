@@ -3,46 +3,60 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Admin · Workers AI Pool &amp; CDN</title>
+    <title>Admin · Workers AI Gateway</title>
     <style>
         *, *::before, *::after { box-sizing: border-box; }
         :root {
-            /* Cool Grey Ramp (Refactoring UI p.151) */
-            --grey-900: hsl(215, 28%, 15%);
+            /* Cool Grey Ramp (RUI-065, RUI-072) */
+            --grey-900: hsl(215, 28%, 14%);
             --grey-800: hsl(215, 22%, 24%);
             --grey-700: hsl(215, 16%, 36%);
-            --grey-500: hsl(215, 13%, 50%);
+            --grey-500: hsl(215, 14%, 48%);
+            --grey-400: hsl(215, 16%, 64%);
             --grey-300: hsl(214, 22%, 86%);
-            --grey-200: hsl(213, 26%, 92%);
-            --grey-100: hsl(214, 32%, 96%);
+            --grey-200: hsl(214, 26%, 92%);
+            --grey-100: hsl(214, 30%, 96%);
+            --canvas: hsl(214, 32%, 98%);
+            --sidebar-bg: hsl(214, 26%, 96%);
             --surface: #ffffff;
-            --well: hsl(212, 26%, 96%);
+            --well: hsl(214, 28%, 96%);
 
-            /* Primary Blue-Indigo Ramp (Refactoring UI p.150) */
-            --primary-900: hsl(230, 58%, 26%);
-            --primary-600: hsl(230, 68%, 46%);
-            --primary-500: hsl(230, 68%, 52%);
-            --primary-100: hsl(228, 90%, 96%);
+            /* Primary Blue-Indigo Ramp (RUI-064) */
+            --primary-900: hsl(230, 58%, 24%);
+            --primary-700: hsl(230, 68%, 42%);
+            --primary-600: hsl(230, 68%, 48%);
+            --primary-500: hsl(230, 70%, 54%);
+            --primary-100: hsl(228, 92%, 96%);
 
-            /* Semantic Flipped-Contrast Pills (RUI-075, RUI-077) */
-            --ok-bg: hsl(146, 72%, 94%);
+            /* Flipped-Contrast Semantic Pills (RUI-075, RUI-077) */
+            --ok-bg: hsl(146, 70%, 94%);
             --ok-fg: hsl(146, 68%, 18%);
-            --warn-bg: hsl(48, 92%, 93%);
+            --ok-dot: hsl(146, 60%, 38%);
+            --warn-bg: hsl(44, 94%, 92%);
             --warn-fg: hsl(32, 82%, 22%);
+            --warn-dot: hsl(36, 86%, 46%);
             --err-bg: hsl(356, 84%, 95%);
             --err-fg: hsl(356, 70%, 26%);
             --err-accent: hsl(356, 72%, 48%);
 
+            --cf-bg: hsl(212, 92%, 94%);
+            --cf-fg: hsl(215, 72%, 26%);
+            --groq-bg: hsl(24, 96%, 94%);
+            --groq-fg: hsl(22, 82%, 26%);
+
+            --radius-sm: 6px;
             --radius-md: 8px;
             --radius-lg: 12px;
-            --shadow-btn: inset 0 1px 0 hsla(224, 100%, 85%, 0.4), 0 1px 3px hsla(215, 30%, 15%, 0.16);
-            --shadow-card: 0 1px 2px hsla(215, 25%, 15%, 0.05), 0 4px 12px hsla(215, 25%, 15%, 0.06);
-            --shadow-modal: 0 20px 50px hsla(215, 35%, 12%, 0.25);
+
+            /* 2-layer Shadows (RUI-086, RUI-122) */
+            --shadow-card: 0 1px 2px hsla(215, 25%, 15%, 0.05), 0 4px 12px hsla(215, 25%, 15%, 0.04);
+            --shadow-btn: inset 0 1px 0 hsla(224, 100%, 88%, 0.35), 0 1px 2px hsla(215, 30%, 15%, 0.16);
+            --shadow-modal: 0 20px 50px hsla(215, 35%, 12%, 0.24);
         }
 
         body {
             margin: 0;
-            background: var(--grey-100);
+            background: var(--canvas);
             color: var(--grey-900);
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
             font-size: 14px;
@@ -56,33 +70,47 @@
             font-size: 12px;
         }
 
-        /* Topbar */
-        .topbar {
-            background: var(--surface);
-            border-bottom: 1px solid var(--grey-200);
-            position: sticky;
+        /* Top Brand Accent Bar (RUI-113) */
+        .accent-bar {
+            position: fixed;
             top: 0;
-            z-index: 20;
+            left: 0;
+            right: 0;
+            height: 3px;
+            background: linear-gradient(90deg, var(--primary-500), hsl(252, 74%, 60%));
+            z-index: 40;
         }
-        .topbar-inner {
-            max-width: 1200px;
-            margin: 0 auto;
-            padding: 12px 24px;
+
+        /* App Shell: Fixed 236px Sidebar + Fluid Main (RUI-039) */
+        .app-shell {
+            display: grid;
+            grid-template-columns: 236px minmax(0, 1fr);
+            min-height: 100vh;
+            padding-top: 3px;
+        }
+
+        .sidebar {
+            background: var(--sidebar-bg);
+            border-right: 1px solid var(--grey-200);
+            padding: 20px 12px;
             display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
+            flex-direction: column;
+            gap: 24px;
+            position: sticky;
+            top: 3px;
+            height: calc(100vh - 3px);
         }
+
         .brand {
             display: flex;
             align-items: center;
-            gap: 12px;
+            gap: 10px;
+            padding: 4px 10px;
         }
         .brand-mark {
             width: 32px;
             height: 32px;
-            border-radius: 8px;
+            border-radius: var(--radius-md);
             background: var(--primary-500);
             color: #ffffff;
             display: grid;
@@ -90,55 +118,194 @@
             box-shadow: var(--shadow-btn);
             flex-shrink: 0;
         }
+        .brand-meta { min-width: 0; }
         .brand-title {
-            font-size: 16px;
+            display: block;
+            font-size: 15px;
             font-weight: 700;
             letter-spacing: -0.015em;
             color: var(--grey-900);
+            line-height: 1.25;
         }
-        .model-pill {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            padding: 3px 10px;
-            border-radius: 999px;
-            background: var(--primary-100);
-            color: var(--primary-900);
+        .brand-model {
+            display: block;
             font-size: 12px;
-            font-weight: 600;
-        }
-        .topbar-right {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: 12px;
-        }
-        .admin-user {
-            font-size: 13px;
-            font-weight: 500;
-            color: var(--grey-700);
+            color: var(--grey-500);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            max-width: 155px;
         }
 
-        /* Main Container */
-        .page {
-            max-width: 1200px;
+        .nav-group {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .nav-section-label {
+            font-size: 11px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: var(--grey-500);
+            padding: 0 12px 6px;
+        }
+        .nav-item {
+            width: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 9px 12px;
+            border: 0;
+            border-left: 3px solid transparent;
+            border-radius: var(--radius-md);
+            background: transparent;
+            color: var(--grey-700);
+            font-family: inherit;
+            font-size: 14px;
+            font-weight: 500;
+            text-align: left;
+            cursor: pointer;
+            transition: background-color 140ms ease, color 140ms ease;
+        }
+        .nav-item:hover {
+            background: hsla(215, 25%, 15%, 0.04);
+            color: var(--grey-900);
+        }
+        .nav-item:focus-visible {
+            outline: 2px solid var(--primary-500);
+            outline-offset: -2px;
+        }
+        .nav-item[aria-selected="true"] {
+            background: var(--surface);
+            color: var(--primary-700);
+            font-weight: 600;
+            border-left-color: var(--primary-500);
+            box-shadow: 0 1px 2px hsla(215, 25%, 15%, 0.05);
+        }
+        .nav-item-left {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            min-width: 0;
+        }
+        .nav-icon {
+            width: 16px;
+            height: 16px;
+            flex-shrink: 0;
+            opacity: 0.72;
+        }
+        .nav-item[aria-selected="true"] .nav-icon { opacity: 1; color: var(--primary-600); }
+        .nav-count {
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--grey-500);
+            background: var(--grey-200);
+            padding: 1px 7px;
+            border-radius: 999px;
+            flex-shrink: 0;
+        }
+        .nav-item[aria-selected="true"] .nav-count {
+            background: var(--primary-100);
+            color: var(--primary-900);
+        }
+
+        .sidebar-footer {
+            margin-top: auto;
+            padding-top: 16px;
+            border-top: 1px solid var(--grey-200);
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .admin-account {
+            padding: 0 10px;
+            font-size: 12px;
+            color: var(--grey-500);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .sidebar-links {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 0 6px;
+        }
+
+        /* Main Workspace */
+        .main-wrap {
+            min-width: 0;
+            padding: 28px 32px 64px;
+        }
+        .main-inner {
+            max-width: 1080px;
             margin: 0 auto;
-            padding: 28px 24px 64px;
             display: flex;
             flex-direction: column;
             gap: 24px;
+        }
+
+        /* Mobile Topbar + Tabs (< 960px, RUI-037, RUI-110) */
+        .mobile-header {
+            display: none;
+            background: var(--surface);
+            border-bottom: 1px solid var(--grey-200);
+            position: sticky;
+            top: 3px;
+            z-index: 25;
+        }
+        .mobile-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 12px 16px 8px;
+        }
+        .mobile-tabs {
+            display: flex;
+            gap: 4px;
+            overflow-x: auto;
+            padding: 0 12px;
+            scrollbar-width: none;
+        }
+        .mobile-tabs::-webkit-scrollbar { display: none; }
+        .mobile-tab {
+            border: 0;
+            border-bottom: 2px solid transparent;
+            background: transparent;
+            color: var(--grey-700);
+            font-family: inherit;
+            font-size: 13px;
+            font-weight: 500;
+            padding: 10px 12px;
+            white-space: nowrap;
+            cursor: pointer;
+        }
+        .mobile-tab[aria-selected="true"] {
+            color: var(--primary-700);
+            font-weight: 600;
+            border-bottom-color: var(--primary-500);
+        }
+
+        @media (max-width: 960px) {
+            .app-shell { grid-template-columns: 1fr; }
+            .sidebar { display: none; }
+            .mobile-header { display: block; }
+            .main-wrap { padding: 20px 16px 48px; }
         }
 
         /* Page Header */
         .page-head {
             display: flex;
             flex-wrap: wrap;
-            align-items: flex-end;
+            align-items: center;
             justify-content: space-between;
             gap: 16px;
         }
         .page-head h1 {
-            margin: 0 0 4px;
+            margin: 0 0 2px;
             font-size: 24px;
             font-weight: 700;
             letter-spacing: -0.025em;
@@ -148,7 +315,7 @@
             margin: 0;
             font-size: 14px;
             color: var(--grey-500);
-            max-width: 60ch;
+            max-width: 62ch;
         }
 
         /* Buttons Pyramid (RUI-031, RUI-032) */
@@ -169,7 +336,7 @@
         .btn:focus-visible { outline: 2px solid var(--primary-500); outline-offset: 2px; }
 
         .btn-md { font-size: 14px; padding: 9px 16px; }
-        .btn-sm { font-size: 12px; padding: 6px 10px; border-radius: 6px; }
+        .btn-sm { font-size: 12px; padding: 6px 10px; border-radius: var(--radius-sm); }
 
         .btn-primary {
             background: var(--primary-500);
@@ -182,7 +349,7 @@
             background: var(--surface);
             color: var(--grey-800);
             border-color: var(--grey-300);
-            box-shadow: 0 1px 2px hsla(215, 25%, 15%, 0.05);
+            box-shadow: 0 1px 2px hsla(215, 25%, 15%, 0.04);
         }
         .btn-secondary:hover { background: var(--grey-100); }
 
@@ -204,7 +371,7 @@
             color: var(--err-fg);
         }
 
-        /* Alerts */
+        /* Alerts (RUI-111) */
         .alert {
             border-radius: var(--radius-lg);
             padding: 14px 18px;
@@ -217,7 +384,7 @@
         .alert-ok {
             background: var(--ok-bg);
             color: var(--ok-fg);
-            border-left: 4px solid hsl(146, 56%, 40%);
+            border-left: 4px solid var(--ok-dot);
         }
         .alert-err {
             background: var(--err-bg);
@@ -227,7 +394,7 @@
         .token-reveal {
             background: var(--grey-900);
             color: hsl(194, 88%, 74%);
-            border-radius: 8px;
+            border-radius: var(--radius-md);
             padding: 10px 14px;
             display: flex;
             flex-wrap: wrap;
@@ -236,76 +403,84 @@
             gap: 12px;
         }
 
-        /* KPI Strip */
+        /* KPI Strip (4 balanced cards, RUI-035, RUI-060) */
         .kpi-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            grid-template-columns: repeat(4, minmax(0, 1fr));
             gap: 16px;
+        }
+        @media (max-width: 1080px) {
+            .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (max-width: 520px) {
+            .kpi-grid { grid-template-columns: 1fr; }
         }
         .kpi-card {
             background: var(--surface);
             border-radius: var(--radius-lg);
-            padding: 20px;
+            padding: 16px 20px;
             box-shadow: var(--shadow-card);
             display: flex;
             flex-direction: column;
             gap: 6px;
+            text-align: left;
+            border: 0;
+            font-family: inherit;
+        }
+        .kpi-card.is-clickable {
+            cursor: pointer;
+            transition: transform 140ms ease, box-shadow 140ms ease;
+        }
+        .kpi-card.is-clickable:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 2px 4px hsla(215, 25%, 15%, 0.06), 0 8px 20px hsla(215, 25%, 15%, 0.06);
         }
         .kpi-label {
             font-size: 12px;
             font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
             color: var(--grey-500);
         }
         .kpi-value {
-            font-size: 28px;
+            font-size: 24px;
             font-weight: 700;
-            letter-spacing: -0.02em;
+            letter-spacing: -0.025em;
             color: var(--grey-900);
             line-height: 1.15;
         }
+        .kpi-unit {
+            font-size: 14px;
+            font-weight: 500;
+            color: var(--grey-500);
+        }
         .kpi-sub {
-            font-size: 13px;
-            color: var(--grey-700);
+            font-size: 12px;
+            color: var(--grey-500);
         }
-        .prog-track {
-            width: 100%;
-            height: 6px;
-            border-radius: 999px;
-            background: var(--grey-200);
-            overflow: hidden;
-            margin-top: 4px;
-        }
-        .prog-fill {
-            height: 100%;
-            border-radius: 999px;
-            background: var(--primary-500);
-            transition: width 200ms ease;
-        }
-        .prog-fill.is-warn { background: hsl(38, 92%, 48%); }
-        .prog-fill.is-full { background: var(--err-accent); }
 
-        /* Cards & Tables */
+        /* Cards (Shadow instead of outer border, RUI-122) */
         .card {
             background: var(--surface);
             border-radius: var(--radius-lg);
             box-shadow: var(--shadow-card);
             overflow: hidden;
         }
+        .card-narrow {
+            max-width: 760px;
+        }
         .card-head {
             padding: 18px 24px;
+            border-bottom: 1px solid var(--grey-200);
             display: flex;
             flex-wrap: wrap;
             align-items: center;
             justify-content: space-between;
             gap: 12px;
-            border-bottom: 1px solid var(--grey-200);
         }
         .card-head h2 {
             margin: 0;
             font-size: 16px;
             font-weight: 700;
+            letter-spacing: -0.015em;
             color: var(--grey-900);
         }
         .card-sub {
@@ -313,19 +488,40 @@
             font-size: 13px;
             color: var(--grey-500);
         }
-        .card-body {
-            padding: 20px 24px;
-        }
-        .two-col {
-            display: grid;
-            grid-template-columns: 1.15fr 0.85fr;
-            gap: 24px;
-            align-items: start;
-        }
-        @media (max-width: 920px) {
-            .two-col { grid-template-columns: 1fr; }
+        .card-body { padding: 20px 24px; }
+        .actions {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
         }
 
+        /* Segmented Filter Pills */
+        .seg-group {
+            display: inline-flex;
+            background: var(--grey-100);
+            padding: 3px;
+            border-radius: var(--radius-md);
+            gap: 2px;
+        }
+        .seg-btn {
+            border: 0;
+            background: transparent;
+            color: var(--grey-700);
+            font-family: inherit;
+            font-size: 12px;
+            font-weight: 600;
+            padding: 5px 10px;
+            border-radius: var(--radius-sm);
+            cursor: pointer;
+        }
+        .seg-btn[aria-pressed="true"] {
+            background: var(--surface);
+            color: var(--grey-900);
+            box-shadow: 0 1px 2px hsla(215, 25%, 15%, 0.08);
+        }
+
+        /* Tables (De-emphasized borders, merged columns, tabular-nums, RUI-060, RUI-124, RUI-126) */
         .table-wrap { overflow-x: auto; }
         table {
             width: 100%;
@@ -333,50 +529,29 @@
             text-align: left;
             font-size: 14px;
         }
-        thead {
-            background: hsl(212, 34%, 97%);
-        }
         th {
-            padding: 11px 20px;
+            padding: 9px 16px;
             font-size: 12px;
             font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-            color: var(--grey-700);
+            color: var(--grey-500);
+            background: var(--canvas);
+            border-bottom: 1px solid var(--grey-200);
             white-space: nowrap;
         }
-        td {
-            padding: 16px 20px;
-            border-top: 1px solid var(--grey-200);
-            vertical-align: top;
-        }
-        tbody tr:hover {
-            background: hsl(214, 40%, 99%);
-        }
-        .th-num, .td-num {
+        th.th-num, td.td-num {
             text-align: right;
             font-variant-numeric: tabular-nums;
             white-space: nowrap;
         }
-
-        /* Status Pills (RUI-075, RUI-077) */
-        .pill {
-            display: inline-flex;
-            align-items: center;
-            gap: 5px;
-            padding: 3px 9px;
-            border-radius: 999px;
-            font-size: 12px;
-            font-weight: 600;
-            white-space: nowrap;
+        td {
+            padding: 11px 16px;
+            vertical-align: middle;
+            border-bottom: 1px solid var(--grey-100);
+            color: var(--grey-800);
         }
-        .pill-ok { background: var(--ok-bg); color: var(--ok-fg); }
-        .pill-warn { background: var(--warn-bg); color: var(--warn-fg); }
-        .pill-err { background: var(--err-bg); color: var(--err-fg); }
-        .pill-neutral { background: var(--grey-200); color: var(--grey-800); }
-        .pill-env { background: var(--primary-100); color: var(--primary-900); }
-        .pill-cf { background: hsl(28, 94%, 93%); color: hsl(24, 82%, 24%); }
-        .pill-groq { background: hsl(265, 86%, 94%); color: hsl(265, 65%, 28%); }
+        tbody tr:last-child td { border-bottom: 0; }
+        tbody tr:hover { background: hsl(214, 40%, 99%); }
+        tbody tr.is-row-clickable { cursor: pointer; }
 
         .cell-title {
             font-weight: 600;
@@ -386,30 +561,79 @@
             gap: 8px;
         }
         .cell-meta {
-            margin-top: 4px;
             font-size: 12px;
             color: var(--grey-500);
-        }
-        .inline-code {
-            display: inline-block;
-            background: var(--well);
-            color: var(--grey-800);
-            padding: 2px 7px;
-            border-radius: 5px;
-            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-            font-size: 12px;
+            margin-top: 3px;
         }
 
-        /* Embed Code Row */
+        /* Pills (Flipped Contrast RUI-075 + non-color cues RUI-077) */
+        .pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 2px 8px;
+            border-radius: 999px;
+            font-size: 12px;
+            font-weight: 600;
+            white-space: nowrap;
+        }
+        .pill-ok { background: var(--ok-bg); color: var(--ok-fg); }
+        .pill-warn { background: var(--warn-bg); color: var(--warn-fg); }
+        .pill-err { background: var(--err-bg); color: var(--err-fg); }
+        .pill-neutral { background: var(--grey-100); color: var(--grey-700); }
+        .pill-cf { background: var(--cf-bg); color: var(--cf-fg); }
+        .pill-groq { background: var(--groq-bg); color: var(--groq-fg); }
+
+        .status-ok-quiet {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--grey-700);
+        }
+        .status-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: var(--ok-dot);
+            flex-shrink: 0;
+        }
+
+        /* Progress Bar */
+        .prog-track {
+            width: 100%;
+            height: 5px;
+            border-radius: 999px;
+            background: var(--grey-200);
+            overflow: hidden;
+            margin-top: 5px;
+        }
+        .prog-fill {
+            height: 100%;
+            border-radius: 999px;
+            background: var(--primary-500);
+        }
+        .prog-fill.is-warn { background: var(--warn-dot); }
+        .prog-fill.is-full { background: var(--err-accent); }
+
+        /* Code & Snippets */
+        .inline-code {
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 12px;
+            background: var(--grey-100);
+            color: var(--grey-800);
+            padding: 2px 6px;
+            border-radius: 4px;
+        }
         .snippet-bar {
             display: flex;
             align-items: center;
             gap: 8px;
             background: var(--well);
-            border-radius: 8px;
-            padding: 6px 8px 6px 12px;
-            box-shadow: inset 0 1px 2px hsla(215, 25%, 15%, 0.06);
-            max-width: 420px;
+            border-radius: var(--radius-md);
+            padding: 6px 8px 6px 10px;
+            max-width: 390px;
         }
         .snippet-text {
             flex: 1;
@@ -417,44 +641,18 @@
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
-            color: var(--grey-800);
+            color: var(--grey-700);
         }
-
         .row-actions {
-            display: flex;
-            flex-wrap: wrap;
+            display: inline-flex;
+            flex-wrap: nowrap;
             justify-content: flex-end;
-            gap: 4px;
-        }
-
-        /* Empty States (RUI-120, RUI-121) */
-        .empty {
-            padding: 40px 24px;
-            text-align: center;
-            display: flex;
-            flex-direction: column;
             align-items: center;
-            gap: 8px;
+            gap: 4px;
+            white-space: nowrap;
         }
-        .empty-icon {
-            width: 44px;
-            height: 44px;
-            border-radius: 12px;
-            background: var(--grey-100);
-            color: var(--grey-500);
-            display: grid;
-            place-items: center;
-            margin-bottom: 4px;
-        }
-        .empty h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--grey-900); }
-        .empty p { margin: 0 0 8px; font-size: 13px; color: var(--grey-500); max-width: 42ch; }
 
-        /* Token Add Inline Form */
-        .inline-form {
-            display: flex;
-            gap: 8px;
-            margin-bottom: 16px;
-        }
+        /* Inputs */
         .input-well {
             width: 100%;
             padding: 9px 12px;
@@ -462,41 +660,108 @@
             border: 1px solid var(--grey-300);
             background: var(--well);
             color: var(--grey-900);
-            font-size: 14px;
             font-family: inherit;
-            box-shadow: inset 0 1px 2px hsla(215, 25%, 15%, 0.06);
+            font-size: 14px;
             transition: background-color 140ms ease, border-color 140ms ease;
         }
         .input-well:focus-visible {
             outline: 2px solid var(--primary-500);
             outline-offset: 1px;
-            background: #ffffff;
+            background: var(--surface);
             border-color: transparent;
         }
-        input[type="color"].input-well {
-            height: 40px;
-            padding: 3px 5px;
-            cursor: pointer;
-        }
-        textarea.input-well {
-            min-height: 76px;
-            resize: vertical;
+        textarea.input-well { min-height: 92px; resize: vertical; line-height: 1.5; }
+        .inline-form {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 16px;
         }
 
-        /* Dialog Modal (Create & Edit Widget) */
-        dialog.modal {
-            width: min(820px, calc(100vw - 24px));
-            max-height: 90vh;
-            border: 0;
-            border-radius: 16px;
-            padding: 0;
-            background: var(--grey-100);
+        /* Log Preview & Filter */
+        .log-filter-bar {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+        }
+        .log-preview {
+            max-width: 500px;
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+        }
+        .log-q {
+            font-size: 14px;
+            font-weight: 500;
             color: var(--grey-900);
+            display: -webkit-box;
+            -webkit-line-clamp: 1;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+            word-break: break-word;
+        }
+        .log-a {
+            font-size: 13px;
+            color: var(--grey-500);
+            display: -webkit-box;
+            -webkit-line-clamp: 1;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+            word-break: break-word;
+        }
+        .log-err-line {
+            font-size: 13px;
+            color: var(--err-fg);
+            display: -webkit-box;
+            -webkit-line-clamp: 1;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+        }
+        .pager {
+            padding: 14px 24px;
+            border-top: 1px solid var(--grey-200);
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            font-size: 13px;
+            color: var(--grey-700);
+        }
+
+        /* Empty States (RUI-120) */
+        .empty {
+            padding: 48px 24px;
+            text-align: center;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 10px;
+        }
+        .empty-icon {
+            width: 44px;
+            height: 44px;
+            border-radius: 12px;
+            background: var(--primary-100);
+            color: var(--primary-600);
+            display: grid;
+            place-items: center;
+        }
+        .empty h3 { margin: 0; font-size: 16px; font-weight: 700; color: var(--grey-900); }
+        .empty p { margin: 0 0 6px; font-size: 14px; color: var(--grey-500); max-width: 44ch; }
+
+        /* Modals */
+        dialog.modal {
+            border: 0;
+            padding: 0;
+            border-radius: 16px;
+            background: transparent;
+            width: min(820px, calc(100vw - 24px));
             box-shadow: var(--shadow-modal);
             overflow: hidden;
         }
         dialog.modal::backdrop {
-            background: hsla(215, 35%, 10%, 0.55);
+            background: hsla(215, 32%, 12%, 0.45);
             backdrop-filter: blur(2px);
         }
         .modal-shell {
@@ -512,27 +777,34 @@
             background: var(--grey-100);
             display: flex;
             flex-direction: column;
-            justify-content: flex-start;
             gap: 20px;
         }
-        .modal-aside h3 {
-            margin: 0 0 6px;
-            font-size: 17px;
-            font-weight: 700;
-            letter-spacing: -0.015em;
-        }
-        .modal-aside p {
-            margin: 0;
-            font-size: 13px;
-            line-height: 1.5;
-            color: var(--grey-700);
-        }
+        .modal-aside h3 { margin: 0 0 6px; font-size: 16px; font-weight: 700; }
+        .modal-aside p { margin: 0; font-size: 13px; color: var(--grey-700); }
         .modal-main {
             background: var(--surface);
             padding: 24px;
-            border-radius: 0 16px 16px 0;
             max-height: 90vh;
             overflow-y: auto;
+        }
+        .form-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 16px;
+        }
+        @media (max-width: 560px) { .form-grid { grid-template-columns: 1fr; } }
+        .f-group { display: flex; flex-direction: column; gap: 6px; }
+        .f-group.full { grid-column: 1 / -1; }
+        .f-group label { font-size: 13px; font-weight: 600; color: var(--grey-800); }
+        .f-hint { font-size: 12px; color: var(--grey-500); }
+        .check-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 13px;
+            font-weight: 500;
+            color: var(--grey-800);
+            cursor: pointer;
         }
         .f-advanced {
             grid-column: 1 / -1;
@@ -545,20 +817,12 @@
             font-size: 13px;
             font-weight: 600;
             color: var(--grey-700);
-            user-select: none;
             list-style: none;
             display: flex;
             align-items: center;
             justify-content: space-between;
         }
         .f-advanced summary::-webkit-details-marker { display: none; }
-        .f-advanced summary::after {
-            content: '▾';
-            font-size: 12px;
-            color: var(--grey-500);
-            transition: transform 0.15s ease;
-        }
-        .f-advanced[open] summary::after { transform: rotate(180deg); }
         .f-advanced-grid {
             display: grid;
             grid-template-columns: 1fr 1fr;
@@ -567,15 +831,8 @@
             padding-top: 14px;
             border-top: 1px solid var(--grey-200);
         }
-        @media (max-width: 560px) {
-            .f-advanced-grid { grid-template-columns: 1fr; }
-        }
-        .swatch-row {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            margin-top: 4px;
-        }
+        @media (max-width: 560px) { .f-advanced-grid { grid-template-columns: 1fr; } }
+        .swatch-row { display: flex; gap: 6px; margin-top: 4px; }
         .swatch-btn {
             width: 18px;
             height: 18px;
@@ -585,50 +842,18 @@
             cursor: pointer;
             padding: 0;
         }
-        @media (max-width: 760px) {
-            .modal-main { border-radius: 0 0 16px 16px; max-height: none; overflow-y: visible; }
-        }
-        .form-grid {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 18px 16px;
-        }
-        @media (max-width: 560px) {
-            .form-grid { grid-template-columns: 1fr; }
-        }
-        .f-group { display: flex; flex-direction: column; gap: 6px; }
-        .f-group.full { grid-column: 1 / -1; }
-        .f-group label {
-            font-size: 13px;
-            font-weight: 600;
-            color: var(--grey-800);
-        }
-        .f-hint {
-            font-size: 12px;
-            color: var(--grey-500);
-        }
-        .check-row {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            font-size: 13px;
-            font-weight: 500;
-            color: var(--grey-800);
-            cursor: pointer;
-        }
         .modal-footer {
-            margin-top: 22px;
+            margin-top: 24px;
             padding-top: 16px;
             border-top: 1px solid var(--grey-200);
             display: flex;
             justify-content: flex-end;
-            gap: 10px;
+            gap: 8px;
         }
 
-        /* Live Mini Preview inside Modal */
         .preview-box {
             background: var(--surface);
-            border-radius: 12px;
+            border-radius: var(--radius-lg);
             padding: 12px;
             box-shadow: var(--shadow-card);
         }
@@ -640,74 +865,17 @@
             color: var(--grey-500);
             margin-bottom: 8px;
         }
-        .pv-chat {
-            border-radius: 10px;
-            overflow: hidden;
-            border: 1px solid var(--grey-200);
-        }
-        .pv-hdr {
-            padding: 10px 12px;
-            color: #ffffff;
-            font-size: 13px;
-            font-weight: 700;
-        }
-        .pv-body {
-            padding: 10px;
-            background: var(--grey-100);
-            font-size: 12px;
-            color: var(--grey-800);
-        }
-        .pv-bubble {
-            background: #ffffff;
-            padding: 8px 10px;
-            border-radius: 8px;
-            box-shadow: 0 1px 2px hsla(215, 25%, 15%, 0.06);
-        }
-        .log-filter-bar {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: 8px;
-        }
-        .log-preview {
-            max-width: 440px;
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-            font-size: 13px;
-        }
-        .log-line {
-            display: -webkit-box;
-            -webkit-line-clamp: 2;
-            -webkit-box-orient: vertical;
-            overflow: hidden;
-            word-break: break-word;
-        }
-        .log-role-tag {
-            font-size: 11px;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.03em;
-            color: var(--grey-500);
-            margin-right: 4px;
-        }
-        .pager {
-            padding: 14px 20px;
-            border-top: 1px solid var(--grey-200);
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            justify-content: space-between;
-            gap: 10px;
-            font-size: 13px;
-            color: var(--grey-700);
-        }
+        .pv-chat { border-radius: 10px; overflow: hidden; border: 1px solid var(--grey-200); }
+        .pv-hdr { padding: 10px 12px; color: #ffffff; font-size: 13px; font-weight: 700; }
+        .pv-body { padding: 10px; background: var(--grey-100); font-size: 12px; color: var(--grey-800); }
+        .pv-bubble { background: #ffffff; padding: 8px 10px; border-radius: 8px; }
+
         .detail-modal-body {
             padding: 24px;
             background: var(--surface);
             display: flex;
             flex-direction: column;
-            gap: 18px;
+            gap: 16px;
             max-height: 82vh;
             overflow-y: auto;
         }
@@ -719,14 +887,8 @@
             white-space: pre-wrap;
             word-break: break-word;
         }
-        .msg-item.is-assistant {
-            background: var(--primary-100);
-            color: var(--grey-900);
-        }
-        .msg-item.is-system {
-            background: hsl(212, 24%, 92%);
-            color: var(--grey-700);
-        }
+        .msg-item.is-assistant { background: var(--primary-100); color: var(--grey-900); }
+        .msg-item.is-system { background: var(--grey-200); color: var(--grey-700); }
         .msg-item-role {
             font-size: 11px;
             font-weight: 700;
@@ -735,6 +897,8 @@
             color: var(--grey-500);
             margin-bottom: 4px;
         }
+
+        [data-tab-panel][hidden] { display: none !important; }
 
         @media (prefers-reduced-motion: reduce) {
             *, *::before, *::after { transition: none !important; }
@@ -747,115 +911,190 @@
         $activePool = $poolKeys->where('status', 'active')->count();
         $activeWidgets = $widgets->where('is_active', true)->count();
         $todayWidgetReq = $widgets->sum('today_requests');
+        $currentTab = $activeTab ?? 'pool';
     @endphp
 
-    <header class="topbar">
-        <div class="topbar-inner">
+    <div class="accent-bar" aria-hidden="true"></div>
+
+    {{-- Mobile Sticky Header + Horizontal Tabs (< 960px) --}}
+    <header class="mobile-header">
+        <div class="mobile-top">
+            <div class="brand" style="padding:0">
+                <div class="brand-mark" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+                </div>
+                <span class="brand-title">AI Gateway</span>
+            </div>
+            <div class="actions">
+                <a class="btn btn-secondary btn-sm" href="{{ route('demo') }}" target="_blank">/demo ↗</a>
+                <form method="POST" action="{{ route('admin.logout') }}" style="margin:0">
+                    @csrf
+                    <button class="btn btn-ghost btn-sm" type="submit">Thoát</button>
+                </form>
+            </div>
+        </div>
+        <nav class="mobile-tabs" role="tablist" aria-label="Điều hướng quản trị">
+            <button type="button" class="mobile-tab" role="tab" data-tab-btn="pool" aria-selected="{{ $currentTab === 'pool' ? 'true' : 'false' }}">AI Key Pool ({{ $activePool }}/{{ $totalPool }})</button>
+            <button type="button" class="mobile-tab" role="tab" data-tab-btn="logs" aria-selected="{{ $currentTab === 'logs' ? 'true' : 'false' }}">Nhật ký ({{ number_format($recentLogs->total()) }})</button>
+            <button type="button" class="mobile-tab" role="tab" data-tab-btn="widgets" aria-selected="{{ $currentTab === 'widgets' ? 'true' : 'false' }}">CDN Widgets ({{ $widgets->count() }})</button>
+            <button type="button" class="mobile-tab" role="tab" data-tab-btn="tokens" aria-selected="{{ $currentTab === 'tokens' ? 'true' : 'false' }}">API Tokens ({{ $apiTokens->count() }})</button>
+        </nav>
+    </header>
+
+    <div class="app-shell">
+        {{-- Desktop Fixed Sidebar (236px, RUI-039) --}}
+        <aside class="sidebar" aria-label="Menu quản trị">
             <div class="brand">
                 <div class="brand-mark" aria-hidden="true">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
                 </div>
-                <span class="brand-title">Workers AI Gateway</span>
-                <span class="model-pill">{{ $defaultModel }}</span>
+                <div class="brand-meta">
+                    <span class="brand-title">AI Pool Gateway</span>
+                    <span class="brand-model mono" title="{{ $defaultModel }}">{{ $defaultModel }}</span>
+                </div>
             </div>
 
-            <div class="topbar-right">
-                <span class="admin-user">{{ session('admin_email') }}</span>
-                <a class="btn btn-secondary btn-sm" href="{{ route('demo') }}" target="_blank">Mở /demo ↗</a>
-                <form method="POST" action="{{ route('admin.logout') }}" style="margin:0">
-                    @csrf
-                    <button class="btn btn-ghost btn-sm" type="submit">Đăng xuất</button>
-                </form>
-            </div>
-        </div>
-    </header>
+            <nav class="nav-group" role="tablist" aria-orientation="vertical">
+                <span class="nav-section-label">Điều khiển</span>
 
-    <main class="page">
-        <div class="page-head">
-            <div>
-                <h1>Quản lý Key &amp; CDN Chat AI</h1>
-                <p>Cấp mã nhúng JS cho từng website, khóa theo domain và theo dõi pool tài khoản Cloudflare từ <code class="inline-code">.env</code>.</p>
-            </div>
-            <button type="button" class="btn btn-primary btn-md" onclick="openCreateModal()">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-                Tạo Key CDN mới
-            </button>
-        </div>
+                <button type="button" class="nav-item" role="tab" data-tab-btn="pool" aria-selected="{{ $currentTab === 'pool' ? 'true' : 'false' }}">
+                    <span class="nav-item-left">
+                        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+                        <span>AI Key Pool</span>
+                    </span>
+                    <span class="nav-count num">{{ $activePool }}/{{ $totalPool }}</span>
+                </button>
 
-        @if (session('success'))
-            <div class="alert alert-ok" role="status">
-                <div><strong>✓</strong> {{ session('success') }}</div>
-                @if (session('new_api_token'))
-                    <div class="token-reveal">
-                        <span class="mono" id="new-api-token">{{ session('new_api_token') }}</span>
-                        <button type="button" class="btn btn-secondary btn-sm" onclick="copyText(document.getElementById('new-api-token').textContent, this)">Copy Token</button>
+                <button type="button" class="nav-item" role="tab" data-tab-btn="logs" aria-selected="{{ $currentTab === 'logs' ? 'true' : 'false' }}">
+                    <span class="nav-item-left">
+                        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                        <span>Nhật ký Request</span>
+                    </span>
+                    <span class="nav-count num">{{ number_format($recentLogs->total()) }}</span>
+                </button>
+
+                <button type="button" class="nav-item" role="tab" data-tab-btn="widgets" aria-selected="{{ $currentTab === 'widgets' ? 'true' : 'false' }}">
+                    <span class="nav-item-left">
+                        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                        <span>CDN Widgets</span>
+                    </span>
+                    <span class="nav-count num">{{ $widgets->count() }}</span>
+                </button>
+
+                <button type="button" class="nav-item" role="tab" data-tab-btn="tokens" aria-selected="{{ $currentTab === 'tokens' ? 'true' : 'false' }}">
+                    <span class="nav-item-left">
+                        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                        <span>API Tokens</span>
+                    </span>
+                    <span class="nav-count num">{{ $apiTokens->count() }}</span>
+                </button>
+            </nav>
+
+            <div class="sidebar-footer">
+                <div class="admin-account" title="{{ session('admin_email') }}">{{ session('admin_email') }}</div>
+                <div class="sidebar-links">
+                    <a class="btn btn-secondary btn-sm" style="flex:1" href="{{ route('demo') }}" target="_blank">Mở /demo ↗</a>
+                    <form method="POST" action="{{ route('admin.logout') }}" style="margin:0">
+                        @csrf
+                        <button class="btn btn-ghost btn-sm" type="submit">Đăng xuất</button>
+                    </form>
+                </div>
+            </div>
+        </aside>
+
+        {{-- Main Workspace --}}
+        <main class="main-wrap">
+            <div class="main-inner">
+                <div class="page-head">
+                    <div>
+                        <h1 id="page-title">AI Pool Gateway</h1>
+                        <p id="page-desc">Theo dõi hạn mức Cloudflare &amp; Groq từ <code class="inline-code">.env</code>, cấp mã nhúng CDN và kiểm tra nhật ký.</p>
+                    </div>
+                    <button type="button" class="btn btn-primary btn-md" onclick="openCreateModal()">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+                        Tạo Key CDN
+                    </button>
+                </div>
+
+                @if (session('success'))
+                    <div class="alert alert-ok" role="status">
+                        <div><strong>✓</strong> {{ session('success') }}</div>
+                        @if (session('new_api_token'))
+                            <div class="token-reveal">
+                                <span class="mono" id="new-api-token">{{ session('new_api_token') }}</span>
+                                <button type="button" class="btn btn-secondary btn-sm" onclick="copyText(document.getElementById('new-api-token').textContent, this)">Copy Token</button>
+                            </div>
+                        @endif
                     </div>
                 @endif
-            </div>
-        @endif
 
-        @if ($errors->any())
-            <div class="alert alert-err" role="alert">
-                @foreach ($errors->all() as $err)
-                    <div><strong>!</strong> {{ $err }}</div>
-                @endforeach
-            </div>
-        @endif
+                @if ($errors->any())
+                    <div class="alert alert-err" role="alert">
+                        @foreach ($errors->all() as $err)
+                            <div><strong>!</strong> {{ $err }}</div>
+                        @endforeach
+                    </div>
+                @endif
 
-        {{-- KPI Summary Strip --}}
-        <section class="kpi-grid" aria-label="Thống kê nhanh">
-            <div class="kpi-card">
-                <span class="kpi-label">AI Key Pool (.env)</span>
-                <span class="kpi-value num">{{ $activePool }} <span style="font-size:16px;font-weight:500;color:var(--grey-500)">/ {{ $totalPool }} active</span></span>
-                <div class="prog-track" aria-label="Phần trăm đã dùng trung bình toàn bộ pool">
-                    <div
-                        class="prog-fill {{ $poolUsage['percent'] >= 100 ? 'is-full' : ($poolUsage['percent'] >= 75 ? 'is-warn' : '') }}"
-                        style="width: {{ max(0, min(100, $poolUsage['percent'])) }}%"
-                    ></div>
+                {{-- 4 Balanced KPI Cards --}}
+                <section class="kpi-grid" aria-label="Thống kê nhanh">
+                    <button type="button" class="kpi-card is-clickable" onclick="switchTab('pool')">
+                        <span class="kpi-label">Keys đang hoạt động</span>
+                        <span class="kpi-value num">{{ $activePool }} <span class="kpi-unit">/ {{ $totalPool }}</span></span>
+                        <span class="kpi-sub num">CF: {{ $poolUsage['cloudflare_keys'] }} · Groq: {{ $poolUsage['groq_keys'] }}</span>
+                    </button>
+
+                    <button type="button" class="kpi-card is-clickable" onclick="switchTab('pool')">
+                        <span class="kpi-label">Hạn mức Pool (UTC)</span>
+                        <span class="kpi-value num">{{ $poolUsage['percent'] }}%</span>
+                        <div class="prog-track" aria-hidden="true">
+                            <div
+                                class="prog-fill {{ $poolUsage['percent'] >= 100 ? 'is-full' : ($poolUsage['percent'] >= 75 ? 'is-warn' : '') }}"
+                                style="width: {{ max(0, min(100, $poolUsage['percent'])) }}%"
+                            ></div>
+                        </div>
+                    </button>
+
+                    <button type="button" class="kpi-card is-clickable" onclick="switchTab('widgets')">
+                        <span class="kpi-label">Website nhúng CDN</span>
+                        <span class="kpi-value num">{{ $activeWidgets }} <span class="kpi-unit">/ {{ $widgets->count() }} bật</span></span>
+                        <span class="kpi-sub num">{{ number_format($todayWidgetReq) }} lượt hôm nay</span>
+                    </button>
+
+                    <button type="button" class="kpi-card is-clickable" onclick="switchTab('logs')">
+                        <span class="kpi-label">Nhật ký Request</span>
+                        <span class="kpi-value num">{{ number_format($recentLogs->total()) }}</span>
+                        <span class="kpi-sub">Mở bộ lọc &amp; chi tiết →</span>
+                    </button>
+                </section>
+
+                {{-- Tab Panels (chỉ hiển thị đúng 1 khu vực tại 1 thời điểm) --}}
+                <div data-tab-panel="pool" @if ($currentTab !== 'pool') hidden @endif>
+                    @include('admin.partials.pool')
                 </div>
-                <span class="kpi-sub num">
-                    @if ($poolUsage['cloudflare_keys'] > 0)
-                        CF ({{ $poolUsage['cloudflare_keys'] }}): <strong>{{ number_format($poolUsage['neurons_used'], 1) }}</strong>/{{ number_format($poolUsage['neurons_limit']) }} n
-                    @endif
-                    @if ($poolUsage['groq_keys'] > 0)
-                        @if ($poolUsage['cloudflare_keys'] > 0) · @endif
-                        Groq ({{ $poolUsage['groq_keys'] }}): <strong>{{ number_format($poolUsage['groq_used']) }}</strong>/{{ number_format($poolUsage['groq_limit']) }} req · {{ number_format($poolUsage['groq_tokens_used']) }}/{{ number_format($poolUsage['groq_tokens_limit']) }} tok
-                    @endif
-                    · TB <strong>{{ $poolUsage['percent'] }}%</strong>
-                </span>
+
+                <div data-tab-panel="logs" @if ($currentTab !== 'logs') hidden @endif>
+                    @include('admin.partials.logs')
+                </div>
+
+                <div data-tab-panel="widgets" @if ($currentTab !== 'widgets') hidden @endif>
+                    @include('admin.partials.widgets')
+                </div>
+
+                <div data-tab-panel="tokens" @if ($currentTab !== 'tokens') hidden @endif>
+                    @include('admin.partials.tokens')
+                </div>
             </div>
-            <div class="kpi-card">
-                <span class="kpi-label">Website Nhúng CDN</span>
-                <span class="kpi-value num">{{ $activeWidgets }} <span style="font-size:16px;font-weight:500;color:var(--grey-500)">/ {{ $widgets->count() }} đang bật</span></span>
-                <span class="kpi-sub num">{{ number_format($todayWidgetReq) }} lượt hỏi đáp hôm nay</span>
-            </div>
-            <div class="kpi-card">
-                <span class="kpi-label">Server API Tokens</span>
-                <span class="kpi-value num">{{ $apiTokens->count() }}</span>
-                <span class="kpi-sub">Endpoint <code class="inline-code">POST /api/chat/completions</code></span>
-            </div>
-        </section>
+        </main>
+    </div>
 
-        {{-- Section 1: Website CDN Embed Keys --}}
-        @include('admin.partials.widgets')
-
-        {{-- Section 2: Pool Keys (.env) + Server API Tokens --}}
-        <div class="two-col">
-            @include('admin.partials.pool')
-            @include('admin.partials.tokens')
-        </div>
-
-        {{-- Section 3: Request Logs --}}
-        @include('admin.partials.logs')
-    </main>
-
-    {{-- Create / Edit Widget Modal (2-column Refactoring UI layout + Live Preview) --}}
+    {{-- Create / Edit Widget Modal --}}
     <dialog class="modal" id="widget-modal" aria-labelledby="modal-title">
         <div class="modal-shell">
             <aside class="modal-aside">
                 <div>
                     <h3 id="modal-title">Tạo Key CDN mới</h3>
-                    <p id="modal-desc">Cấp mã nhúng cho một website, giới hạn domain được phép gọi và tùy chỉnh giao diện khung chat.</p>
+                    <p id="modal-desc">Cấp mã nhúng cho một website, giới hạn domain được phép gọi và tùy chỉnh khung chat.</p>
                 </div>
 
                 <div class="preview-box">
@@ -916,7 +1155,7 @@
                     </div>
 
                     <details class="f-advanced" id="f-advanced">
-                        <summary>Tùy chỉnh hiển thị khi nhúng độc lập (tùy chọn)</summary>
+                        <summary>Tùy chỉnh hiển thị (tùy chọn)</summary>
                         <div class="f-advanced-grid">
                             <div class="f-group">
                                 <label for="f-bot-name">Tên Bot hiển thị</label>
@@ -970,29 +1209,25 @@
         </div>
         <div class="detail-modal-body">
             <div>
-                <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--grey-500);margin-bottom:8px;">
-                    Messages gửi lên
-                </div>
+                <div class="preview-label">Messages gửi lên</div>
                 <div id="log-modal-messages" style="display:flex;flex-direction:column;gap:8px;"></div>
             </div>
 
             <div>
                 <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-                    <span style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--grey-500);">
-                        Câu trả lời của AI
-                    </span>
+                    <span class="preview-label" style="margin:0">Câu trả lời của AI</span>
                     <button type="button" class="btn btn-secondary btn-sm" id="log-copy-reply">Copy câu trả lời</button>
                 </div>
                 <div class="msg-item is-assistant" id="log-modal-reply"></div>
             </div>
 
             <details id="log-reasoning-wrap" style="display:none">
-                <summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--primary-600)">Xem phần suy luận nội bộ (Reasoning)</summary>
+                <summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--primary-600)">Xem phần suy luận &amp; chẩn đoán (Reasoning)</summary>
                 <div class="msg-item" id="log-modal-reasoning" style="margin-top:8px;"></div>
             </details>
 
             <div id="log-error-wrap" style="display:none">
-                <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--err-fg);margin-bottom:6px;">Lỗi</div>
+                <div class="preview-label" style="color:var(--err-fg)">Lỗi</div>
                 <div class="alert alert-err" id="log-modal-error"></div>
             </div>
         </div>
@@ -1002,6 +1237,64 @@
         var modal = document.getElementById('widget-modal');
         var logModal = document.getElementById('log-detail-modal');
         var form = document.getElementById('widget-form');
+
+        var TAB_META = {
+            pool: {
+                title: 'AI Key Pool',
+                desc: 'Xoay vòng tự động Cloudflare Workers AI & Groq từ file .env, theo dõi hạn mức theo ngày (UTC).'
+            },
+            logs: {
+                title: 'Nhật ký Request',
+                desc: 'Tra cứu hội thoại hỏi → đáp, tokens, Neurons và tốc độ xử lý theo giờ Việt Nam (GMT+7).'
+            },
+            widgets: {
+                title: 'CDN Chat Widgets',
+                desc: 'Cấp mã nhúng script cho từng website, khóa theo domain và đặt giới hạn câu hỏi mỗi ngày.'
+            },
+            tokens: {
+                title: 'Server API Tokens',
+                desc: 'Tạo Bearer Token chuẩn OpenAI để kết nối Satek CRM hoặc backend nội bộ vào Gateway.'
+            }
+        };
+
+        function switchTab(tab, updateUrl) {
+            if (!TAB_META[tab]) tab = 'pool';
+            document.querySelectorAll('[data-tab-btn]').forEach(function (btn) {
+                btn.setAttribute('aria-selected', btn.getAttribute('data-tab-btn') === tab ? 'true' : 'false');
+            });
+            document.querySelectorAll('[data-tab-panel]').forEach(function (panel) {
+                if (panel.getAttribute('data-tab-panel') === tab) {
+                    panel.removeAttribute('hidden');
+                } else {
+                    panel.setAttribute('hidden', '');
+                }
+            });
+            document.getElementById('page-title').textContent = TAB_META[tab].title;
+            document.getElementById('page-desc').textContent = TAB_META[tab].desc;
+
+            if (updateUrl !== false && window.history && window.history.replaceState) {
+                var url = new URL(window.location.href);
+                url.searchParams.set('tab', tab);
+                window.history.replaceState({}, '', url.toString());
+            }
+        }
+
+        document.querySelectorAll('[data-tab-btn]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                switchTab(btn.getAttribute('data-tab-btn'), true);
+            });
+        });
+        switchTab(@json($currentTab), false);
+
+        function filterPoolProvider(provider) {
+            document.querySelectorAll('[data-pool-filter]').forEach(function (btn) {
+                btn.setAttribute('aria-pressed', btn.getAttribute('data-pool-filter') === provider ? 'true' : 'false');
+            });
+            document.querySelectorAll('[data-pool-row]').forEach(function (row) {
+                var match = provider === 'all' || row.getAttribute('data-pool-row') === provider;
+                row.style.display = match ? '' : 'none';
+            });
+        }
 
         function copyText(text, btn) {
             navigator.clipboard.writeText(String(text).trim()).then(function () {
@@ -1025,7 +1318,7 @@
 
         function openCreateModal() {
             document.getElementById('modal-title').textContent = 'Tạo Key CDN mới';
-            document.getElementById('modal-desc').textContent = 'Cấp mã nhúng dán thẳng vào website hoặc FE, sử dụng pool Cloudflare + Groq của server này.';
+            document.getElementById('modal-desc').textContent = 'Cấp mã nhúng dán thẳng vào website, sử dụng pool Cloudflare + Groq của server này.';
             document.getElementById('modal-submit').textContent = 'Tạo Key CDN';
             form.action = @json(route('admin.widgets.store'));
             document.getElementById('form-method').value = 'POST';
@@ -1073,17 +1366,10 @@
             modal.showModal();
         }
 
-        function closeModal() {
-            modal.close();
-        }
+        function closeModal() { modal.close(); }
 
-        modal.addEventListener('click', function (e) {
-            if (e.target === modal) closeModal();
-        });
-
-        logModal.addEventListener('click', function (e) {
-            if (e.target === logModal) logModal.close();
-        });
+        modal.addEventListener('click', function (e) { if (e.target === modal) closeModal(); });
+        logModal.addEventListener('click', function (e) { if (e.target === logModal) logModal.close(); });
 
         function openLogModal(log) {
             document.getElementById('log-modal-title').textContent = 'Request #' + log.id + ' · ' + log.source;
@@ -1129,9 +1415,7 @@
             replyBox.textContent = replyText;
 
             var copyBtn = document.getElementById('log-copy-reply');
-            copyBtn.onclick = function () {
-                copyText(replyText, copyBtn);
-            };
+            copyBtn.onclick = function () { copyText(replyText, copyBtn); };
 
             var rWrap = document.getElementById('log-reasoning-wrap');
             if (log.reasoning_text) {

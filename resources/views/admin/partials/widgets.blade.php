@@ -2,7 +2,7 @@
     <div class="card-head">
         <div>
             <h2>Key nhúng CDN cho Website</h2>
-            <p class="card-sub">Mỗi website có mã <code class="inline-code">data-code</code> riêng, whitelist domain, prompt và giới hạn ngày độc lập.</p>
+            <p class="card-sub">Mỗi website có mã <code class="inline-code">data-code</code>, domain whitelist, prompt và hạn mức ngày riêng.</p>
         </div>
     </div>
 
@@ -12,7 +12,7 @@
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
             </div>
             <h3>Chưa có Key CDN nào</h3>
-            <p>Tạo key đầu tiên để lấy đoạn thẻ script nhúng khung chat AI vào website của bạn.</p>
+            <p>Tạo key đầu tiên để lấy thẻ script nhúng khung chat AI vào website của bạn.</p>
             <button type="button" class="btn btn-primary btn-sm" onclick="openCreateModal()">+ Tạo Key CDN đầu tiên</button>
         </div>
     @else
@@ -30,8 +30,7 @@
                 <tbody>
                     @foreach ($widgets as $w)
                         @php
-                            $compactSnippet = '<script src="'.$baseUrl.'/cdn/widget.iife.js" data-code="'.$w->site_code.'" async></script>';
-                            $snippet = $compactSnippet;
+                            $snippet = '<script src="'.$baseUrl.'/cdn/widget.iife.js" data-code="'.$w->site_code.'" async></script>';
                             $widgetPayload = [
                                 'id' => $w->id,
                                 'name' => $w->name,
@@ -50,22 +49,20 @@
                         <tr>
                             <td>
                                 <div class="cell-title">
-                                    <span style="width:10px;height:10px;border-radius:50%;background:{{ $w->primary_color }};display:inline-block;flex-shrink:0" aria-hidden="true"></span>
+                                    <span style="width:9px;height:9px;border-radius:50%;background:{{ $w->primary_color }};display:inline-block;flex-shrink:0" aria-hidden="true"></span>
                                     <span>{{ $w->name }}</span>
                                 </div>
                                 <div class="cell-meta">
-                                    Bot: <strong>{{ $w->bot_name }}</strong> · Effort: {{ $w->reasoning_effort }}
-                                    <br>
-                                    Domain: {{ $w->allowed_domains ?: ($w->allow_localhost ? 'chỉ localhost' : 'chưa đặt') }}
+                                    {{ $w->bot_name }} · effort {{ $w->reasoning_effort }} · {{ $w->allowed_domains ?: ($w->allow_localhost ? 'chỉ localhost' : 'chưa đặt domain') }}
                                 </div>
                             </td>
                             <td>
                                 <div class="snippet-bar">
-                                    <span class="snippet-text mono" title="{{ $snippet }}">{{ $compactSnippet }}</span>
+                                    <span class="snippet-text mono" title="{{ $snippet }}">{{ $snippet }}</span>
                                     <button type="button" class="btn btn-secondary btn-sm" onclick="copyText(@js($snippet), this)">Copy JS</button>
                                 </div>
                                 <div class="cell-meta">
-                                    Code: <code class="inline-code">{{ $w->site_code }}</code>
+                                    <code class="inline-code">{{ $w->site_code }}</code>
                                     · <a href="{{ route('demo', ['code' => $w->site_code]) }}" target="_blank" style="color:var(--primary-600);font-weight:600;text-decoration:none">Test /demo ↗</a>
                                 </div>
                             </td>

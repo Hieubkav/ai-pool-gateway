@@ -1,15 +1,20 @@
-<section class="card">
+<section class="card card-narrow">
     <div class="card-head">
         <div>
-            <h2>Server API Tokens (Chuẩn OpenAI cho Satek CRM)</h2>
-            <p class="card-sub">Tạo token dán vào cấu hình API key phía backend để gọi Cloudflare/Groq pool.</p>
+            <h2>Server API Tokens</h2>
+            <p class="card-sub">Dùng Bearer Token chuẩn OpenAI để gọi Cloudflare/Groq pool từ Satek CRM hoặc backend khác.</p>
         </div>
     </div>
+
     <div class="card-body">
-        <div style="background:var(--well);border-radius:10px;padding:12px 14px;font-size:12.5px;line-height:1.65;margin-bottom:14px;color:var(--grey-700);">
-            <div><strong>OpenAI-compatible Base URL:</strong> <code class="inline-code">{{ $baseUrl }}/api/v1</code></div>
-            <div><strong>Model mặc định:</strong> <code class="inline-code">default</code> hoặc <code class="inline-code">{{ $defaultModel }}</code></div>
+        <div style="background:var(--well);border-radius:10px;padding:12px 14px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:20px;">
+            <div style="font-size:13px;color:var(--grey-700);line-height:1.6;">
+                <div><strong>Base URL:</strong> <code class="inline-code">{{ $baseUrl }}/api/v1</code></div>
+                <div><strong>Model mặc định:</strong> <code class="inline-code">default</code> hoặc <code class="inline-code">{{ $defaultModel }}</code></div>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="copyText(@js($baseUrl.'/api/v1'), this)">Copy URL</button>
         </div>
+
         <form method="POST" action="{{ route('admin.tokens.store') }}" class="inline-form">
             @csrf
             <input type="text" name="token_name" class="input-well" placeholder="Tên ứng dụng (vd: satek-crm, n8n)" required>
@@ -17,9 +22,12 @@
         </form>
 
         @if ($apiTokens->isEmpty())
-            <p class="card-sub" style="padding:12px 0 4px">Chưa có API token nào được tạo.</p>
+            <div class="empty" style="padding:28px 16px">
+                <h3>Chưa có API token nào</h3>
+                <p>Nhập tên ứng dụng phía trên để cấp Bearer Token mới.</p>
+            </div>
         @else
-            <div class="table-wrap">
+            <div class="table-wrap" style="margin:0 -24px">
                 <table>
                     <thead>
                         <tr>

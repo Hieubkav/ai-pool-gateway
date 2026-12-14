@@ -129,6 +129,26 @@ class CfRequestLog extends Model
     }
 
     /**
+     * Extract clean human-readable reply text for table previews (unwrapping Satek JSON `reply`).
+     */
+    public function replyPreview(): string
+    {
+        $raw = trim((string) ($this->response_text ?? ''));
+        if ($raw === '') {
+            return '';
+        }
+
+        if (str_starts_with($raw, '{')) {
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded) && is_string($decoded['reply'] ?? null) && trim($decoded['reply']) !== '') {
+                return trim($decoded['reply']);
+            }
+        }
+
+        return $raw;
+    }
+
+    /**
      * Extract the most recent user message text for compact log previews.
      */
     public function latestUserPrompt(): string
@@ -161,15 +181,23 @@ class CfRequestLog extends Model
 
         if (is_array($content)) {
             $parts = [];
+            $imageCount = 0;
             foreach ($content as $part) {
                 if (is_string($part)) {
                     $parts[] = $part;
                 } elseif (is_array($part) && isset($part['text'])) {
                     $parts[] = (string) $part['text'];
+                } elseif (is_array($part) && (($part['type'] ?? '') === 'image_url' || isset($part['image_url']))) {
+                    $imageCount++;
                 }
             }
 
-            return trim(implode(' ', $parts));
+            $text = trim(implode(' ', $parts));
+            if ($text !== '') {
+                return $text;
+            }
+
+            return $imageCount > 0 ? "[Đính kèm {$imageCount} ảnh]" : '';
         }
 
         return '';

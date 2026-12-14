@@ -16,6 +16,7 @@ class PoolAdminController extends Controller
 
         return redirect()
             ->route('admin.dashboard')
+            ->with('active_tab', 'pool')
             ->with('success', "Đã reset trạng thái cooldown/exhausted cho {$count} key trong pool.");
     }
 
@@ -29,6 +30,7 @@ class PoolAdminController extends Controller
 
         return redirect()
             ->route('admin.dashboard')
+            ->with('active_tab', 'pool')
             ->with('success', "Đã chuyển chiến lược chia tải pool sang [{$validated['strategy']}].");
     }
 }

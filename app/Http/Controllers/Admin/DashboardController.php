@@ -96,7 +96,15 @@ class DashboardController extends Controller
 
         $recentLogs = $logsQuery->paginate($pageSize)->withQueryString();
 
+        $allowedTabs = ['pool', 'logs', 'widgets', 'tokens'];
+        $requestedTab = (string) ($request->query('tab') ?: session('active_tab', ''));
+        if (! in_array($requestedTab, $allowedTabs, true)) {
+            $hasLogQuery = $request->hasAny(['q', 'status', 'per_page', 'page']);
+            $requestedTab = $hasLogQuery ? 'logs' : 'pool';
+        }
+
         return view('admin.dashboard', [
+            'activeTab' => $requestedTab,
             'poolKeys' => $poolKeys,
             'poolUsage' => $poolUsage,
             'widgets' => $widgets,
