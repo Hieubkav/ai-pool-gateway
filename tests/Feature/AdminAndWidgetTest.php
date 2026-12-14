@@ -627,4 +627,120 @@ class AdminAndWidgetTest extends TestCase
         $this->assertStringContainsString('<qna_list>', $sysPrompt);
         $this->assertStringContainsString('<knowledge_base>', $sysPrompt);
     }
+
+    public function test_simulator_imports_and_exports_satek_fe_qna_txt_docs_zip_and_json_bundle(): void
+    {
+        config([
+            'admin.accounts' => [
+                'admin@admin.com' => ['email' => 'admin@admin.com', 'password' => 'admin'],
+            ],
+        ]);
+
+        $this->post('/admin/login', ['email' => 'admin@admin.com', 'password' => 'admin'])
+            ->assertRedirect('/admin');
+
+        $profile = SimulatorProfile::query()->create(SimulatorProfile::presetAttributes('blank'));
+
+        // 1. Import Satek-Client-FE structured Q&A .txt (#1 / Q: / A: separated by ---)
+        $feQaTxt = "#1\nQ: Giá gói Website là bao nhiêu?\nA: Gói Website chuẩn SEO bên em từ 4.900.000đ trọn gói ạ.\n\n---\n\n#2\nQ: Có xuất hóa đơn VAT không?\nA: Dạ có, bên em xuất hóa đơn VAT đầy đủ theo thông tin công ty ạ.";
+        $qaFile = UploadedFile::fake()->createWithContent('qa-ai-002.txt', $feQaTxt);
+
+        $this->postJson("/admin/simulator/profiles/{$profile->id}/import", [
+            'files' => [$qaFile],
+            'target' => 'qna',
+        ])->assertCreated()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('stats.added_qas', 2);
+
+        $this->assertCount(2, $profile->fresh()->normalizedQnaItems());
+
+        // Export Q&A .txt must match exact Satek-Client-FE formatAiQasAsTxt()
+        $qnaExport = $this->get("/admin/simulator/profiles/{$profile->id}/export/qna")
+            ->assertOk();
+        $this->assertSame($feQaTxt, $qnaExport->getContent());
+
+        // 2. Import Satek-Client-FE Documents Archive (.zip)
+        $tmpZip = tempnam(sys_get_temp_dir(), 'test_fe_docs_').'.zip';
+        $zip = new \ZipArchive;
+        $this->assertTrue($zip->open($tmpZip, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) === true);
+        $zip->addFromString('bang_gia_hosting.txt', 'Hosting NVMe từ 99.000đ/tháng.');
+        $zip->addFromString('chinh_sach_bao_hanh.md', '# Bảo hành trọn đời');
+        $zip->addFromString('__MACOSX/._ignored.txt', 'should be skipped');
+        $zip->close();
+
+        $zipUpload = new UploadedFile($tmpZip, 'knowledge-docs-ai-002.zip', 'application/zip', null, true);
+
+        $this->postJson("/admin/simulator/profiles/{$profile->id}/import", [
+            'files' => [$zipUpload],
+            'target' => 'kb',
+        ])->assertCreated()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('stats.added_docs', 2);
+        @unlink($tmpZip);
+
+        $this->assertCount(2, $profile->fresh()->normalizedKbFiles());
+
+        // Export KB .zip must contain both documents
+        $kbExport = $this->get("/admin/simulator/profiles/{$profile->id}/export/kb")
+            ->assertOk();
+        $exportedZipPath = $kbExport->getFile()->getPathname();
+        $verifyZip = new \ZipArchive;
+        $this->assertTrue($verifyZip->open($exportedZipPath) === true);
+        $this->assertSame('Hosting NVMe từ 99.000đ/tháng.', $verifyZip->getFromName('bang_gia_hosting.txt'));
+        $this->assertSame('# Bảo hành trọn đời', $verifyZip->getFromName('chinh_sach_bao_hanh.md'));
+        $verifyZip->close();
+
+        // 3. Import Satek-Client-FE JSON Bundle v1 (documents + qas + cors_blocked warning + idempotent update)
+        $bundleJson = json_encode([
+            'version' => 1,
+            'exportedAt' => '2026-12-14T10:00:00Z',
+            'sourceServiceId' => 'ai-002',
+            'sourceServiceName' => 'Chat ai 2',
+            'documents' => [
+                [
+                    'name' => 'khuyen_mai_tet.txt',
+                    'content' => 'Giảm 30% toàn bộ gói dịch vụ dịp Tết.',
+                    'contentStatus' => 'embedded',
+                ],
+                [
+                    'name' => 'bang_gia_hosting.txt',
+                    'content' => 'Hosting NVMe từ 89.000đ/tháng (giá mới).',
+                    'contentStatus' => 'embedded',
+                ],
+                [
+                    'name' => 'file_bi_chan_cors.txt',
+                    'url' => 'https://cdn.example.com/file_bi_chan_cors.txt',
+                    'content' => null,
+                    'contentStatus' => 'cors_blocked',
+                ],
+            ],
+            'qas' => [
+                ['question' => 'Giá gói Website là bao nhiêu?', 'answer' => 'Gói Website chuẩn SEO bên em từ 4.900.000đ trọn gói ạ.'],
+                ['question' => 'Thời gian bàn giao bao lâu?', 'answer' => 'Từ 5 đến 7 ngày làm việc ạ.'],
+            ],
+        ], JSON_UNESCAPED_UNICODE);
+
+        $bundleFile = UploadedFile::fake()->createWithContent('knowledge-bundle-ai-002.json', (string) $bundleJson);
+
+        $bundleRes = $this->postJson("/admin/simulator/profiles/{$profile->id}/import", [
+            'files' => [$bundleFile],
+            'target' => 'auto',
+        ])->assertCreated()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('stats.added_docs', 1)
+            ->assertJsonPath('stats.updated_docs', 1)
+            ->assertJsonPath('stats.added_qas', 1)
+            ->assertJsonPath('stats.skipped_qas', 1);
+
+        $this->assertNotEmpty($bundleRes->json('warnings'));
+
+        // Export JSON Bundle v1 must include all 3 docs & 3 Q&As in Satek schema
+        $exportedBundle = $this->get("/admin/simulator/profiles/{$profile->id}/export/bundle")
+            ->assertOk()
+            ->json();
+        $this->assertSame(1, $exportedBundle['version']);
+        $this->assertCount(3, $exportedBundle['documents']);
+        $this->assertCount(3, $exportedBundle['qas']);
+        $this->assertSame('embedded', $exportedBundle['documents'][0]['contentStatus']);
+    }
 }

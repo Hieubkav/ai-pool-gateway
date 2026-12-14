@@ -62,6 +62,10 @@ Route::prefix('admin')->name('admin.')->group(function () {
         Route::delete('/simulator/profiles/{profile}', [SimulatorAdminController::class, 'destroyProfile'])->name('simulator.profiles.delete');
         Route::post('/simulator/profiles/{profile}/kb-files', [SimulatorAdminController::class, 'uploadKbFiles'])->name('simulator.profiles.kb.upload');
         Route::delete('/simulator/profiles/{profile}/kb-files/{fileId}', [SimulatorAdminController::class, 'deleteKbFile'])->name('simulator.profiles.kb.delete');
+        Route::post('/simulator/profiles/{profile}/import', [SimulatorAdminController::class, 'importKnowledge'])->name('simulator.profiles.import');
+        Route::get('/simulator/profiles/{profile}/export/qna', [SimulatorAdminController::class, 'exportQnaTxt'])->name('simulator.profiles.export.qna');
+        Route::get('/simulator/profiles/{profile}/export/kb', [SimulatorAdminController::class, 'exportKbZip'])->name('simulator.profiles.export.kb');
+        Route::get('/simulator/profiles/{profile}/export/bundle', [SimulatorAdminController::class, 'exportBundleJson'])->name('simulator.profiles.export.bundle');
         Route::post('/simulator/chat', [SimulatorAdminController::class, 'chat'])->name('simulator.chat');
     });
 });

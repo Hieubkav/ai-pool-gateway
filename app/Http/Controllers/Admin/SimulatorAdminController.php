@@ -5,12 +5,13 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\SimulatorProfile;
 use App\Services\Cloudflare\CfGatewayService;
+use App\Services\Simulator\KnowledgePortabilityService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Http\UploadedFile;
+use Illuminate\Http\Response;
 use Illuminate\Support\Str;
-use ZipArchive;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class SimulatorAdminController extends Controller
 {
@@ -50,10 +51,10 @@ class SimulatorAdminController extends Controller
             'simulateSatekSchema' => ['required', 'boolean'],
             'knownName' => ['nullable', 'string', 'max:120'],
             'knownPhone' => ['nullable', 'string', 'max:40'],
-            'qnaItems' => ['nullable', 'array', 'max:100'],
+            'qnaItems' => ['nullable', 'array', 'max:500'],
             'qnaItems.*.question' => ['nullable', 'string', 'max:1000'],
             'qnaItems.*.answer' => ['nullable', 'string', 'max:4000'],
-            'kbFiles' => ['nullable', 'array', 'max:40'],
+            'kbFiles' => ['nullable', 'array', 'max:100'],
             'kbFiles.*.id' => ['nullable', 'string', 'max:64'],
             'kbFiles.*.name' => ['required', 'string', 'max:160'],
             'kbFiles.*.content' => ['nullable', 'string', 'max:120000'],
@@ -131,58 +132,108 @@ class SimulatorAdminController extends Controller
     }
 
     /**
-     * Upload one or more text/markdown/csv/json/docx files into the profile's persistent Knowledge Base.
+     * Upload one or more documents, .zip archives, or Satek JSON bundles into the profile's Knowledge Base.
      */
-    public function uploadKbFiles(Request $request, SimulatorProfile $profile): JsonResponse
+    public function uploadKbFiles(Request $request, SimulatorProfile $profile, KnowledgePortabilityService $portability): JsonResponse
     {
-        $request->validate([
-            'files' => ['required', 'array', 'min:1', 'max:10'],
-            'files.*' => ['required', 'file', 'max:2048'],
+        $request->merge(['target' => $request->input('target', 'kb')]);
+
+        return $this->importKnowledge($request, $profile, $portability);
+    }
+
+    /**
+     * Universal importer for Satek-Client-FE exports:
+     * - JSON Bundle (.json) with documents + Q&A
+     * - Documents archive (.zip) or individual files (.txt, .md, .csv, .docx, .json)
+     * - Structured Q&A (.txt #1 / Q: / A:, .csv, .json array)
+     */
+    public function importKnowledge(Request $request, SimulatorProfile $profile, KnowledgePortabilityService $portability): JsonResponse
+    {
+        $validated = $request->validate([
+            'files' => ['required', 'array', 'min:1', 'max:20'],
+            'files.*' => ['required', 'file', 'max:10240'],
+            'target' => ['nullable', 'string', 'in:auto,kb,qna'],
+            'mode' => ['nullable', 'string', 'in:merge,replace'],
         ]);
 
-        $existing = $profile->normalizedKbFiles();
-        $added = [];
+        $target = (string) ($validated['target'] ?? 'auto');
+        $mode = (string) ($validated['mode'] ?? 'merge');
 
-        foreach ($request->file('files', []) as $uploaded) {
-            if (! $uploaded instanceof UploadedFile) {
-                continue;
-            }
+        $parsed = $portability->parseUploadedFiles($request->file('files', []), $target);
 
-            $origName = $this->sanitizeFilename($uploaded->getClientOriginalName() ?: 'document.txt');
-            $ext = strtolower(pathinfo($origName, PATHINFO_EXTENSION));
-            if (! in_array($ext, ['txt', 'md', 'csv', 'json', 'docx'], true)) {
-                return response()->json([
-                    'ok' => false,
-                    'message' => "File [{$origName}] chưa hỗ trợ. Chỉ nhận .txt, .md, .csv, .json, .docx.",
-                ], 422);
-            }
+        if ($parsed['documents'] === [] && $parsed['qas'] === []) {
+            $message = $parsed['errors'][0]
+                ?? $parsed['warnings'][0]
+                ?? 'Không tìm thấy tài liệu hay Q&A hợp lệ trong file đã chọn.';
 
-            $text = $this->extractUploadedFileText($uploaded, $ext);
-            if ($text === '') {
-                return response()->json([
-                    'ok' => false,
-                    'message' => "File [{$origName}] không có nội dung văn bản đọc được.",
-                ], 422);
-            }
-
-            $text = mb_substr($text, 0, 120000, 'UTF-8');
-            $entry = [
-                'id' => Str::lower(Str::random(10)),
-                'name' => $origName,
-                'content' => $text,
-                'enabled' => true,
-            ];
-            $existing[] = $entry;
-            $added[] = $origName;
+            return response()->json([
+                'ok' => false,
+                'message' => $message,
+                'errors' => $parsed['errors'],
+                'warnings' => $parsed['warnings'],
+            ], 422);
         }
 
-        $profile->update(['kb_files' => $existing]);
+        $stats = $portability->applyToProfile($profile, $parsed, $mode);
 
         return response()->json([
             'ok' => true,
-            'added' => $added,
+            'added' => array_map(static fn (array $d): string => $d['name'], $parsed['documents']),
+            'summary' => $stats['summary'],
+            'stats' => $stats,
+            'warnings' => $parsed['warnings'],
+            'errors' => $parsed['errors'],
             'profile' => $profile->fresh()->toEditorArray(),
         ], 201);
+    }
+
+    /**
+     * Export all Q&A pairs in exact Satek-Client-FE .txt format (#1 / Q: / A: separated by ---).
+     */
+    public function exportQnaTxt(SimulatorProfile $profile, KnowledgePortabilityService $portability): Response
+    {
+        $content = $portability->formatQasAsTxt($profile->normalizedQnaItems());
+        $filename = 'qa-'.$portability->slugForProfile($profile).'.txt';
+
+        return response($content, 200, [
+            'Content-Type' => 'text/plain; charset=utf-8',
+            'Content-Disposition' => 'attachment; filename="'.$filename.'"',
+        ]);
+    }
+
+    /**
+     * Export all Knowledge Base documents as a single .zip archive (Satek-Client-FE compatible).
+     */
+    public function exportKbZip(SimulatorProfile $profile, KnowledgePortabilityService $portability): BinaryFileResponse|JsonResponse
+    {
+        $zipPath = $portability->buildKbZipFile($profile);
+        if ($zipPath === null) {
+            return response()->json([
+                'ok' => false,
+                'message' => 'Profile chưa có tài liệu Kho kiến thức nào để tải xuống.',
+            ], 404);
+        }
+
+        $filename = 'knowledge-docs-'.$portability->slugForProfile($profile).'.zip';
+
+        return response()
+            ->download($zipPath, $filename, ['Content-Type' => 'application/zip'])
+            ->deleteFileAfterSend(true);
+    }
+
+    /**
+     * Export full Satek-Client-FE JSON Bundle v1 containing both KB documents and Q&A pairs.
+     */
+    public function exportBundleJson(SimulatorProfile $profile, KnowledgePortabilityService $portability): Response
+    {
+        $bundle = $portability->buildExportBundle($profile);
+        $json = json_encode($bundle, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
+        $filename = 'knowledge-bundle-'.$portability->slugForProfile($profile).'.json';
+
+        return response($json, 200, [
+            'Content-Type' => 'application/json; charset=utf-8',
+            'Content-Disposition' => 'attachment; filename="'.$filename.'"',
+        ]);
     }
 
     public function deleteKbFile(SimulatorProfile $profile, string $fileId): JsonResponse
@@ -222,9 +273,9 @@ class SimulatorAdminController extends Controller
             'config.knownName' => ['nullable', 'string', 'max:120'],
             'config.knownPhone' => ['nullable', 'string', 'max:40'],
             'config.qnaText' => ['nullable', 'string', 'max:15000'],
-            'config.qnaItems' => ['nullable', 'array', 'max:100'],
+            'config.qnaItems' => ['nullable', 'array', 'max:500'],
             'config.kbText' => ['nullable', 'string', 'max:40000'],
-            'config.kbFiles' => ['nullable', 'array', 'max:40'],
+            'config.kbFiles' => ['nullable', 'array', 'max:100'],
             'config.simulateSatekSchema' => ['nullable', 'boolean'],
             'config.reasoningEffort' => ['nullable', 'string', 'in:low,medium,high'],
         ]);
@@ -469,48 +520,5 @@ class SimulatorAdminController extends Controller
         $clean = preg_replace('/[^\p{L}\p{N}._\-\s]+/u', '', $base) ?? $base;
 
         return trim(mb_substr($clean, 0, 160));
-    }
-
-    private function extractUploadedFileText(UploadedFile $file, string $ext): string
-    {
-        $path = $file->getRealPath();
-        if (! is_string($path) || $path === '') {
-            return '';
-        }
-
-        if ($ext === 'docx') {
-            return $this->extractDocxText($path);
-        }
-
-        $raw = (string) @file_get_contents($path);
-        $raw = preg_replace('/^\xEF\xBB\xBF/', '', $raw) ?? $raw;
-
-        return trim(mb_scrub($raw, 'UTF-8'));
-    }
-
-    private function extractDocxText(string $path): string
-    {
-        if (! class_exists(ZipArchive::class)) {
-            return '';
-        }
-
-        $zip = new ZipArchive;
-        if ($zip->open($path) !== true) {
-            return '';
-        }
-
-        $xml = $zip->getFromName('word/document.xml');
-        $zip->close();
-
-        if (! is_string($xml) || $xml === '') {
-            return '';
-        }
-
-        $withBreaks = preg_replace('/<\/w:(?:p|tr|br)[^>]*>/i', "\n", $xml) ?? $xml;
-        $plain = html_entity_decode(strip_tags($withBreaks), ENT_QUOTES | ENT_XML1, 'UTF-8');
-        $plain = preg_replace('/[ \t]+/u', ' ', $plain) ?? $plain;
-        $plain = preg_replace('/\n{3,}/u', "\n\n", $plain) ?? $plain;
-
-        return trim(mb_scrub($plain, 'UTF-8'));
     }
 }

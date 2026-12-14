@@ -988,10 +988,38 @@
             border-radius: var(--radius-md);
             padding: 12px 14px;
             display: flex;
-            flex-wrap: wrap;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 10px;
+            transition: border-color 120ms ease, background-color 120ms ease;
+        }
+        .sim-upload-zone.is-dragover {
+            border-color: var(--primary-500);
+            background: var(--primary-100);
+        }
+        .sim-import-banner {
+            display: flex;
             align-items: center;
             justify-content: space-between;
             gap: 10px;
+            padding: 9px 14px;
+            margin-bottom: 12px;
+            border-radius: var(--radius-md);
+            font-size: 13px;
+            line-height: 1.45;
+            background: var(--ok-bg);
+            color: var(--ok-fg);
+            border-left: 3px solid var(--ok-dot);
+        }
+        .sim-import-banner.is-warn {
+            background: var(--warn-bg);
+            color: var(--warn-fg);
+            border-left-color: var(--warn-dot);
+        }
+        .sim-import-banner.is-err {
+            background: var(--err-bg);
+            color: var(--err-fg);
+            border-left-color: var(--err-accent);
         }
         .sim-inline-editor {
             background: var(--well);
@@ -1776,6 +1804,7 @@
             simRenderQnaList();
             simResetChat();
             simSetSaveState('saved', '✓ Đã lưu');
+            simHideImportBanner();
 
             if (updateUrl !== false && window.history && window.history.replaceState) {
                 var url = new URL(window.location.href);
@@ -1833,10 +1862,12 @@
 
         function simRenderKbList() {
             document.getElementById('sim-kb-count').textContent = String(simKbFiles.length);
+            var dlBtn = document.getElementById('sim-kb-download-btn');
+            if (dlBtn) dlBtn.disabled = simKbFiles.length === 0;
             var wrap = document.getElementById('sim-kb-list');
             wrap.innerHTML = '';
             if (simKbFiles.length === 0) {
-                wrap.innerHTML = '<div class="f-hint" style="text-align:center;padding:18px 8px">Chưa có file tài liệu nào. Bấm <strong>↑ Tải file lên</strong> hoặc <strong>+ Soạn mới</strong> để thêm Kho kiến thức.</div>';
+                wrap.innerHTML = '<div class="f-hint" style="text-align:center;padding:18px 8px">Chưa có file tài liệu nào. Bấm <strong>↑ Tải lên / .zip</strong> hoặc kéo thả file từ FE vào khung trên.</div>';
                 return;
             }
             simKbFiles.forEach(function (f) {
@@ -1942,18 +1973,50 @@
             await simSaveToServer();
         }
 
-        async function simUploadKbFiles(inputEl) {
-            if (!simCurrentProfile || !inputEl.files || inputEl.files.length === 0) return;
-            var btn = document.getElementById('sim-kb-upload-btn');
-            var fd = new FormData();
-            for (var i = 0; i < inputEl.files.length; i++) {
-                fd.append('files[]', inputEl.files[i]);
+        function simShowImportBanner(kind, text) {
+            var banner = document.getElementById('sim-import-banner');
+            var body = document.getElementById('sim-import-banner-text');
+            if (!banner || !body) return;
+            banner.className = 'sim-import-banner' + (kind === 'warn' ? ' is-warn' : (kind === 'err' ? ' is-err' : ''));
+            body.textContent = text;
+            banner.removeAttribute('hidden');
+        }
+
+        function simHideImportBanner() {
+            var banner = document.getElementById('sim-import-banner');
+            if (banner) banner.setAttribute('hidden', '');
+        }
+
+        function simDownloadExport(kind) {
+            if (!simCurrentProfile) return;
+            if (kind === 'kb' && simKbFiles.length === 0) {
+                simShowImportBanner('warn', 'Chưa có tài liệu Kho kiến thức nào để tải (.zip).');
+                return;
             }
-            btn.disabled = true;
-            btn.textContent = 'Đang tải...';
+            if (kind === 'qna' && simQnaItems.length === 0) {
+                simShowImportBanner('warn', 'Chưa có câu hỏi Q&A nào để tải (.txt).');
+                return;
+            }
+            var url = window.__SIM_ROUTES__.updateBase + '/' + simCurrentProfile.id + '/export/' + encodeURIComponent(kind);
+            window.location.assign(url);
+        }
+
+        async function simImportFiles(fileList, target, btnEl, defaultLabel, inputEl) {
+            if (!simCurrentProfile || !fileList || fileList.length === 0) return;
+            var fd = new FormData();
+            for (var i = 0; i < fileList.length; i++) {
+                fd.append('files[]', fileList[i]);
+            }
+            fd.append('target', target || 'auto');
+            fd.append('mode', 'merge');
+
+            if (btnEl) {
+                btnEl.disabled = true;
+                btnEl.textContent = 'Đang nhập...';
+            }
 
             try {
-                var res = await fetch(window.__SIM_ROUTES__.updateBase + '/' + simCurrentProfile.id + '/kb-files', {
+                var res = await fetch(window.__SIM_ROUTES__.updateBase + '/' + simCurrentProfile.id + '/import', {
                     method: 'POST',
                     headers: {
                         'Accept': 'application/json',
@@ -1963,21 +2026,60 @@
                 });
                 var data = await res.json();
                 if (!res.ok || !data.ok) {
-                    alert(data.message || 'Không thể tải file lên.');
+                    simShowImportBanner('err', data.message || 'Không thể nhập file đã chọn.');
                 } else if (data.profile) {
                     simSyncProfileCache(data.profile);
                     simKbFiles = (data.profile.kbFiles || []).map(function (f) { return Object.assign({}, f); });
+                    simQnaItems = (data.profile.qnaItems || []).map(function (q) { return Object.assign({}, q); });
                     simRenderKbList();
-                    simSetSaveState('saved', '✓ Đã lưu file KB');
+                    simRenderQnaList();
+                    simSetSaveState('saved', '✓ Đã lưu DB');
+
+                    var msg = data.summary || 'Đã nhập dữ liệu thành công.';
+                    if (Array.isArray(data.warnings) && data.warnings.length > 0) {
+                        msg += ' Lưu ý: ' + data.warnings.join(' ');
+                        simShowImportBanner('warn', msg);
+                    } else {
+                        simShowImportBanner('ok', msg);
+                    }
+
+                    if (target === 'auto' && data.stats) {
+                        var touchedDocs = (data.stats.added_docs || 0) + (data.stats.updated_docs || 0);
+                        var touchedQas = (data.stats.added_qas || 0) + (data.stats.updated_qas || 0);
+                        if (touchedDocs > 0 && touchedQas === 0) simSwitchSubtab('kb');
+                        else if (touchedQas > 0 && touchedDocs === 0) simSwitchSubtab('qna');
+                    }
                 }
             } catch (err) {
-                alert('Lỗi upload: ' + (err && err.message ? err.message : String(err)));
+                simShowImportBanner('err', 'Lỗi tải file lên: ' + (err && err.message ? err.message : String(err)));
             } finally {
-                inputEl.value = '';
-                btn.disabled = false;
-                btn.textContent = '↑ Tải file lên';
+                if (inputEl) inputEl.value = '';
+                if (btnEl) {
+                    btnEl.disabled = false;
+                    btnEl.textContent = defaultLabel;
+                }
             }
         }
+
+        document.querySelectorAll('[data-sim-dropzone]').forEach(function (zone) {
+            var target = zone.getAttribute('data-sim-dropzone') || 'auto';
+            zone.addEventListener('dragover', function (e) {
+                e.preventDefault();
+                zone.classList.add('is-dragover');
+            });
+            zone.addEventListener('dragleave', function () {
+                zone.classList.remove('is-dragover');
+            });
+            zone.addEventListener('drop', function (e) {
+                e.preventDefault();
+                zone.classList.remove('is-dragover');
+                if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                    var btn = document.getElementById(target === 'qna' ? 'sim-qna-upload-btn' : 'sim-kb-upload-btn');
+                    var label = target === 'qna' ? '↑ Tải file Q&A' : '↑ Tải lên / .zip';
+                    simImportFiles(e.dataTransfer.files, target, btn, label, null);
+                }
+            });
+        });
 
         async function simDeleteKbFile(fileId, fileName) {
             if (!simCurrentProfile || !confirm('Xóa file "' + fileName + '" khỏi Kho kiến thức?')) return;
@@ -2003,10 +2105,12 @@
 
         function simRenderQnaList() {
             document.getElementById('sim-qna-count').textContent = String(simQnaItems.length);
+            var dlBtn = document.getElementById('sim-qna-download-btn');
+            if (dlBtn) dlBtn.disabled = simQnaItems.length === 0;
             var wrap = document.getElementById('sim-qna-list');
             wrap.innerHTML = '';
             if (simQnaItems.length === 0) {
-                wrap.innerHTML = '<div class="f-hint" style="text-align:center;padding:18px 8px">Chưa có Q&amp;A nào. Bấm <strong>+ Thêm Q&amp;A</strong> để tạo câu hỏi thường gặp.</div>';
+                wrap.innerHTML = '<div class="f-hint" style="text-align:center;padding:18px 8px">Chưa có Q&amp;A nào. Bấm <strong>↑ Tải file Q&amp;A</strong> (từ Satek FE) hoặc <strong>+ Thêm Q&amp;A</strong>.</div>';
                 return;
             }
             simQnaItems.forEach(function (item, idx) {

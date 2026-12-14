@@ -118,9 +118,17 @@
             <span id="sim-save-badge" class="pill pill-ok">✓ Đã lưu</span>
         </div>
         <div class="actions">
-            <button type="button" class="btn btn-secondary btn-sm" onclick="simCopyConfigJson(this)">Copy JSON</button>
+            <input type="file" id="sim-fe-import-input" multiple accept=".json,.zip,.txt,.csv,.md,.docx" hidden onchange="simImportFiles(this.files, 'auto', document.getElementById('sim-fe-import-btn'), '↑ Nhập từ FE', this)">
+            <button type="button" id="sim-fe-import-btn" class="btn btn-secondary btn-sm" title="Nhập nhanh gói .json, file .zip tài liệu hoặc qa-*.txt xuất từ Satek FE" onclick="document.getElementById('sim-fe-import-input').click()">↑ Nhập từ FE</button>
+            <button type="button" class="btn btn-ghost btn-sm" title="Xuất gói JSON chuẩn Satek FE (gồm cả Tài liệu & Q&A)" onclick="simDownloadExport('bundle')">↓ Xuất gói</button>
+            <button type="button" class="btn btn-ghost btn-sm" title="Copy cấu hình BotConfig JSON" onclick="simCopyConfigJson(this)">Copy JSON</button>
             <button type="button" id="sim-save-btn" class="btn btn-secondary btn-sm" style="border-color:var(--primary-500);color:var(--primary-700)" onclick="simSaveToServer()">Lưu cấu hình</button>
         </div>
+    </div>
+
+    <div id="sim-import-banner" class="sim-import-banner" hidden>
+        <div id="sim-import-banner-text" style="min-width:0;flex:1"></div>
+        <button type="button" class="btn btn-ghost btn-sm" style="padding:2px 7px" aria-label="Đóng thông báo" onclick="simHideImportBanner()">×</button>
     </div>
 
     <div class="sim-grid">
@@ -221,14 +229,15 @@
 
             {{-- Sub-tab 2: Upload & Lưu Kho kiến thức (DB persistent) --}}
             <div class="sim-pane-body" data-sim-panel="kb" hidden>
-                <div class="sim-upload-zone">
+                <div class="sim-upload-zone" data-sim-dropzone="kb">
                     <div style="min-width:0">
-                        <div style="font-size:13px;font-weight:600;color:var(--grey-900)">Tải lên tài liệu Kho kiến thức</div>
-                        <div class="f-hint">Hỗ trợ <code class="inline-code">.txt</code>, <code class="inline-code">.md</code>, <code class="inline-code">.docx</code>, <code class="inline-code">.csv</code>, <code class="inline-code">.json</code> (lưu thẳng vào DB)</div>
+                        <div style="font-size:13px;font-weight:600;color:var(--grey-900)">Tài liệu Kho kiến thức</div>
+                        <div class="f-hint">Kéo thả hoặc chọn file .txt, .md, .docx, .zip (xuất từ FE) hoặc gói .json.</div>
                     </div>
-                    <div class="actions" style="flex-shrink:0">
-                        <input type="file" id="sim-kb-upload-input" multiple accept=".txt,.md,.csv,.json,.docx" hidden onchange="simUploadKbFiles(this)">
-                        <button type="button" id="sim-kb-upload-btn" class="btn btn-secondary btn-sm" onclick="document.getElementById('sim-kb-upload-input').click()">↑ Tải file lên</button>
+                    <div class="actions" style="width:100%;justify-content:flex-start">
+                        <input type="file" id="sim-kb-upload-input" multiple accept=".txt,.md,.csv,.json,.docx,.zip" hidden onchange="simImportFiles(this.files, 'kb', document.getElementById('sim-kb-upload-btn'), '↑ Tải lên / .zip', this)">
+                        <button type="button" id="sim-kb-upload-btn" class="btn btn-secondary btn-sm" onclick="document.getElementById('sim-kb-upload-input').click()">↑ Tải lên / .zip</button>
+                        <button type="button" id="sim-kb-download-btn" class="btn btn-ghost btn-sm" onclick="simDownloadExport('kb')">↓ Tải (.zip)</button>
                         <button type="button" class="btn btn-ghost btn-sm" onclick="simStartNewKbFile()">+ Soạn mới</button>
                     </div>
                 </div>
@@ -247,9 +256,17 @@
 
             {{-- Sub-tab 3: Quản lý Q&A --}}
             <div class="sim-pane-body" data-sim-panel="qna" hidden>
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                    <span class="f-hint">Các cặp Q&amp;A dùng cho Direct Match &amp; RAG của profile này.</span>
-                    <button type="button" class="btn btn-secondary btn-sm" onclick="simAddQnaItem()">+ Thêm Q&amp;A</button>
+                <div class="sim-upload-zone" data-sim-dropzone="qna">
+                    <div style="min-width:0">
+                        <div style="font-size:13px;font-weight:600;color:var(--grey-900)">Dữ liệu Hỏi &amp; Đáp (Q&amp;A)</div>
+                        <div class="f-hint">Kéo thả hoặc tải lên file qa-*.txt, .csv hoặc .json xuất từ Satek FE.</div>
+                    </div>
+                    <div class="actions" style="width:100%;justify-content:flex-start">
+                        <input type="file" id="sim-qna-upload-input" multiple accept=".txt,.csv,.json,.zip" hidden onchange="simImportFiles(this.files, 'qna', document.getElementById('sim-qna-upload-btn'), '↑ Tải file Q&A', this)">
+                        <button type="button" id="sim-qna-upload-btn" class="btn btn-secondary btn-sm" onclick="document.getElementById('sim-qna-upload-input').click()">↑ Tải file Q&amp;A</button>
+                        <button type="button" id="sim-qna-download-btn" class="btn btn-ghost btn-sm" onclick="simDownloadExport('qna')">↓ Tải tất cả (.txt)</button>
+                        <button type="button" class="btn btn-ghost btn-sm" onclick="simAddQnaItem()">+ Thêm Q&amp;A</button>
+                    </div>
                 </div>
                 <div id="sim-qna-list" class="sim-file-list"></div>
             </div>
