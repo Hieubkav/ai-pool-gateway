@@ -519,7 +519,8 @@ class AdminAndWidgetTest extends TestCase
         $this->get('/admin?tab=simulator')
             ->assertOk()
             ->assertSee('FE Config Simulator')
-            ->assertSee('Cấu hình giả lập FE');
+            ->assertSee('Cấu hình AI')
+            ->assertSee('KB &amp; Q&amp;A', false);
 
         Http::fake([
             '*' => Http::response([

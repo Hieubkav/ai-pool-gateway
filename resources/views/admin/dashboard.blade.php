@@ -277,9 +277,9 @@
             background: transparent;
             color: var(--grey-700);
             font-family: inherit;
-            font-size: 13px;
+            font-size: 12px;
             font-weight: 500;
-            padding: 10px 12px;
+            padding: 9px 10px;
             white-space: nowrap;
             cursor: pointer;
         }
@@ -900,41 +900,77 @@
 
         [data-tab-panel][hidden] { display: none !important; }
 
-        /* FE Simulator Tab (RUI-038 2-col split) */
+        /* FE Simulator Tab (Equal-height 2-col workbench, RUI-035, RUI-038, RUI-043) */
         .sim-grid {
             display: grid;
             grid-template-columns: minmax(0, 440px) minmax(0, 1fr);
             gap: 20px;
-            align-items: start;
+            align-items: stretch;
         }
         @media (max-width: 1020px) {
             .sim-grid { grid-template-columns: 1fr; }
         }
-        .sim-chat-card {
+        .sim-pane {
             display: flex;
             flex-direction: column;
+            height: calc(100vh - 136px);
             min-height: 540px;
             max-height: 700px;
+        }
+        @media (max-width: 1020px) {
+            .sim-pane { height: auto; min-height: 0; max-height: none; }
+            .sim-chat-pane { min-height: 460px; max-height: 620px; }
+        }
+        .sim-card-head {
+            padding: 12px 16px;
+            min-height: 56px;
+            flex-wrap: nowrap;
+            gap: 10px;
+        }
+        .sim-pane-body {
+            flex: 1;
+            overflow-y: auto;
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+        }
+        .sim-pane-body[hidden] { display: none !important; }
+        .sim-input-sm {
+            padding: 8px 10px;
+            height: 38px;
+            font-size: 13px;
+        }
+        .sim-toggles {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 16px;
+            padding-top: 12px;
+            border-top: 1px solid var(--grey-100);
+            margin-top: auto;
         }
         .sim-prompt-box {
             margin: 0;
             padding: 12px 16px;
             background: var(--grey-900);
             color: hsl(210, 40%, 88%);
-            max-height: 180px;
+            max-height: 170px;
             overflow-y: auto;
             white-space: pre-wrap;
             word-break: break-word;
             border-bottom: 1px solid var(--grey-200);
         }
         .sim-quick-bar {
-            padding: 10px 16px;
+            padding: 9px 16px;
             background: var(--canvas);
             border-bottom: 1px solid var(--grey-200);
             display: flex;
-            flex-wrap: wrap;
+            flex-wrap: nowrap;
+            overflow-x: auto;
+            scrollbar-width: none;
             gap: 6px;
         }
+        .sim-quick-bar::-webkit-scrollbar { display: none; }
         .sim-chip {
             border: 1px solid var(--grey-300);
             background: var(--surface);
@@ -944,6 +980,8 @@
             font-family: inherit;
             font-size: 12px;
             font-weight: 500;
+            white-space: nowrap;
+            flex-shrink: 0;
             cursor: pointer;
             transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
         }
@@ -963,7 +1001,7 @@
         }
         .sim-empty-chat {
             margin: auto;
-            max-width: 38ch;
+            max-width: 36ch;
             text-align: center;
             font-size: 13px;
             color: var(--grey-500);
@@ -971,8 +1009,8 @@
         .sim-bubble-wrap {
             display: flex;
             flex-direction: column;
-            gap: 4px;
-            max-width: 88%;
+            gap: 5px;
+            max-width: 86%;
         }
         .sim-bubble-wrap.is-user { align-self: flex-end; align-items: flex-end; }
         .sim-bubble-wrap.is-bot { align-self: flex-start; align-items: flex-start; }
@@ -1004,11 +1042,11 @@
             flex-wrap: wrap;
             align-items: center;
             gap: 6px;
-            font-size: 11px;
+            font-size: 12px;
             color: var(--grey-500);
         }
         .sim-composer {
-            padding: 12px 16px;
+            padding: 10px 14px;
             background: var(--surface);
             border-top: 1px solid var(--grey-200);
             display: flex;
@@ -1067,7 +1105,7 @@
                 </div>
                 <div class="brand-meta">
                     <span class="brand-title">AI Pool Gateway</span>
-                    <span class="brand-model mono" title="{{ $defaultModel }}">{{ $defaultModel }}</span>
+                    <span class="brand-model mono" title="{{ $defaultModel }}">{{ \Illuminate\Support\Str::afterLast($defaultModel, '/') }}</span>
                 </div>
             </div>
 
@@ -1135,7 +1173,7 @@
                         <h1 id="page-title">AI Pool Gateway</h1>
                         <p id="page-desc">Theo dõi hạn mức Cloudflare &amp; Groq từ <code class="inline-code">.env</code>, cấp mã nhúng CDN và kiểm tra nhật ký.</p>
                     </div>
-                    <button type="button" class="btn btn-primary btn-md" onclick="openCreateModal()">
+                    <button type="button" id="page-primary-cta" class="btn btn-primary btn-md" onclick="openCreateModal()" @if ($currentTab === 'simulator') hidden @endif>
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
                         Tạo Key CDN
                     </button>
@@ -1161,8 +1199,8 @@
                     </div>
                 @endif
 
-                {{-- 4 Balanced KPI Cards --}}
-                <section class="kpi-grid" aria-label="Thống kê nhanh">
+                {{-- 4 Balanced KPI Cards (ẩn trên FE Simulator để ưu tiên tối đa không gian workbench) --}}
+                <section class="kpi-grid" id="global-kpi-strip" aria-label="Thống kê nhanh" @if ($currentTab === 'simulator') hidden @endif>
                     <button type="button" class="kpi-card is-clickable" onclick="switchTab('pool')">
                         <span class="kpi-label">Keys đang hoạt động</span>
                         <span class="kpi-value num">{{ $activePool }} <span class="kpi-unit">/ {{ $totalPool }}</span></span>
@@ -1404,6 +1442,17 @@
             });
             document.getElementById('page-title').textContent = TAB_META[tab].title;
             document.getElementById('page-desc').textContent = TAB_META[tab].desc;
+
+            var kpiStrip = document.getElementById('global-kpi-strip');
+            var primaryCta = document.getElementById('page-primary-cta');
+            if (kpiStrip) {
+                if (tab === 'simulator') kpiStrip.setAttribute('hidden', '');
+                else kpiStrip.removeAttribute('hidden');
+            }
+            if (primaryCta) {
+                if (tab === 'simulator') primaryCta.setAttribute('hidden', '');
+                else primaryCta.removeAttribute('hidden');
+            }
 
             if (updateUrl !== false && window.history && window.history.replaceState) {
                 var url = new URL(window.location.href);
@@ -1667,18 +1716,31 @@
             document.getElementById('sim-known-phone').value = cfg.knownPhone || '';
             document.getElementById('sim-qna').value = cfg.qnaText || '';
             document.getElementById('sim-kb').value = cfg.kbText || '';
-            document.getElementById('sim-chat-title').textContent = (cfg.role || 'Trợ lý AI') + ' · Live Sandbox';
+            document.getElementById('sim-chat-title').textContent = cfg.role || 'Trợ lý AI';
+        }
+
+        function simSwitchSubtab(name) {
+            document.querySelectorAll('[data-sim-subtab]').forEach(function (b) {
+                b.setAttribute('aria-pressed', b.getAttribute('data-sim-subtab') === name ? 'true' : 'false');
+            });
+            document.querySelectorAll('[data-sim-panel]').forEach(function (p) {
+                if (p.getAttribute('data-sim-panel') === name) p.removeAttribute('hidden');
+                else p.setAttribute('hidden', '');
+            });
         }
 
         function simSaveConfig() {
             var cfg = simReadConfig();
-            document.getElementById('sim-chat-title').textContent = (cfg.role || 'Trợ lý AI') + ' · Live Sandbox';
+            document.getElementById('sim-chat-title').textContent = cfg.role || 'Trợ lý AI';
             try { localStorage.setItem(SIM_STORAGE_KEY, JSON.stringify(cfg)); } catch (e) {}
         }
 
         function simApplyPreset(key) {
             var preset = SIM_PRESETS[key];
             if (!preset) return;
+            document.querySelectorAll('[data-sim-preset]').forEach(function (b) {
+                b.setAttribute('aria-pressed', b.getAttribute('data-sim-preset') === key ? 'true' : 'false');
+            });
             simWriteConfig(preset);
             simSaveConfig();
             simResetChat();

@@ -214,7 +214,14 @@ class SatekChatGuardService
 
         if (array_key_exists('phone', $decoded)) {
             $modelPhone = $this->normalizeOptionalString($decoded['phone']);
-            if ($isPromptInjection && $modelPhone !== null) {
+            $systemPromptRaw = (string) ($ctx['parsed']['system_prompt'] ?? '');
+            $isCompanyHotline = $modelPhone !== null
+                && empty($ctx['extracted_phone'])
+                && empty($ctx['known_phone'])
+                && $systemPromptRaw !== ''
+                && str_contains(preg_replace('/[\s.\-()]+/', '', $systemPromptRaw) ?? $systemPromptRaw, preg_replace('/[\s.\-()]+/', '', $modelPhone) ?? $modelPhone);
+
+            if (($isPromptInjection || $isCompanyHotline) && $modelPhone !== null) {
                 $decoded['phone'] = null;
                 $changed = true;
             } elseif ($modelPhone !== null) {
