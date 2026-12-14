@@ -127,7 +127,7 @@
                                                 <span class="pill pill-warn" style="font-size:11px;padding:1px 7px;">Lead: {{ collect([$satek['name'], $satek['phone']])->filter()->implode(' · ') }}</span>
                                             @endif
                                             @if ($satek['summary'])
-                                                <span class="pill pill-neutral" style="font-size:11px;padding:1px 7px;max-width:340px;overflow:hidden;text-overflow:ellipsis;" title="{{ $satek['summary'] }}">Summary: {{ \Illuminate\Support\Str::limit($satek['summary'], 58) }}</span>
+                                                <span class="pill pill-neutral" style="display:inline-block;vertical-align:middle;font-size:11px;padding:1px 7px;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="{{ $satek['summary'] }}">Summary: {{ \Illuminate\Support\Str::limit($satek['summary'], 58) }}</span>
                                             @endif
                                         </div>
                                     @endif
