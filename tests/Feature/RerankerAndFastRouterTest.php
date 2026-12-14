@@ -709,7 +709,7 @@ EOT;
         });
 
         // 1. Neutral FE config (no promo in guidance) + casual query -> Pool MUST NOT force promo, serves overview first!
-        $this->postJson('/api/v1/chat/completions', [
+        $firstRes = $this->postJson('/api/v1/chat/completions', [
             'model' => 'default',
             'response_format' => $this->satekFormat(),
             'messages' => [
@@ -720,6 +720,14 @@ EOT;
 
         $this->assertStringContainsString('02_Gioi_Thieu_Dich_Vu.txt', $capturedPrompts[0]);
         $this->assertStringContainsString('KHÔNG tự ý ép bán hàng hay ép nói khuyến mãi', $capturedPrompts[0]);
+        $this->assertStringContainsString('ZERO CLIFFHANGER', $capturedPrompts[0]);
+
+        // Verify deterministic cliffhanger bait stripper removes trailing "Quý khách quan tâm muốn biết chi tiết?"
+        $guard = app(\App\Services\Satek\SatekChatGuardService::class);
+        $this->assertSame(
+            'Chào anh/chị, Satek có gói Hosting NVMe giảm 30% khi đăng ký 1 năm.',
+            $guard->stripCliffhangerBait('Chào anh/chị, Satek có gói Hosting NVMe giảm 30% khi đăng ký 1 năm. Quý khách quan tâm muốn biết chi tiết?')
+        );
 
         // 2. Multi-turn follow-up: Bot just mentioned "giảm tới 30%" -> User asks "Gói nào dị" -> RAG MUST pull the 30% chunks!
         $this->postJson('/api/v1/chat/completions', [

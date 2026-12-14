@@ -205,9 +205,17 @@ class SatekChatGuardService
         if (! empty($ctx['effective_phone'])) {
             $cleanedReply = $this->stripContactAskCta($reply);
             if ($cleanedReply !== $reply) {
-                $decoded['reply'] = $cleanedReply;
+                $reply = $cleanedReply;
+                $decoded['reply'] = $reply;
                 $changed = true;
             }
+        }
+
+        $withoutBait = $this->stripCliffhangerBait($reply);
+        if ($withoutBait !== $reply) {
+            $reply = $withoutBait;
+            $decoded['reply'] = $reply;
+            $changed = true;
         }
 
         $isPromptInjection = ! empty($ctx['is_prompt_injection']);
@@ -430,7 +438,9 @@ class SatekChatGuardService
             $rules[] = '- TÔN TRỌNG CẤU HÌNH FE & XÃ GIAO TỰ NHIÊN: Mọi thiết lập ở phần trên về Vai trò, Cách xưng hô, Phong cách trả lời, Độ dài phản hồi, Hướng dẫn cụ thể và Hành vi fallback là nguồn ưu tiên cao nhất — KHÔNG ghi đè. Với câu hỏi xã giao hoặc hỏi mở không gây hại, phản hồi tự nhiên đúng phong cách đã cấu hình; KHÔNG tự ý ép bán hàng hay ép nói khuyến mãi nếu Hướng dẫn cụ thể không yêu cầu. Chỉ từ chối cứng khi phát hiện yêu cầu tấn công bảo mật hoặc vi phạm pháp luật.';
         }
 
-        $rules[] = '- CHỐNG BỊA ĐẶT & TƯ VẤN CỤ THỂ (ZERO HALLUCINATION): CHỈ nêu mức giá, % giảm giá, tên gói, thông số kỹ thuật và URL có thật trong `<knowledge_base>` hoặc `<qna_list>`. Khi nhắc tới sản phẩm hoặc ưu đãi có thật, hãy nêu rõ tên gói, quyền lợi/điều kiện cụ thể từ tài liệu để thuyết phục (tránh nói chung chung như "một số gói"). Không tự nhân/làm tròn giá sang năm nếu tài liệu chưa ghi; nếu tài liệu chưa có mục khách hỏi thì nói thẳng thắn theo Hành vi fallback. Lưu ý: chữ `k` hoặc `ko` ở cuối câu hỏi tiếng Việt nghĩa là "không" (vd "vps nvme k" = "có VPS NVMe không"), không hiểu nhầm thành tên gói.';
+        $rules[] = '- CHỐNG BỊA ĐẶT & ĐÚNG ĐỐI TƯỢNG (ZERO HALLUCINATION): CHỈ nêu mức giá, % giảm giá, tên gói, thông số kỹ thuật, điều kiện áp dụng và URL có thật trong `<knowledge_base>` hoặc `<qna_list>`. Gắn đúng ưu đãi/giá vào đúng sản phẩm ghi trong cùng mục tài liệu — TUYỆT ĐỐI KHÔNG tự suy diễn điều kiện hay ghép nhầm % giảm giá của gói này sang sản phẩm khác. Không tự nhân/làm tròn giá sang năm nếu tài liệu chưa ghi; nếu tài liệu chưa có mục khách hỏi thì nói thẳng thắn theo Hành vi fallback. Lưu ý: chữ `k` hoặc `ko` ở cuối câu hỏi tiếng Việt nghĩa là "không" (vd "vps nvme k" = "có VPS NVMe không"), không hiểu nhầm thành tên gói.';
+
+        $rules[] = '- LUẬT CỨNG — NÓI THẲNG ĐẦY ĐỦ NGAY LƯỢT NÀY, CẤM MỒI KHÁCH HỎI THÊM (ZERO CLIFFHANGER): Khi thông tin đã có trong `<knowledge_base>` hoặc `<qna_list>`, BẮT BUỘC trình bày thẳng, đầy đủ và cụ thể ngay trong câu trả lời hiện tại (nêu rõ tên gói/sản phẩm, đơn giá hoặc % ưu đãi, phạm vi và điều kiện áp dụng có thật trong tài liệu). TUYỆT ĐỐI CẤM nói nửa vời, úp mở hoặc giấu thông tin rồi hỏi ngược kiểu "Quý khách quan tâm muốn biết chi tiết?", "Anh/chị muốn xem chi tiết không?", "Bạn quan tâm gói nào?", "Bạn muốn tìm hiểu thêm không?" để bắt người dùng phải nhắn thêm lượt mới chịu trả lời.';
 
         if (config('cloudflare.text_only_media_guard', true)) {
             $rules[] = '- KÊNH CHAT CHỈ HỖ TRỢ VĂN BẢN (TEXT-ONLY): Khung chat này không hỗ trợ gửi/nhận ảnh, video hay tệp đính kèm. KHÔNG yêu cầu khách gửi ảnh/file, KHÔNG chèn markdown ảnh `![...](...)`, và không hứa gửi file trong khung chat; nếu cần trao đổi tệp, hướng dẫn khách mô tả bằng chữ hoặc liên hệ chuyên viên qua kênh có trong tài liệu.';
@@ -442,6 +452,33 @@ class SatekChatGuardService
         $rules[] = '- MẠCH HỘI THOẠI TỰ NHIÊN: Bám sát ngữ cảnh tin nhắn gần nhất (kể cả câu hỏi nối tiếp ngắn như "gói nào", "giảm chỗ nào"), tránh copy-paste lặp lại bài giới thiệu cũ hoặc lặp lại câu xin SĐT/Email máy móc ở mọi lượt nếu chưa phù hợp ngữ cảnh.';
 
         return implode("\n", $rules);
+    }
+
+    /**
+     * Strip pure trailing cliffhanger/bait questions ("Quý khách quan tâm muốn biết chi tiết?")
+     * when the reply already contains substantive information.
+     */
+    public function stripCliffhangerBait(string $reply): string
+    {
+        $original = trim($reply);
+        if (mb_strlen($original, 'UTF-8') < 40) {
+            return $original;
+        }
+
+        $patterns = [
+            '/\s*(?:Quý\s+khách|Anh\/chị|Anh\s+chị|Bạn)\s+(?:có\s+)?(?:đang\s+)?(?:quan\s+tâm(?:\s+và)?\s+)?(?:muốn|cần)\s+(?:biết|xem|tìm\s+hiểu|nghe)\s+(?:thêm\s+)?(?:chi\s+tiết|thông\s+tin(?:\s+chi\s+tiết)?)(?:\s+(?:hơn|không|ko|ạ|nhé|nha))*\s*\?\s*$/ui',
+            '/\s*(?:Would\s+you\s+like|Do\s+you\s+want)\s+(?:to\s+)?(?:know|see|learn)\s+(?:more\s+)?details?\s*\?\s*$/ui',
+        ];
+
+        $candidate = $original;
+        foreach ($patterns as $pattern) {
+            $stripped = preg_replace($pattern, '', $candidate);
+            if (is_string($stripped) && mb_strlen(trim($stripped), 'UTF-8') >= 25) {
+                $candidate = trim($stripped);
+            }
+        }
+
+        return $candidate;
     }
 
     private function isContactAskCtaBlock(string $block): bool
