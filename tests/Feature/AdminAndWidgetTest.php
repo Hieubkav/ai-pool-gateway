@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\CfRequestLog;
 use App\Models\SimulatorProfile;
 use App\Models\User;
 use App\Models\WidgetClient;
@@ -744,5 +745,111 @@ class AdminAndWidgetTest extends TestCase
         $this->assertCount(3, $exportedBundle['documents']);
         $this->assertCount(3, $exportedBundle['qas']);
         $this->assertSame('embedded', $exportedBundle['documents'][0]['contentStatus']);
+    }
+
+    public function test_logs_modal_tabs_satek_fields_and_rolling_summary_memory(): void
+    {
+        config([
+            'admin.accounts' => [
+                'admin@admin.com' => ['email' => 'admin@admin.com', 'password' => 'admin'],
+            ],
+            'cloudflare.env_keys' => [
+                ['name' => 'KEY1', 'account_id' => 'aaaa1111aaaa1111aaaa1111aaaa1111', 'api_token' => 'env-token-1'],
+            ],
+            'cloudflare.satek_guard_enabled' => true,
+        ]);
+
+        // 1. Upstream drops `summary` to null while previous_summary had customer preference -> guard must preserve prior facts
+        $guard = app(\App\Services\Satek\SatekChatGuardService::class);
+        $ctx = $guard->analyze([
+            'messages' => [
+                [
+                    'role' => 'system',
+                    'content' => "# VAI TRÒ VÀ ĐỊNH DANH\nBạn là: Trợ lý Satek.\n\n# THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT\n- Tên khách hàng: Hiếu\n\n# TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ\nKhách: Hiếu | Thích website màu đỏ, ngân sách 8 triệu\n\n<knowledge_base>\nGói Website Giới Thiệu: 7.900.000đ.\n</knowledge_base>",
+                ],
+                ['role' => 'user', 'content' => 'Cho xem thời gian bàn giao với ạ'],
+            ],
+            'response_format' => [
+                'type' => 'json_schema',
+                'json_schema' => ['schema' => ['properties' => ['reply' => ['type' => 'string'], 'name' => ['type' => ['string', 'null']], 'phone' => ['type' => ['string', 'null']], 'summary' => ['type' => ['string', 'null']]]]],
+            ],
+        ]);
+        $postBody = $guard->postProcessResponseBody([
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'reply' => 'Hiếu ạ, thời gian bàn giao từ 5 đến 7 ngày làm việc.',
+                        'name' => null,
+                        'phone' => null,
+                        'summary' => null,
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ], $ctx);
+        $decodedPost = json_decode((string) $postBody['choices'][0]['message']['content'], true);
+        $this->assertStringContainsString('Hiếu', (string) ($decodedPost['summary'] ?? ''));
+        $this->assertStringContainsString('màu đỏ', (string) ($decodedPost['summary'] ?? ''));
+
+        // 2. Simulator chat forwards previousSummary into # TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ
+        $this->post('/admin/login', ['email' => 'admin@admin.com', 'password' => 'admin'])
+            ->assertRedirect('/admin');
+
+        Http::fake([
+            '*' => Http::response([
+                'id' => 'chatcmpl-roll-1',
+                'object' => 'chat.completion',
+                'created' => 1764468000,
+                'model' => '@cf/openai/gpt-oss-120b',
+                'choices' => [[
+                    'index' => 0,
+                    'message' => [
+                        'role' => 'assistant',
+                        'content' => json_encode([
+                            'reply' => 'Hiếu ạ, bên em giữ đúng tông đỏ cho giao diện Website Giới Thiệu ạ.',
+                            'name' => 'Hiếu',
+                            'phone' => null,
+                            'summary' => 'Khách: Hiếu | Thích website màu đỏ | Chọn gói Website Giới Thiệu.',
+                        ], JSON_UNESCAPED_UNICODE),
+                    ],
+                    'finish_reason' => 'stop',
+                ]],
+                'usage' => ['prompt_tokens' => 210, 'completion_tokens' => 45, 'total_tokens' => 255],
+            ], 200),
+        ]);
+
+        $simRes = $this->postJson('/admin/simulator/chat', [
+            'messages' => [
+                ['role' => 'user', 'content' => 'Nhớ màu mình chọn chưa?'],
+            ],
+            'config' => [
+                'role' => 'Chuyên viên Satek',
+                'knownName' => 'Hiếu',
+                'previousSummary' => 'Khách: Hiếu | Thích website màu đỏ',
+                'kbText' => 'Gói Website Giới Thiệu: đa trang, tùy chỉnh màu, giá 7.900.000đ.',
+                'simulateSatekSchema' => true,
+            ],
+        ])->assertOk()
+            ->assertJsonPath('parsed.name', 'Hiếu')
+            ->assertJsonPath('parsed.summary', 'Khách: Hiếu | Thích website màu đỏ | Chọn gói Website Giới Thiệu.');
+
+        $this->assertStringContainsString("# TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ\nKhách: Hiếu | Thích website màu đỏ", (string) $simRes->json('system_prompt'));
+
+        // 3. Logs table & tabbed Detail Modal render Satek fields cleanly
+        $satekLog = CfRequestLog::query()->latest('id')->firstOrFail();
+        $parsed = $satekLog->parsedSatekResponse();
+        $this->assertNotNull($parsed);
+        $this->assertSame('Hiếu', $parsed['name']);
+        $this->assertSame('Khách: Hiếu | Thích website màu đỏ | Chọn gói Website Giới Thiệu.', $parsed['summary']);
+
+        $this->get('/admin?tab=logs')
+            ->assertOk()
+            ->assertSee('data-log-tab="summary"', false)
+            ->assertSee('data-log-tab="messages"', false)
+            ->assertSee('data-log-tab="reasoning"', false)
+            ->assertSee('id="log-val-summary"', false)
+            ->assertSee('id="log-val-name"', false)
+            ->assertSee('id="log-val-phone"', false)
+            ->assertSee('Lead: Hiếu')
+            ->assertSee('Summary:');
     }
 }

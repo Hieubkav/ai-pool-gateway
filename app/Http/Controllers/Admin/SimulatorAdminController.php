@@ -273,6 +273,7 @@ class SimulatorAdminController extends Controller
             'config.fallbackAction' => ['nullable', 'string', 'in:staff,qa,info'],
             'config.knownName' => ['nullable', 'string', 'max:120'],
             'config.knownPhone' => ['nullable', 'string', 'max:40'],
+            'config.previousSummary' => ['nullable', 'string', 'max:2000'],
             'config.qnaText' => ['nullable', 'string', 'max:15000'],
             'config.qnaItems' => ['nullable', 'array', 'max:500'],
             'config.kbText' => ['nullable', 'string', 'max:40000'],
@@ -311,10 +312,22 @@ class SimulatorAdminController extends Controller
                     'schema' => [
                         'type' => 'object',
                         'properties' => [
-                            'reply' => ['type' => 'string'],
-                            'name' => ['type' => ['string', 'null']],
-                            'phone' => ['type' => ['string', 'null']],
-                            'summary' => ['type' => ['string', 'null']],
+                            'reply' => [
+                                'type' => 'string',
+                                'description' => 'Nội dung câu trả lời dành riêng cho khách hàng theo Markdown. Tuyệt đối không chứa name, phone, summary hay JSON.',
+                            ],
+                            'name' => [
+                                'type' => ['string', 'null'],
+                                'description' => 'Tên khách hàng trích xuất từ tin nhắn cuối cùng, nếu không có trả về null',
+                            ],
+                            'phone' => [
+                                'type' => ['string', 'null'],
+                                'description' => 'Số điện thoại khách hàng trích xuất từ tin nhắn cuối cùng, nếu không có trả về null',
+                            ],
+                            'summary' => [
+                                'type' => ['string', 'null'],
+                                'description' => 'Tóm tắt cộng dồn ngắn gọn MỌI thông tin quan trọng của khách (tên, SĐT, email, sở thích, màu sắc, ngân sách, số lượng, gói quan tâm, vấn đề đang hỗ trợ) từ # TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ + lượt mới.',
+                            ],
                         ],
                         'required' => ['reply', 'name', 'phone', 'summary'],
                         'additionalProperties' => false,
@@ -424,6 +437,11 @@ class SimulatorAdminController extends Controller
                 $knownLines[] = "- Số điện thoại: {$knownPhone}";
             }
             $sections[] = implode("\n", $knownLines);
+        }
+
+        $previousSummary = trim((string) ($cfg['previousSummary'] ?? ''));
+        if ($previousSummary !== '') {
+            $sections[] = "# TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ\n{$previousSummary}";
         }
 
         if ($useQa) {

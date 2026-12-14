@@ -348,15 +348,23 @@ class LeadAndSummaryExtractor
         }
 
         $prev = $previousSummary !== null ? trim($previousSummary) : '';
-        if ($prev !== '' && $cleanQuestion !== '' && ! str_contains($prev, mb_substr($cleanQuestion, 0, 40))) {
-            $segments[] = 'Trước đó: '.mb_substr($prev, 0, 120);
+        if ($prev !== '') {
+            // Strip redundant leading "[KH: ...]" or "Khách: ... |" so multi-turn memory stays concise and never drops early facts
+            $cleanPrev = preg_replace('/^\[KH:[^\]]+\]\s*/u', '', $prev) ?? $prev;
+            $cleanPrev = preg_replace('/^Khách:\s*[^|]+\|\s*/u', '', $cleanPrev) ?? $cleanPrev;
+            $cleanPrev = preg_replace('/\bTrước đó:\s*/u', '', $cleanPrev) ?? $cleanPrev;
+            $cleanPrev = trim($cleanPrev, " \t\n\r\0\x0B|");
+
+            if ($cleanPrev !== '' && ($cleanQuestion === '' || ! str_contains($cleanPrev, mb_substr($cleanQuestion, 0, 40)))) {
+                $segments[] = 'Lịch sử: '.mb_substr($cleanPrev, 0, 260);
+            }
         }
 
         if ($segments === []) {
             return null;
         }
 
-        return mb_substr(implode(' | ', $segments), 0, 450);
+        return mb_substr(implode(' | ', $segments), 0, 600);
     }
 
     public function isValidPersonName(?string $candidate): bool

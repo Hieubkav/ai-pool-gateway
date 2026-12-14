@@ -129,23 +129,64 @@ class CfRequestLog extends Model
     }
 
     /**
+     * Decode structured Satek JSON response (`reply`, `name`, `phone`, `summary`) when present.
+     *
+     * @return array{reply: string, name: ?string, phone: ?string, summary: ?string}|null
+     */
+    public function parsedSatekResponse(): ?array
+    {
+        $decoded = $this->decodeResponseJson();
+        if ($decoded === null || ! array_key_exists('reply', $decoded)) {
+            return null;
+        }
+
+        if (! array_key_exists('name', $decoded) && ! array_key_exists('phone', $decoded) && ! array_key_exists('summary', $decoded)) {
+            return null;
+        }
+
+        $norm = static function (mixed $value): ?string {
+            if (! is_string($value)) {
+                return null;
+            }
+            $trimmed = trim($value);
+
+            return ($trimmed === '' || in_array(strtolower($trimmed), ['null', 'none', 'n/a'], true)) ? null : $trimmed;
+        };
+
+        return [
+            'reply' => is_string($decoded['reply']) ? trim($decoded['reply']) : (string) $decoded['reply'],
+            'name' => $norm($decoded['name'] ?? null),
+            'phone' => $norm($decoded['phone'] ?? null),
+            'summary' => $norm($decoded['summary'] ?? null),
+        ];
+    }
+
+    /**
      * Extract clean human-readable reply text for table previews (unwrapping Satek JSON `reply`).
      */
     public function replyPreview(): string
     {
+        $decoded = $this->decodeResponseJson();
+        if ($decoded !== null && is_string($decoded['reply'] ?? null) && trim($decoded['reply']) !== '') {
+            return trim($decoded['reply']);
+        }
+
+        return trim((string) ($this->response_text ?? ''));
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function decodeResponseJson(): ?array
+    {
         $raw = trim((string) ($this->response_text ?? ''));
-        if ($raw === '') {
-            return '';
+        if ($raw === '' || ! str_starts_with($raw, '{')) {
+            return null;
         }
 
-        if (str_starts_with($raw, '{')) {
-            $decoded = json_decode($raw, true);
-            if (is_array($decoded) && is_string($decoded['reply'] ?? null) && trim($decoded['reply']) !== '') {
-                return trim($decoded['reply']);
-            }
-        }
+        $decoded = json_decode($raw, true);
 
-        return $raw;
+        return is_array($decoded) ? $decoded : null;
     }
 
     /**

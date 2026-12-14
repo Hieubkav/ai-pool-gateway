@@ -281,9 +281,21 @@ class SatekChatGuardService
             $finalName = $this->normalizeOptionalString($decoded['name'] ?? null) ?: ($ctx['effective_name'] ?? null);
             $finalPhone = $this->normalizeOptionalString($decoded['phone'] ?? null) ?: ($ctx['effective_phone'] ?? null);
             $currentSummary = $this->normalizeOptionalString($decoded['summary']);
+            $prevSummary = is_string($ctx['previous_summary'] ?? null) ? trim((string) $ctx['previous_summary']) : '';
+            if ($currentSummary === null && $prevSummary !== '') {
+                $currentSummary = $this->lead->buildSummary(
+                    previousSummary: $prevSummary,
+                    knownName: $ctx['known_name'] ?? null,
+                    knownPhone: $ctx['known_phone'] ?? null,
+                    extractedName: $decoded['name'] ?? null,
+                    extractedPhone: $decoded['phone'] ?? null,
+                    latestUserMessage: (string) ($ctx['latest_user_message'] ?? ''),
+                    replyTopic: mb_substr($reply, 0, 90, 'UTF-8'),
+                );
+            }
             $enrichedSummary = $this->ensureLeadInSummary($currentSummary, $finalName, $finalPhone);
 
-            if ($enrichedSummary !== $currentSummary) {
+            if ($enrichedSummary !== $currentSummary || ($enrichedSummary !== null && ($decoded['summary'] ?? null) !== $enrichedSummary)) {
                 $decoded['summary'] = $enrichedSummary;
                 $changed = true;
             }
@@ -468,7 +480,7 @@ class SatekChatGuardService
             $rules[] = $mediaRule;
         }
 
-        $rules[] = '- MẠCH HỘI THOẠI: Bám sát câu hỏi gần nhất (kể cả câu nối tiếp ngắn), trường JSON `name`/`phone` chỉ điền thông tin KHÁCH tự cung cấp (để `null` nếu không có, cấm điền "ChatGPT"/"assistant"/hotline Satek).';
+        $rules[] = '- MẠCH HỘI THOẠI & TRÍ NHỚ `summary`: Bám sát câu hỏi gần nhất (kể cả câu nối tiếp ngắn). Trường JSON `name`/`phone` chỉ điền thông tin KHÁCH tự cung cấp (`null` nếu không có, cấm điền "ChatGPT"/"assistant"/hotline Satek). Trường `summary` BẮT BUỘC giữ lại mọi thông tin khách, sở thích, nhu cầu & gói đã tư vấn từ `# TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ` cộng thêm diễn biến mới (ngắn gọn), TUYỆT ĐỐI KHÔNG xóa mất dữ liệu cũ.';
 
         return implode("\n", $rules);
     }

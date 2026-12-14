@@ -69,6 +69,7 @@
                         @php
                             $promptPreview = $log->latestUserPrompt();
                             $replyPreview = $log->replyPreview();
+                            $satek = $log->parsedSatekResponse();
                             $sourceLabel = $log->widgetClient ? $log->widgetClient->name : ($log->token_name ?? 'API');
                             $keyLabel = (string) ($log->cf_key_label ?? '');
                             $isFastPath = $keyLabel !== '' && (
@@ -93,6 +94,7 @@
                                 'duration_ms' => $log->duration_ms,
                                 'messages' => $log->request_messages ?? [],
                                 'response_text' => $log->response_text,
+                                'satek' => $satek,
                                 'reasoning_text' => $log->reasoning_text,
                                 'error_message' => $log->error_message,
                             ];
@@ -118,6 +120,16 @@
                                         <div class="log-err-line">Lỗi: {{ $log->error_message }}</div>
                                     @else
                                         <div class="cell-meta">(Log cũ chưa lưu nội dung)</div>
+                                    @endif
+                                    @if ($satek !== null && (($satek['name'] ?? null) !== null || ($satek['phone'] ?? null) !== null || ($satek['summary'] ?? null) !== null))
+                                        <div class="log-satek-pills">
+                                            @if ($satek['name'] || $satek['phone'])
+                                                <span class="pill pill-warn" style="font-size:11px;padding:1px 7px;">Lead: {{ collect([$satek['name'], $satek['phone']])->filter()->implode(' · ') }}</span>
+                                            @endif
+                                            @if ($satek['summary'])
+                                                <span class="pill pill-neutral" style="font-size:11px;padding:1px 7px;max-width:340px;overflow:hidden;text-overflow:ellipsis;" title="{{ $satek['summary'] }}">Summary: {{ \Illuminate\Support\Str::limit($satek['summary'], 58) }}</span>
+                                            @endif
+                                        </div>
                                     @endif
                                 </div>
                             </td>

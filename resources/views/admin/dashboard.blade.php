@@ -794,6 +794,13 @@
             -webkit-box-orient: vertical;
             overflow: hidden;
         }
+        .log-satek-pills {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 5px;
+            margin-top: 3px;
+        }
         .pager {
             padding: 14px 24px;
             border-top: 1px solid var(--grey-200);
@@ -947,14 +954,103 @@
         .pv-body { padding: 10px; background: var(--grey-100); font-size: 12px; color: var(--grey-800); }
         .pv-bubble { background: #ffffff; padding: 8px 10px; border-radius: 8px; }
 
+        dialog.modal.modal-wide {
+            width: min(880px, calc(100vw - 24px));
+        }
+        .log-modal-tabs {
+            padding: 10px 24px;
+            background: var(--canvas);
+            border-bottom: 1px solid var(--grey-200);
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+        }
         .detail-modal-body {
-            padding: 24px;
+            padding: 20px 24px 24px;
             background: var(--surface);
             display: flex;
             flex-direction: column;
             gap: 16px;
-            max-height: 82vh;
+            max-height: 76vh;
             overflow-y: auto;
+        }
+        .log-tab-panel {
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }
+        .log-tab-panel[hidden] { display: none !important; }
+        .log-kv-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 10px;
+        }
+        @media (max-width: 600px) {
+            .log-kv-grid { grid-template-columns: 1fr; }
+        }
+        .log-kv-card {
+            background: var(--well);
+            border-radius: var(--radius-md);
+            padding: 10px 14px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .log-kv-label {
+            font-size: 11px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--grey-500);
+        }
+        .log-kv-val {
+            font-size: 14px;
+            font-weight: 600;
+            color: var(--grey-900);
+            word-break: break-word;
+        }
+        .log-summary-card {
+            grid-column: 1 / -1;
+            background: var(--primary-100);
+            border-left: 3px solid var(--primary-500);
+            border-radius: var(--radius-md);
+            padding: 12px 14px;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        .log-summary-text {
+            font-size: 13px;
+            line-height: 1.55;
+            color: var(--grey-900);
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+        .log-prev-summary {
+            font-size: 12px;
+            color: var(--primary-900);
+            padding-top: 6px;
+            border-top: 1px solid hsla(230, 58%, 34%, 0.16);
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+        .log-reply-card {
+            border-radius: var(--radius-md);
+            padding: 14px 16px;
+            background: var(--canvas);
+            box-shadow: var(--shadow-card);
+            font-size: 14px;
+            line-height: 1.58;
+            color: var(--grey-900);
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+        .log-diag-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
         }
         .msg-item {
             border-radius: 10px;
@@ -973,6 +1069,37 @@
             letter-spacing: 0.05em;
             color: var(--grey-500);
             margin-bottom: 4px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+        .msg-item-submeta {
+            margin-top: 6px;
+            padding-top: 6px;
+            border-top: 1px solid hsla(215, 25%, 15%, 0.08);
+            font-size: 12px;
+            color: var(--grey-700);
+        }
+        .sim-memory-bar {
+            padding: 8px 16px;
+            background: var(--primary-100);
+            border-bottom: 1px solid var(--grey-200);
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .sim-memory-head {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 6px;
+        }
+        .sim-memory-text {
+            font-size: 12px;
+            line-height: 1.45;
+            color: var(--grey-800);
+            word-break: break-word;
         }
 
         [hidden] { display: none !important; }
@@ -1617,36 +1744,117 @@
     </dialog>
 
     {{-- Log Detail Modal --}}
-    <dialog class="modal" id="log-detail-modal" aria-labelledby="log-modal-title">
+    <dialog class="modal modal-wide" id="log-detail-modal" aria-labelledby="log-modal-title">
         <div class="card-head" style="background:var(--surface)">
-            <div>
+            <div style="min-width:0">
                 <h2 id="log-modal-title">Chi tiết Request</h2>
-                <p class="card-sub" id="log-modal-meta"></p>
+                <p class="card-sub num" id="log-modal-meta"></p>
             </div>
             <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('log-detail-modal').close()">Đóng</button>
         </div>
+
+        <div class="log-modal-tabs">
+            <div class="seg-group" role="tablist" aria-label="Chi tiết Request">
+                <button type="button" class="seg-btn" role="tab" data-log-tab="summary" aria-pressed="true" aria-selected="true" onclick="switchLogModalTab('summary')">Kết quả &amp; Summary</button>
+                <button type="button" class="seg-btn" role="tab" data-log-tab="messages" aria-pressed="false" aria-selected="false" onclick="switchLogModalTab('messages')">Messages gửi lên (<span id="log-tab-msg-count" class="num">0</span>)</button>
+                <button type="button" class="seg-btn" role="tab" data-log-tab="reasoning" aria-pressed="false" aria-selected="false" onclick="switchLogModalTab('reasoning')">Reasoning &amp; Raw <span id="log-tab-err-dot" class="pill pill-err" style="font-size:10px;padding:1px 6px;margin-left:4px;" hidden>Lỗi</span></button>
+            </div>
+            <span id="log-schema-pill" class="pill pill-neutral" style="font-size:11px;"></span>
+        </div>
+
         <div class="detail-modal-body">
-            <div>
-                <div class="preview-label">Messages gửi lên</div>
-                <div id="log-modal-messages" style="display:flex;flex-direction:column;gap:8px;"></div>
-            </div>
-
-            <div>
-                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-                    <span class="preview-label" style="margin:0">Câu trả lời của AI</span>
-                    <button type="button" class="btn btn-secondary btn-sm" id="log-copy-reply">Copy câu trả lời</button>
+            {{-- Tab 1: Kết quả & Summary (reply, name, phone, summary) --}}
+            <div class="log-tab-panel" data-log-panel="summary">
+                <div id="log-satek-wrap" class="log-kv-grid" hidden>
+                    <div class="log-kv-card">
+                        <span class="log-kv-label">Khách hàng (name)</span>
+                        <span class="log-kv-val" id="log-val-name">—</span>
+                    </div>
+                    <div class="log-kv-card">
+                        <span class="log-kv-label">Số điện thoại (phone)</span>
+                        <span class="log-kv-val mono" id="log-val-phone" style="font-size:13px">—</span>
+                    </div>
+                    <div class="log-summary-card">
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                            <span class="log-kv-label" style="color:var(--primary-900)">Trí nhớ dài hạn (summary)</span>
+                            <button type="button" class="btn btn-ghost btn-sm" id="log-copy-summary" style="padding:2px 8px;font-size:11px;">Copy summary</button>
+                        </div>
+                        <div class="log-summary-text" id="log-val-summary">—</div>
+                        <div class="log-prev-summary" id="log-val-prev-summary" hidden></div>
+                    </div>
                 </div>
-                <div class="msg-item is-assistant" id="log-modal-reply"></div>
+
+                <div id="log-plain-notice" class="f-hint" hidden>
+                    Request này trả về văn bản thuần (không bọc JSON 4 trường <span class="mono">reply / name / phone / summary</span>).
+                </div>
+
+                <div id="log-latest-q-wrap" hidden>
+                    <div class="preview-label">Khách vừa hỏi</div>
+                    <div class="msg-item" id="log-latest-q"></div>
+                </div>
+
+                <div>
+                    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+                        <span class="preview-label" style="margin:0">Câu trả lời gửi khách (reply)</span>
+                        <button type="button" class="btn btn-secondary btn-sm" id="log-copy-reply">Copy reply</button>
+                    </div>
+                    <div class="log-reply-card" id="log-modal-reply"></div>
+                </div>
+
+                <div id="log-diag-summary-wrap" hidden>
+                    <div class="preview-label">Chẩn đoán Gateway (RAG / Guard / Cache)</div>
+                    <div class="log-diag-row" id="log-diag-summary-pills"></div>
+                </div>
             </div>
 
-            <details id="log-reasoning-wrap" style="display:none">
-                <summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--primary-600)">Xem phần suy luận &amp; chẩn đoán (Reasoning)</summary>
-                <div class="msg-item" id="log-modal-reasoning" style="margin-top:8px;"></div>
-            </details>
+            {{-- Tab 2: Messages gửi lên (User/Assistant trước, System Prompt thu gọn) --}}
+            <div class="log-tab-panel" data-log-panel="messages" hidden>
+                <div id="log-input-memory-box" class="log-summary-card" style="background:var(--well);border-left-color:var(--grey-500);" hidden>
+                    <span class="log-kv-label">Trí nhớ đầu vào trích từ System Prompt</span>
+                    <div class="log-summary-text" id="log-input-memory-text"></div>
+                </div>
 
-            <div id="log-error-wrap" style="display:none">
-                <div class="preview-label" style="color:var(--err-fg)">Lỗi</div>
-                <div class="alert alert-err" id="log-modal-error"></div>
+                <div>
+                    <div class="preview-label">Luồng hội thoại gửi lên AI (User / Assistant)</div>
+                    <div id="log-modal-messages" style="display:flex;flex-direction:column;gap:8px;"></div>
+                </div>
+
+                <details class="f-advanced" id="log-system-details" hidden>
+                    <summary>
+                        <span id="log-system-summary-label">System Prompt đầy đủ</span>
+                        <span class="f-hint">Bấm để mở/thu gọn</span>
+                    </summary>
+                    <div style="display:flex;justify-content:flex-end;margin-top:10px;">
+                        <button type="button" class="btn btn-secondary btn-sm" id="log-copy-system">Copy System Prompt</button>
+                    </div>
+                    <div class="msg-item is-system" id="log-modal-system" style="margin-top:8px;"></div>
+                </details>
+            </div>
+
+            {{-- Tab 3: Reasoning & Raw JSON --}}
+            <div class="log-tab-panel" data-log-panel="reasoning" hidden>
+                <div id="log-error-wrap" hidden>
+                    <div class="preview-label" style="color:var(--err-fg)">Lỗi</div>
+                    <div class="alert alert-err" id="log-modal-error"></div>
+                </div>
+
+                <div id="log-diag-tab3-wrap" hidden>
+                    <div class="preview-label">Chẩn đoán Pipeline (RAG / Cache / Guard)</div>
+                    <div class="log-diag-row" id="log-diag-tab3-pills"></div>
+                </div>
+
+                <div id="log-reasoning-wrap">
+                    <div class="preview-label">Suy luận của Model (Chain-of-Thought)</div>
+                    <div class="msg-item" id="log-modal-reasoning"></div>
+                </div>
+
+                <div>
+                    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+                        <span class="preview-label" style="margin:0">Raw Response nguyên bản</span>
+                        <button type="button" class="btn btn-secondary btn-sm" id="log-copy-raw">Copy Raw JSON</button>
+                    </div>
+                    <pre class="msg-item mono" id="log-modal-raw" style="margin:0;font-size:12px;line-height:1.5;"></pre>
+                </div>
             </div>
         </div>
     </dialog>
@@ -1804,6 +2012,95 @@
         modal.addEventListener('click', function (e) { if (e.target === modal) closeModal(); });
         logModal.addEventListener('click', function (e) { if (e.target === logModal) logModal.close(); });
 
+        function switchLogModalTab(tab) {
+            document.querySelectorAll('[data-log-tab]').forEach(function (btn) {
+                var active = btn.getAttribute('data-log-tab') === tab;
+                btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+                btn.setAttribute('aria-selected', active ? 'true' : 'false');
+            });
+            document.querySelectorAll('[data-log-panel]').forEach(function (panel) {
+                if (panel.getAttribute('data-log-panel') === tab) {
+                    panel.removeAttribute('hidden');
+                } else {
+                    panel.setAttribute('hidden', '');
+                }
+            });
+        }
+
+        function parseSatekJsonString(raw) {
+            if (typeof raw !== 'string') return null;
+            var t = raw.trim();
+            if (!t.startsWith('{')) return null;
+            try {
+                var obj = JSON.parse(t);
+                if (!obj || typeof obj !== 'object' || !('reply' in obj)) return null;
+                if (!('name' in obj) && !('phone' in obj) && !('summary' in obj)) return null;
+                var norm = function (v) {
+                    if (typeof v !== 'string') return null;
+                    var s = v.trim();
+                    return (!s || /^(null|none|n\/a)$/i.test(s)) ? null : s;
+                };
+                return {
+                    reply: typeof obj.reply === 'string' ? obj.reply.trim() : String(obj.reply || ''),
+                    name: norm(obj.name),
+                    phone: norm(obj.phone),
+                    summary: norm(obj.summary)
+                };
+            } catch (e) {
+                return null;
+            }
+        }
+
+        function extractSystemMemorySections(systemText) {
+            if (!systemText) return '';
+            var blocks = [];
+            var knownMatch = systemText.match(/#\s*THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT[\s\S]*?(?=\n#\s|\n<[a-z_]+>|$)/i);
+            if (knownMatch && knownMatch[0]) blocks.push(knownMatch[0].trim());
+            var sumMatch = systemText.match(/#\s*TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ[\s\S]*?(?=\n#\s|\n<[a-z_]+>|$)/i);
+            if (sumMatch && sumMatch[0]) blocks.push(sumMatch[0].trim());
+            return blocks.join('\n\n');
+        }
+
+        function splitReasoningDiagnostics(raw) {
+            if (!raw || typeof raw !== 'string') return { tags: [], thought: '' };
+            var tags = [];
+            var thoughtLines = [];
+            raw.split(/\r?\n/).forEach(function (line) {
+                var trimmed = line.trim();
+                if (!trimmed) return;
+                if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+                    tags.push(trimmed.slice(1, -1));
+                } else {
+                    thoughtLines.push(line);
+                }
+            });
+            return { tags: tags, thought: thoughtLines.join('\n').trim() };
+        }
+
+        function renderDiagnosticPills(container, tags) {
+            container.innerHTML = '';
+            tags.forEach(function (tag) {
+                var pill = document.createElement('span');
+                var isGuard = /Guard|blocked|abstained|Shield/i.test(tag);
+                var isFast = /FastRouter|FAQ cache/i.test(tag);
+                pill.className = 'pill ' + (isGuard ? 'pill-warn' : (isFast ? 'pill-ok' : 'pill-cf'));
+                pill.style.fontSize = '11px';
+                pill.textContent = tag;
+                container.appendChild(pill);
+            });
+        }
+
+        function flattenMsgContent(content) {
+            if (typeof content === 'string') return content;
+            if (!Array.isArray(content)) return JSON.stringify(content, null, 2);
+            return content.map(function (part) {
+                if (typeof part === 'string') return part;
+                if (part && typeof part.text === 'string') return part.text;
+                if (part && part.type === 'image_url') return '[Hình ảnh đính kèm]';
+                return JSON.stringify(part);
+            }).join('\n');
+        }
+
         function openLogModal(log) {
             document.getElementById('log-modal-title').textContent = 'Request #' + log.id + ' · ' + log.source;
             var metaParts = [
@@ -1816,57 +2113,177 @@
             ].filter(Boolean);
             document.getElementById('log-modal-meta').textContent = metaParts.join(' · ');
 
+            var msgs = Array.isArray(log.messages) ? log.messages : [];
+            var systemTexts = [];
+            var convoMsgs = [];
+            var lastUserText = '';
+
+            msgs.forEach(function (m) {
+                var role = (m && m.role) ? String(m.role).toLowerCase() : 'user';
+                var txt = flattenMsgContent(m ? m.content : '');
+                if (role === 'system' || role === 'developer') {
+                    if (txt.trim()) systemTexts.push(txt.trim());
+                } else {
+                    convoMsgs.push({ role: role, text: txt });
+                    if (role === 'user' && txt.trim()) lastUserText = txt.trim();
+                }
+            });
+
+            var fullSystem = systemTexts.join('\n\n');
+            var inputMemory = extractSystemMemorySections(fullSystem);
+
+            var satek = log.satek || parseSatekJsonString(log.response_text || '');
+            var schemaPill = document.getElementById('log-schema-pill');
+            var satekWrap = document.getElementById('log-satek-wrap');
+            var plainNotice = document.getElementById('log-plain-notice');
+
+            if (satek) {
+                schemaPill.className = 'pill pill-ok';
+                schemaPill.textContent = 'JSON 4 trường';
+                satekWrap.removeAttribute('hidden');
+                plainNotice.setAttribute('hidden', '');
+
+                document.getElementById('log-val-name').textContent = satek.name || '—';
+                document.getElementById('log-val-phone').textContent = satek.phone || '—';
+                var sumText = satek.summary || '— (Chưa có tóm tắt)';
+                document.getElementById('log-val-summary').textContent = sumText;
+
+                var copySumBtn = document.getElementById('log-copy-summary');
+                copySumBtn.hidden = !satek.summary;
+                copySumBtn.onclick = function () { copyText(satek.summary || '', copySumBtn); };
+
+                var prevEl = document.getElementById('log-val-prev-summary');
+                var prevSumMatch = fullSystem.match(/#\s*TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ\s*\r?\n([\s\S]*?)(?=\n#\s|\n<[a-z_]+>|$)/i);
+                var prevSum = prevSumMatch && prevSumMatch[1] ? prevSumMatch[1].trim() : '';
+                if (prevSum) {
+                    prevEl.textContent = 'Tóm tắt đầu vào (trước lượt này): ' + prevSum;
+                    prevEl.removeAttribute('hidden');
+                } else {
+                    prevEl.setAttribute('hidden', '');
+                }
+            } else {
+                schemaPill.className = 'pill pill-neutral';
+                schemaPill.textContent = 'Text thuần';
+                satekWrap.setAttribute('hidden', '');
+                plainNotice.removeAttribute('hidden');
+            }
+
+            var latestQWrap = document.getElementById('log-latest-q-wrap');
+            if (lastUserText) {
+                latestQWrap.removeAttribute('hidden');
+                document.getElementById('log-latest-q').textContent = lastUserText;
+            } else {
+                latestQWrap.setAttribute('hidden', '');
+            }
+
+            var cleanReply = (satek && satek.reply) ? satek.reply : (log.response_text || '(Không có nội dung phản hồi)');
+            document.getElementById('log-modal-reply').textContent = cleanReply;
+            var copyReplyBtn = document.getElementById('log-copy-reply');
+            copyReplyBtn.onclick = function () { copyText(cleanReply, copyReplyBtn); };
+
+            // Tab 2: Messages (User/Assistant first, System Prompt collapsed)
+            document.getElementById('log-tab-msg-count').textContent = String(msgs.length);
+
+            var inputMemBox = document.getElementById('log-input-memory-box');
+            if (inputMemory) {
+                inputMemBox.removeAttribute('hidden');
+                document.getElementById('log-input-memory-text').textContent = inputMemory;
+            } else {
+                inputMemBox.setAttribute('hidden', '');
+            }
+
             var msgsContainer = document.getElementById('log-modal-messages');
             msgsContainer.innerHTML = '';
-            if (Array.isArray(log.messages) && log.messages.length > 0) {
-                log.messages.forEach(function (m) {
+            if (convoMsgs.length > 0) {
+                convoMsgs.forEach(function (item, index) {
                     var box = document.createElement('div');
-                    var role = (m && m.role) ? String(m.role) : 'user';
-                    box.className = 'msg-item' + (role === 'system' ? ' is-system' : '');
+                    box.className = 'msg-item' + (item.role === 'assistant' ? ' is-assistant' : '');
 
                     var roleEl = document.createElement('div');
                     roleEl.className = 'msg-item-role';
-                    roleEl.textContent = role;
-
-                    var contentEl = document.createElement('div');
-                    var rawContent = m ? m.content : '';
-                    contentEl.textContent = typeof rawContent === 'string' ? rawContent : JSON.stringify(rawContent, null, 2);
-
+                    var leftRole = document.createElement('span');
+                    leftRole.textContent = item.role + ' #' + (index + 1);
+                    roleEl.appendChild(leftRole);
                     box.appendChild(roleEl);
+
+                    var parsedTurn = item.role === 'assistant' ? parseSatekJsonString(item.text) : null;
+                    var contentEl = document.createElement('div');
+                    contentEl.textContent = (parsedTurn && parsedTurn.reply) ? parsedTurn.reply : item.text;
                     box.appendChild(contentEl);
+
+                    if (parsedTurn && (parsedTurn.name || parsedTurn.phone || parsedTurn.summary)) {
+                        var sub = document.createElement('div');
+                        sub.className = 'msg-item-submeta';
+                        var parts = [];
+                        if (parsedTurn.name || parsedTurn.phone) {
+                            parts.push('Lead: ' + [parsedTurn.name, parsedTurn.phone].filter(Boolean).join(' · '));
+                        }
+                        if (parsedTurn.summary) {
+                            parts.push('Summary: ' + parsedTurn.summary);
+                        }
+                        sub.textContent = parts.join(' | ');
+                        box.appendChild(sub);
+                    }
+
                     msgsContainer.appendChild(box);
                 });
             } else {
                 var emptyBox = document.createElement('div');
                 emptyBox.className = 'msg-item';
-                emptyBox.textContent = '(Log cũ trước khi bật lưu nội dung)';
+                emptyBox.textContent = msgs.length === 0 ? '(Log cũ trước khi bật lưu nội dung)' : '(Request chỉ chứa System Prompt)';
                 msgsContainer.appendChild(emptyBox);
             }
 
-            var replyBox = document.getElementById('log-modal-reply');
-            var replyText = log.response_text || '(Không có nội dung phản hồi)';
-            replyBox.textContent = replyText;
-
-            var copyBtn = document.getElementById('log-copy-reply');
-            copyBtn.onclick = function () { copyText(replyText, copyBtn); };
-
-            var rWrap = document.getElementById('log-reasoning-wrap');
-            if (log.reasoning_text) {
-                rWrap.style.display = 'block';
-                rWrap.open = false;
-                document.getElementById('log-modal-reasoning').textContent = log.reasoning_text;
+            var sysDetails = document.getElementById('log-system-details');
+            if (fullSystem) {
+                sysDetails.removeAttribute('hidden');
+                sysDetails.open = false;
+                document.getElementById('log-system-summary-label').textContent = 'System Prompt đầy đủ (' + fullSystem.length.toLocaleString('en-US') + ' ký tự)';
+                document.getElementById('log-modal-system').textContent = fullSystem;
+                var copySysBtn = document.getElementById('log-copy-system');
+                copySysBtn.onclick = function () { copyText(fullSystem, copySysBtn); };
             } else {
-                rWrap.style.display = 'none';
+                sysDetails.setAttribute('hidden', '');
             }
 
+            // Tab 3: Reasoning & Raw JSON + Gateway diagnostic pills on Tab 1 & Tab 3
+            var parsedDiag = splitReasoningDiagnostics(log.reasoning_text || '');
+            var diagSummaryWrap = document.getElementById('log-diag-summary-wrap');
+            var diagTab3Wrap = document.getElementById('log-diag-tab3-wrap');
+            if (parsedDiag.tags.length > 0) {
+                renderDiagnosticPills(document.getElementById('log-diag-summary-pills'), parsedDiag.tags);
+                renderDiagnosticPills(document.getElementById('log-diag-tab3-pills'), parsedDiag.tags);
+                diagSummaryWrap.removeAttribute('hidden');
+                diagTab3Wrap.removeAttribute('hidden');
+            } else {
+                diagSummaryWrap.setAttribute('hidden', '');
+                diagTab3Wrap.setAttribute('hidden', '');
+            }
+
+            var errDot = document.getElementById('log-tab-err-dot');
             var eWrap = document.getElementById('log-error-wrap');
             if (log.error_message) {
-                eWrap.style.display = 'block';
+                eWrap.removeAttribute('hidden');
+                errDot.removeAttribute('hidden');
                 document.getElementById('log-modal-error').textContent = log.error_message;
             } else {
-                eWrap.style.display = 'none';
+                eWrap.setAttribute('hidden', '');
+                errDot.setAttribute('hidden', '');
             }
 
+            document.getElementById('log-modal-reasoning').textContent = parsedDiag.thought
+                || (parsedDiag.tags.length > 0 ? '(Model không xuất CoT riêng — xem chẩn đoán Pipeline ở trên)' : '(Không có reasoning/chẩn đoán riêng ở lượt này)');
+
+            var rawText = log.response_text || '(Trống)';
+            var prettyRaw = rawText;
+            if (typeof rawText === 'string' && rawText.trim().startsWith('{')) {
+                try { prettyRaw = JSON.stringify(JSON.parse(rawText), null, 2); } catch (e) {}
+            }
+            document.getElementById('log-modal-raw').textContent = prettyRaw;
+            var copyRawBtn = document.getElementById('log-copy-raw');
+            copyRawBtn.onclick = function () { copyText(prettyRaw, copyRawBtn); };
+
+            switchLogModalTab('summary');
             logModal.showModal();
         }
 
@@ -1877,6 +2294,9 @@
         var simQnaItems = [];
         var simEditingKbId = null;
         var simHistory = [];
+        var simRollingSummary = '';
+        var simLeadName = '';
+        var simLeadPhone = '';
         var simLastSystemPrompt = '';
         var simBusy = false;
         var simDirty = false;
@@ -2365,8 +2785,38 @@
             el.removeAttribute('hidden');
         }
 
+        function simUpdateMemoryBar() {
+            var bar = document.getElementById('sim-memory-bar');
+            if (!bar) return;
+            var windowCount = Math.min(simHistory.length, 10);
+            var hasAnything = simHistory.length > 0 || simRollingSummary !== '' || simLeadName !== '' || simLeadPhone !== '';
+            if (!hasAnything) {
+                bar.setAttribute('hidden', '');
+                return;
+            }
+            bar.removeAttribute('hidden');
+            document.getElementById('sim-mem-window').textContent = 'History gửi AI: ' + windowCount + '/10 tin (tổng ' + simHistory.length + ')';
+
+            var leadEl = document.getElementById('sim-mem-lead');
+            var leadParts = [simLeadName, simLeadPhone].filter(Boolean);
+            if (leadParts.length > 0) {
+                leadEl.textContent = 'Lead: ' + leadParts.join(' · ');
+                leadEl.removeAttribute('hidden');
+            } else {
+                leadEl.setAttribute('hidden', '');
+            }
+
+            document.getElementById('sim-mem-summary').textContent = simRollingSummary
+                ? ('Summary dài hạn: ' + simRollingSummary)
+                : 'Summary dài hạn: (chưa cập nhật)';
+        }
+
         function simResetChat() {
             simHistory = [];
+            simRollingSummary = '';
+            simLeadName = '';
+            simLeadPhone = '';
+            simUpdateMemoryBar();
             var box = document.getElementById('sim-messages');
             box.innerHTML = '<div class="sim-empty-chat">Chọn câu mẫu phía trên hoặc gõ tin nhắn bên dưới để test trực tiếp Pipeline thật với Kho kiến thức &amp; cấu hình FE bên trái.</div>';
         }
@@ -2467,6 +2917,14 @@
             btn.disabled = true;
 
             try {
+                var cfgPayload = simReadConfig();
+                if (simLeadName) cfgPayload.knownName = simLeadName;
+                if (simLeadPhone) cfgPayload.knownPhone = simLeadPhone;
+                if (simRollingSummary) cfgPayload.previousSummary = simRollingSummary;
+
+                // Giữ đúng cửa sổ 10 tin nhắn gần nhất như Satek-Manage-BE + dồn trí nhớ xa vào previousSummary
+                var windowMessages = simHistory.slice(-10);
+
                 var res = await fetch(window.__SIM_ROUTES__.chat, {
                     method: 'POST',
                     headers: {
@@ -2475,8 +2933,8 @@
                         'X-CSRF-TOKEN': @json(csrf_token())
                     },
                     body: JSON.stringify({
-                        messages: simHistory,
-                        config: simReadConfig()
+                        messages: windowMessages,
+                        config: cfgPayload
                     })
                 });
                 var data = await res.json();
@@ -2495,7 +2953,13 @@
                 if (!res.ok || !data.ok) {
                     simAppendBubble('error', 'Lỗi (' + res.status + '): ' + (data.error || data.message || 'Không thể kết nối AI'), data);
                 } else {
-                    simHistory.push({ role: 'assistant', content: data.raw_content || data.reply });
+                    if (data.parsed && typeof data.parsed === 'object') {
+                        if (typeof data.parsed.name === 'string' && data.parsed.name.trim()) simLeadName = data.parsed.name.trim();
+                        if (typeof data.parsed.phone === 'string' && data.parsed.phone.trim()) simLeadPhone = data.parsed.phone.trim();
+                        if (typeof data.parsed.summary === 'string' && data.parsed.summary.trim()) simRollingSummary = data.parsed.summary.trim();
+                    }
+                    simHistory.push({ role: 'assistant', content: data.reply || data.raw_content });
+                    simUpdateMemoryBar();
                     simAppendBubble('bot', data.reply || '(Trống)', data);
                 }
             } catch (err) {
