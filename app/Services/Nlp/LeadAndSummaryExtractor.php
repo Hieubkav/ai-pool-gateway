@@ -314,6 +314,35 @@ class LeadAndSummaryExtractor
         return null;
     }
 
+    /**
+     * Extract a customer phone from rolling summary while skipping any known company/KB phone digits.
+     */
+    public function extractCustomerPhoneFromSummary(string $summary, string $excludedCompanyDigits = ''): ?string
+    {
+        if (trim($summary) === '') {
+            return null;
+        }
+
+        if (! preg_match_all('/(?<!\d)(?:\+?84|0084|0)(?:[\s.\-()]?\d){8,11}(?!\d)/u', $summary, $matches)) {
+            return null;
+        }
+
+        foreach ($matches[0] as $raw) {
+            $normalized = $this->normalizeVietnamesePhone($raw);
+            if ($normalized === null) {
+                continue;
+            }
+            $digits = preg_replace('/\D+/u', '', $normalized) ?? '';
+            if ($excludedCompanyDigits !== '' && $digits !== '' && str_contains($excludedCompanyDigits, $digits)) {
+                continue;
+            }
+
+            return $normalized;
+        }
+
+        return null;
+    }
+
     public function buildSummary(
         ?string $previousSummary,
         ?string $knownName,
@@ -326,7 +355,6 @@ class LeadAndSummaryExtractor
         $name = $extractedName ?: $knownName;
         $phone = $extractedPhone ?: $knownPhone;
 
-        $segments = [];
         $leadParts = [];
         if ($name !== null && $name !== '') {
             $leadParts[] = $name;
@@ -334,37 +362,45 @@ class LeadAndSummaryExtractor
         if ($phone !== null && $phone !== '') {
             $leadParts[] = $phone;
         }
-        if ($leadParts !== []) {
-            $segments[] = 'Khách: '.implode(' - ', $leadParts);
-        }
+        $leadHeader = $leadParts !== [] ? 'Khách: '.implode(' - ', $leadParts) : null;
+
+        // Pin earliest customer requirements/goals first so fast-path hits never push Turn-1 facts past truncation
+        $historySegments = $previousSummary !== null && trim($previousSummary) !== ''
+            ? $this->extractSummarySegments($previousSummary)
+            : [];
 
         $cleanQuestion = preg_replace('/\s+/u', ' ', trim($latestUserMessage)) ?? '';
-        if ($cleanQuestion !== '') {
-            $segments[] = 'Nhu cầu mới nhất: '.mb_substr($cleanQuestion, 0, 120);
-        }
+        $newTurnLabel = $cleanQuestion !== ''
+            ? 'Hỏi: '.mb_substr($cleanQuestion, 0, 95, 'UTF-8')
+            : ($replyTopic !== '' ? 'Đã phản hồi: '.mb_substr($replyTopic, 0, 95, 'UTF-8') : '');
 
-        if ($replyTopic !== '') {
-            $segments[] = 'Đã phản hồi: '.mb_substr($replyTopic, 0, 100);
-        }
-
-        $prev = $previousSummary !== null ? trim($previousSummary) : '';
-        if ($prev !== '') {
-            // Strip redundant leading "[KH: ...]" or "Khách: ... |" so multi-turn memory stays concise and never drops early facts
-            $cleanPrev = preg_replace('/^\[KH:[^\]]+\]\s*/u', '', $prev) ?? $prev;
-            $cleanPrev = preg_replace('/^Khách:\s*[^|]+\|\s*/u', '', $cleanPrev) ?? $cleanPrev;
-            $cleanPrev = preg_replace('/\bTrước đó:\s*/u', '', $cleanPrev) ?? $cleanPrev;
-            $cleanPrev = trim($cleanPrev, " \t\n\r\0\x0B|");
-
-            if ($cleanPrev !== '' && ($cleanQuestion === '' || ! str_contains($cleanPrev, mb_substr($cleanQuestion, 0, 40)))) {
-                $segments[] = 'Lịch sử: '.mb_substr($cleanPrev, 0, 260);
+        if ($newTurnLabel !== '') {
+            $isDuplicate = false;
+            $probe = mb_substr($cleanQuestion !== '' ? $cleanQuestion : $replyTopic, 0, 35, 'UTF-8');
+            foreach ($historySegments as $existing) {
+                if ($probe !== '' && mb_stripos($existing, $probe, 0, 'UTF-8') !== false) {
+                    $isDuplicate = true;
+                    break;
+                }
+            }
+            if (! $isDuplicate) {
+                $historySegments[] = $newTurnLabel;
             }
         }
 
+        if ($historySegments === [] && $replyTopic !== '') {
+            $historySegments[] = 'Đã phản hồi: '.mb_substr($replyTopic, 0, 100, 'UTF-8');
+        }
+
+        $headerBudget = $leadHeader !== null ? mb_strlen($leadHeader, 'UTF-8') + 3 : 0;
+        $compacted = $this->compactAnchoredSegments($historySegments, 5, max(280, 580 - $headerBudget));
+
+        $segments = $leadHeader !== null ? array_merge([$leadHeader], $compacted) : $compacted;
         if ($segments === []) {
             return null;
         }
 
-        return mb_substr(implode(' | ', $segments), 0, 600);
+        return mb_substr(implode(' | ', $segments), 0, 600, 'UTF-8');
     }
 
     /**
@@ -386,27 +422,12 @@ class LeadAndSummaryExtractor
             return $curr !== '' ? $curr : null;
         }
 
-        $cleanSegments = static function (string $raw): array {
-            $cleaned = preg_replace('/^\[KH:[^\]]+\]\s*/u', '', $raw) ?? $raw;
-            $cleaned = preg_replace('/^Khách(?:\s+hàng)?:\s*[^|]+\|\s*/u', '', $cleaned) ?? $cleaned;
-            $parts = preg_split('/\s*\|\s*/u', $cleaned) ?: [];
-            $out = [];
-            foreach ($parts as $p) {
-                $p = trim(preg_replace('/^(?:Lịch sử|Trước đó):\s*/u', '', trim($p)) ?? '');
-                if ($p === '' || preg_match('/^(?:Yêu cầu|Xin)\s+(?:thông tin\s+)?liên hệ(?:\s+để\s+báo giá)?\.?$/ui', $p)) {
-                    continue;
-                }
-                if (! in_array($p, $out, true)) {
-                    $out[] = $p;
-                }
-            }
-
-            return $out;
-        };
-
-        $prevParts = $cleanSegments($prev);
+        $prevParts = $this->extractSummarySegments($prev);
         $currClean = trim((string) preg_replace('/^\[KH:[^\]]+\]\s*/u', '', $curr));
         $currClean = trim((string) preg_replace('/^Khách(?:\s+hàng)?:\s*[^|]+\|\s*/u', '', $currClean));
+        if (preg_match('/^Trước đó không có thông tin/ui', $currClean)) {
+            $currClean = '';
+        }
         $currTokens = $currClean !== '' ? array_flip($this->text->tokenize($currClean, false)) : [];
 
         $preserved = [];
@@ -437,23 +458,85 @@ class LeadAndSummaryExtractor
             return $curr;
         }
 
-        $merged = array_slice($preserved, -4);
         if ($currClean !== '') {
-            $merged[] = $currClean;
+            $preserved[] = $currClean;
         } else {
             $cleanQ = preg_replace('/\s+/u', ' ', trim($latestUserMessage)) ?? '';
             if ($cleanQ !== '') {
-                $merged[] = 'Hỏi mới: '.mb_substr($cleanQ, 0, 90, 'UTF-8');
+                $preserved[] = 'Hỏi mới: '.mb_substr($cleanQ, 0, 90, 'UTF-8');
             } elseif ($replyTopic !== '') {
-                $merged[] = mb_substr($replyTopic, 0, 90, 'UTF-8');
+                $preserved[] = mb_substr($replyTopic, 0, 90, 'UTF-8');
             }
         }
 
-        if ($merged === []) {
+        $compacted = $this->compactAnchoredSegments($preserved, 5, 560);
+        if ($compacted === []) {
             return $curr !== '' ? $curr : $prev;
         }
 
-        return mb_substr(implode(' | ', $merged), 0, 480, 'UTF-8');
+        return mb_substr(implode(' | ', $compacted), 0, 560, 'UTF-8');
+    }
+
+    /**
+     * Normalize pipe-delimited summary text into deduplicated atomic segments without redundant boilerplate tags.
+     *
+     * @return list<string>
+     */
+    private function extractSummarySegments(string $raw): array
+    {
+        $cleaned = preg_replace('/^\[KH:[^\]]+\]\s*/u', '', $raw) ?? $raw;
+        $cleaned = preg_replace('/^Khách(?:\s+hàng)?:\s*[^|]+\|\s*/u', '', $cleaned) ?? $cleaned;
+        $parts = preg_split('/\s*\|\s*/u', $cleaned) ?: [];
+        $out = [];
+
+        foreach ($parts as $p) {
+            $p = trim(preg_replace('/^(?:Lịch sử|Trước đó|Nhu cầu mới nhất|Đã phản hồi|Hỏi(?:\s+mới)?):\s*/ui', '', trim($p)) ?? '');
+            if (
+                $p === ''
+                || preg_match('/^(?:Yêu cầu|Xin)\s+(?:thông tin\s+)?liên hệ(?:\s+để\s+báo giá)?\.?$/ui', $p)
+                || preg_match('/^Trước đó không có thông tin/ui', $p)
+            ) {
+                continue;
+            }
+            if (! in_array($p, $out, true)) {
+                $out[] = $p;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Keep index 0 (initial anchor requirements/preferences) plus newest unique segments within character limit.
+     *
+     * @param  list<string>  $segments
+     * @return list<string>
+     */
+    private function compactAnchoredSegments(array $segments, int $maxSegments = 5, int $maxLength = 560): array
+    {
+        $segments = array_values(array_unique(array_filter($segments, static fn (string $s): bool => $s !== '')));
+        if ($segments === []) {
+            return [];
+        }
+
+        if (count($segments) > $maxSegments) {
+            $anchor = $segments[0];
+            $tail = array_slice($segments, -($maxSegments - 1));
+            $segments = array_values(array_unique(array_merge([$anchor], $tail)));
+        }
+
+        while (count($segments) > 2 && mb_strlen(implode(' | ', $segments), 'UTF-8') > $maxLength) {
+            // Drop oldest middle segment (index 1), never dropping anchor (index 0) or newest segment
+            array_splice($segments, 1, 1);
+        }
+
+        if (mb_strlen(implode(' | ', $segments), 'UTF-8') > $maxLength && count($segments) === 2) {
+            $anchor = mb_substr($segments[0], 0, 240, 'UTF-8');
+            $remain = max(80, $maxLength - mb_strlen($anchor, 'UTF-8') - 3);
+            $segments = [$anchor, mb_substr($segments[1], 0, $remain, 'UTF-8')];
+        }
+
+        return $segments;
     }
 
     public function isValidPersonName(?string $candidate): bool

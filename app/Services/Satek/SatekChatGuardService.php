@@ -59,8 +59,12 @@ class SatekChatGuardService
             ? ($this->lead->sanitizeModelPhone($rawKnownPhone) ?? $rawKnownPhone)
             : null;
 
+        $systemPromptDigits = ($parsed['system_prompt'] ?? '') !== ''
+            ? (preg_replace('/\D+/u', '', (string) $parsed['system_prompt']) ?? '')
+            : '';
+
         if ($knownPhone === null && $previousSummary !== null && $previousSummary !== '') {
-            $knownPhone = $this->lead->extractPhone($previousSummary);
+            $knownPhone = $this->lead->extractCustomerPhoneFromSummary($previousSummary, $systemPromptDigits);
         }
 
         $isPromptInjection = $this->isPromptInjectionAttempt($latestUser);

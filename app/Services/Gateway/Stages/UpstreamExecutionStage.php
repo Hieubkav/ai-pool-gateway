@@ -12,6 +12,7 @@ use App\Services\Satek\SatekCloudRagService;
 use App\Services\Satek\SatekFaqCacheService;
 use App\Services\Satek\SatekHallucinationGuardService;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Str;
 use Throwable;
 
 class UpstreamExecutionStage
@@ -47,6 +48,10 @@ class UpstreamExecutionStage
         $targetModel = $routing['model'];
         if ($routing['tier'] !== 'custom' && $targetModel !== '') {
             $context->upstreamPayload['model'] = $targetModel;
+            if ($routing['tier'] === 'system1') {
+                // System-1 always executes at low reasoning effort for minimal latency/tokens
+                $context->upstreamPayload['reasoning_effort'] = 'low';
+            }
         }
 
         $maxAttempts = max((int) config('cloudflare.max_retries', 3), 1);
@@ -211,7 +216,9 @@ class UpstreamExecutionStage
             || in_array($baseModel, ['default', 'gpt-oss-120b', '@cf/openai/gpt-oss-120b', 'openai/gpt-oss-120b'], true);
 
         $explicitEffort = trim((string) ($context->payload['reasoning_effort'] ?? ($suffixEffort ?? '')));
-        $wantsHeavyReasoning = in_array(strtolower($explicitEffort), ['medium', 'high'], true);
+        // Global FE bot configs often set reasoning_effort='medium'; reserve adaptive bypass for explicit 'high' or model suffixes (:medium/:high)
+        $wantsHeavyReasoning = strtolower($explicitEffort) === 'high'
+            || ($suffixEffort !== null && in_array(strtolower($suffixEffort), ['medium', 'high'], true));
 
         if (! $isDefaultModel || $wantsHeavyReasoning) {
             return ['tier' => 'custom', 'model' => $context->resolvedModel, 'reason' => null];
@@ -225,15 +232,15 @@ class UpstreamExecutionStage
             return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'security'];
         }
 
-        if ($latest !== '' && count($this->cloudRag->decomposeQuery($latest)) >= 2) {
+        if ($latest !== '' && ($this->countDistinctProductDomains($latest) >= 2 || count($this->cloudRag->decomposeQuery($latest)) >= 3)) {
             return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'multi-topic'];
         }
 
-        if ($latest !== '' && mb_strlen($latest, 'UTF-8') > 170) {
+        if ($latest !== '' && mb_strlen($latest, 'UTF-8') > 180) {
             return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'long-query'];
         }
 
-        if ($latest !== '' && preg_match('/(?:so\s+sánh|khác\s+(?:gì|nhau)|nên\s+chọn|tổng\s+cộng|cộng\s+lại|tính\s+tổng|hết\s+bao\s+nhiêu|kèm\s+theo|\b\d+\s*(?:năm|user|tài\s+khoản|website|site|người\s+dùng)\b|compare|difference|total\s+(?:cost|price)|versus|\bvs\b)/ui', $latest)) {
+        if ($latest !== '' && preg_match('/(?:so\s+sánh|khác\s+(?:gì|nhau)|ưu\s+nhược\s+điểm|nên\s+chọn|lợi\s+hơn|tổng\s+cộng|tổng\s+chi\s+phí|cộng\s+lại|tính\s+tổng|hết\s+bao\s+nhiêu|compare|difference|versus|\bvs\b|total\s+(?:cost|price))/ui', $latest)) {
             return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'compare-or-math'];
         }
 
@@ -243,6 +250,36 @@ class UpstreamExecutionStage
         }
 
         return ['tier' => 'system1', 'model' => $system1Model, 'reason' => 'fast-lookup'];
+    }
+
+    /**
+     * Count distinct Satek service families mentioned so single-product questions stay fast on System-1.
+     */
+    private function countDistinctProductDomains(string $query): int
+    {
+        $ascii = mb_strtolower(Str::ascii($query), 'UTF-8');
+        $hits = 0;
+
+        if (preg_match('/(?:(?<!theo\s)ten mien|\.(?:vn|com|net|org|io|info)\b)/', $ascii) === 1) {
+            $hits++;
+        }
+        if (preg_match('/(?:hosting|shared host|cloud host|nvme business|business \d)/', $ascii) === 1) {
+            $hits++;
+        }
+        if (preg_match('/\bvps\b/', $ascii) === 1) {
+            $hits++;
+        }
+        if (preg_match('/(?:\bemail\b|mail doanh nghiep|email start)/', $ascii) === 1) {
+            $hits++;
+        }
+        if (preg_match('/(?:website|thue web|web\s*tang|landing page|web\s*app|web[0-3]|thiet ke web)/', $ascii) === 1) {
+            $hits++;
+        }
+        if (preg_match('/(?:\bssl\b|chung chi bao mat)/', $ascii) === 1) {
+            $hits++;
+        }
+
+        return $hits;
     }
 
     /**

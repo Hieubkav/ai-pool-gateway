@@ -596,4 +596,130 @@ EOT;
         $sentModels = collect(Http::recorded())->map(fn (array $pair): string => (string) ($pair[0]->data()['model'] ?? ''));
         $this->assertSame(['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'openai/gpt-oss-20b'], $sentModels->values()->all());
     }
+
+    public function test_global_medium_effort_still_uses_system1_and_12turn_anchored_memory_ignores_company_hotline(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.env_keys' => [
+                ['provider' => 'groq', 'name' => 'GROQ1', 'account_id' => 'groq', 'api_token' => 'gsk_test_med_effort'],
+            ],
+            'cloudflare.adaptive_model_routing_enabled' => true,
+        ]);
+
+        Http::fake([
+            'https://api.groq.com/openai/v1/chat/completions' => Http::sequence()
+                ->push([
+                    'id' => 'chatcmpl-s1-med',
+                    'object' => 'chat.completion',
+                    'created' => time(),
+                    'model' => 'openai/gpt-oss-20b',
+                    'choices' => [[
+                        'index' => 0,
+                        'message' => [
+                            'role' => 'assistant',
+                            'content' => json_encode([
+                                'name' => 'An',
+                                'phone' => '0909888777',
+                                'summary' => 'Khách hỏi lại màu web và ngân sách | Tổng đài hỗ trợ là 0909 888 777.',
+                                'reply' => 'Website màu xanh dương, ngân sách 8 triệu ạ.',
+                            ], JSON_UNESCAPED_UNICODE),
+                        ],
+                        'finish_reason' => 'stop',
+                    ]],
+                    'usage' => ['prompt_tokens' => 410, 'completion_tokens' => 45, 'total_tokens' => 455],
+                ], 200)
+                ->push([
+                    'id' => 'chatcmpl-s2-high',
+                    'object' => 'chat.completion',
+                    'created' => time(),
+                    'model' => 'openai/gpt-oss-120b',
+                    'choices' => [[
+                        'index' => 0,
+                        'message' => [
+                            'role' => 'assistant',
+                            'content' => json_encode([
+                                'name' => 'An',
+                                'phone' => null,
+                                'summary' => 'Khách An cần gói Business.',
+                                'reply' => 'Gói Business 1 giá 69.000đ/tháng.',
+                            ], JSON_UNESCAPED_UNICODE),
+                        ],
+                        'finish_reason' => 'stop',
+                    ]],
+                    'usage' => ['prompt_tokens' => 420, 'completion_tokens' => 40, 'total_tokens' => 460],
+                ], 200),
+            '*/ai/run/@cf/baai/bge-reranker-base' => Http::response(['result' => ['response' => []], 'success' => true], 200),
+        ]);
+
+        // 1. Simulate 10+ turns rolling summary through alternating fast-path buildSummary + LLM mergeCumulativeSummary
+        $lead = app(\App\Services\Nlp\LeadAndSummaryExtractor::class);
+        $summary = 'Khách tên An, muốn làm website màu xanh dương, ngân sách 8 triệu, quan tâm Website giới thiệu 7.9 triệu.';
+        for ($i = 2; $i <= 10; $i++) {
+            if ($i % 2 === 0) {
+                $summary = (string) $lead->buildSummary(
+                    previousSummary: $summary,
+                    knownName: 'An',
+                    knownPhone: null,
+                    extractedName: null,
+                    extractedPhone: null,
+                    latestUserMessage: "Câu hỏi dịch vụ thứ {$i} về SSL và tên miền .com.vn?",
+                    replyTopic: "Tư vấn mục {$i} chi tiết theo bảng giá Satek",
+                );
+            } else {
+                $summary = (string) $lead->mergeCumulativeSummary(
+                    previousSummary: $summary,
+                    modelSummary: "Hỏi mục {$i} về gia hạn hosting và thời gian triển khai.",
+                    name: 'An',
+                    phone: null,
+                );
+            }
+        }
+        $summary = (string) $lead->mergeCumulativeSummary(
+            previousSummary: $summary,
+            modelSummary: 'Khách hỏi số hotline hỗ trợ kỹ thuật; trả lời là 0909 888 777.',
+            name: 'An',
+            phone: null,
+        );
+
+        $this->assertStringContainsString('xanh dương', $summary);
+        $this->assertStringContainsString('8 triệu', $summary);
+
+        // 2. Turn 12 with global reasoning_effort='medium' routes to System-1 (20b, effort='low'),
+        // preserves Turn-1 anchored preferences, and rejects company hotline 0909888777 as customer phone!
+        $kb = "<file name=\"satek.txt\">\nHotline kỹ thuật: 0909888777. Business 1 Hosting NVMe giá 69.000đ/tháng. Website giới thiệu 7.900.000đ.\n</file>";
+        $res1 = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'reasoning_effort' => 'medium',
+            'response_format' => $this->satekResponseFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(name: 'An', summary: $summary, kbContent: $kb)],
+                ['role' => 'user', 'content' => 'Chào shop, nhắc lại màu web với ngân sách giúp mình nhé?'],
+            ],
+        ])->assertOk();
+
+        $decoded1 = json_decode((string) $res1->json('choices.0.message.content'), true);
+        $this->assertArrayHasKey('phone', $decoded1);
+        $this->assertNull($decoded1['phone']);
+        $this->assertStringContainsString('xanh dương', (string) ($decoded1['summary'] ?? ''));
+        $this->assertStringContainsString('8 triệu', (string) ($decoded1['summary'] ?? ''));
+
+        // 3. Explicit reasoning_effort='high' still bypasses System-1 and uses System-2 (120b)
+        $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'reasoning_effort' => 'high',
+            'response_format' => $this->satekResponseFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(name: 'An', kbContent: $kb)],
+                ['role' => 'user', 'content' => 'Giá gói Business 1 bao nhiêu?'],
+            ],
+        ])->assertOk();
+
+        $recorded = Http::recorded();
+        $this->assertSame('openai/gpt-oss-20b', $recorded[0][0]->data()['model']);
+        $this->assertSame('low', $recorded[0][0]->data()['reasoning_effort']);
+        $this->assertSame('openai/gpt-oss-120b', $recorded[1][0]->data()['model']);
+        $this->assertSame('high', $recorded[1][0]->data()['reasoning_effort']);
+    }
 }
