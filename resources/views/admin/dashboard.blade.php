@@ -92,13 +92,14 @@
         .sidebar {
             background: var(--sidebar-bg);
             border-right: 1px solid var(--grey-200);
-            padding: 20px 12px;
+            padding: 18px 12px 16px;
             display: flex;
             flex-direction: column;
-            gap: 24px;
+            gap: 18px;
             position: sticky;
             top: 3px;
             height: calc(100vh - 3px);
+            overflow-y: auto;
         }
 
         .brand {
@@ -211,9 +212,84 @@
             color: var(--primary-900);
         }
 
-        .sidebar-footer {
+        .sidebar-quota {
             margin-top: auto;
-            padding-top: 16px;
+            width: 100%;
+            text-align: left;
+            font-family: inherit;
+            background: var(--surface);
+            border: 1px solid var(--grey-200);
+            border-radius: var(--radius-md);
+            padding: 11px 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            box-shadow: 0 1px 2px hsla(215, 25%, 15%, 0.04);
+            cursor: pointer;
+            transition: border-color 140ms ease, box-shadow 140ms ease;
+        }
+        .sidebar-quota:hover {
+            border-color: var(--primary-500);
+            box-shadow: 0 2px 6px hsla(215, 25%, 15%, 0.06);
+        }
+        .sidebar-quota:focus-visible {
+            outline: 2px solid var(--primary-500);
+            outline-offset: 1px;
+        }
+        .sq-head {
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 6px;
+        }
+        .sq-title {
+            font-size: 11px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: var(--grey-500);
+        }
+        .sq-pct {
+            font-size: 14px;
+            font-weight: 700;
+            color: var(--grey-900);
+            letter-spacing: -0.02em;
+        }
+        .sq-rows {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            padding-top: 6px;
+            border-top: 1px solid var(--grey-100);
+        }
+        .sq-metric {
+            display: flex;
+            flex-direction: column;
+            gap: 1px;
+        }
+        .sq-metric-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            font-size: 11px;
+            color: var(--grey-500);
+        }
+        .sq-metric-val {
+            font-size: 12px;
+            color: var(--grey-500);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .sq-metric-val strong {
+            color: var(--grey-900);
+            font-weight: 600;
+        }
+
+        .sidebar-footer {
+            margin-top: 12px;
+            padding-top: 12px;
             border-top: 1px solid var(--grey-200);
             display: flex;
             flex-direction: column;
@@ -1201,6 +1277,7 @@
                 <span class="brand-title">AI Gateway</span>
             </div>
             <div class="actions">
+                <button type="button" class="pill pill-neutral num" style="border:0;cursor:pointer" onclick="switchTab('pool')" id="mobile-pool-pill" title="Hạn mức Pool (UTC)">Pool {{ $poolUsage['percent'] }}%</button>
                 <a class="btn btn-secondary btn-sm" href="{{ route('demo') }}" target="_blank">/demo ↗</a>
                 <form method="POST" action="{{ route('admin.logout') }}" style="margin:0">
                     @csrf
@@ -1274,6 +1351,49 @@
                 </button>
             </nav>
 
+            @php
+                $cfNeuPct = $poolUsage['neurons_limit'] > 0
+                    ? min(100, round(($poolUsage['neurons_used'] / $poolUsage['neurons_limit']) * 100, 1))
+                    : 0;
+            @endphp
+            <button type="button" class="sidebar-quota" onclick="switchTab('pool')" title="Xem chi tiết hạn mức từng key trong AI Key Pool">
+                <div class="sq-head">
+                    <span class="sq-title">Hạn mức Pool (UTC)</span>
+                    <span class="sq-pct num" id="sq-overall-pct">{{ $poolUsage['percent'] }}%</span>
+                </div>
+                <div class="prog-track" style="margin-top:0" aria-hidden="true">
+                    <div
+                        id="sq-overall-bar"
+                        class="prog-fill {{ $poolUsage['percent'] >= 100 ? 'is-full' : ($poolUsage['percent'] >= 75 ? 'is-warn' : '') }}"
+                        style="width: {{ max(0, min(100, $poolUsage['percent'])) }}%"
+                    ></div>
+                </div>
+                <div class="sq-rows">
+                    @if ($poolUsage['groq_keys'] > 0)
+                        <div class="sq-metric">
+                            <div class="sq-metric-top">
+                                <span>Groq Token</span>
+                                <span class="num" id="sq-groq-req">{{ number_format($poolUsage['groq_used']) }}/{{ number_format($poolUsage['groq_limit']) }} req</span>
+                            </div>
+                            <div class="sq-metric-val num" id="sq-groq-tok">
+                                <strong>{{ number_format($poolUsage['groq_tokens_used']) }}</strong> / {{ number_format($poolUsage['groq_tokens_limit']) }} tok
+                            </div>
+                        </div>
+                    @endif
+                    @if ($poolUsage['cloudflare_keys'] > 0)
+                        <div class="sq-metric">
+                            <div class="sq-metric-top">
+                                <span>CF Neurons</span>
+                                <span class="num" id="sq-cf-pct">{{ $cfNeuPct }}%</span>
+                            </div>
+                            <div class="sq-metric-val num" id="sq-cf-neu">
+                                <strong>{{ number_format($poolUsage['neurons_used'], 1) }}</strong> / {{ number_format($poolUsage['neurons_limit']) }} neu
+                            </div>
+                        </div>
+                    @endif
+                </div>
+            </button>
+
             <div class="sidebar-footer">
                 <div class="admin-account" title="{{ session('admin_email') }}">{{ session('admin_email') }}</div>
                 <div class="sidebar-links">
@@ -1330,13 +1450,23 @@
 
                     <button type="button" class="kpi-card is-clickable" onclick="switchTab('pool')">
                         <span class="kpi-label">Hạn mức Pool (UTC)</span>
-                        <span class="kpi-value num">{{ $poolUsage['percent'] }}%</span>
+                        <span class="kpi-value num" id="kpi-pool-pct">{{ $poolUsage['percent'] }}%</span>
                         <div class="prog-track" aria-hidden="true">
                             <div
+                                id="kpi-pool-bar"
                                 class="prog-fill {{ $poolUsage['percent'] >= 100 ? 'is-full' : ($poolUsage['percent'] >= 75 ? 'is-warn' : '') }}"
                                 style="width: {{ max(0, min(100, $poolUsage['percent'])) }}%"
                             ></div>
                         </div>
+                        <span class="kpi-sub num" id="kpi-pool-sub">
+                            @if ($poolUsage['groq_keys'] > 0)
+                                {{ number_format($poolUsage['groq_tokens_used']) }} / {{ number_format($poolUsage['groq_tokens_limit']) }} tok
+                            @elseif ($poolUsage['cloudflare_keys'] > 0)
+                                {{ number_format($poolUsage['neurons_used'], 1) }} / {{ number_format($poolUsage['neurons_limit']) }} neu
+                            @else
+                                Chưa cấu hình key
+                            @endif
+                        </span>
                     </button>
 
                     <button type="button" class="kpi-card is-clickable" onclick="switchTab('widgets')">
@@ -2358,6 +2488,10 @@
                     if (!pre.hasAttribute('hidden')) pre.textContent = simLastSystemPrompt;
                 }
 
+                if (data.pool_usage) {
+                    updatePoolQuotaWidgets(data.pool_usage);
+                }
+
                 if (!res.ok || !data.ok) {
                     simAppendBubble('error', 'Lỗi (' + res.status + '): ' + (data.error || data.message || 'Không thể kết nối AI'), data);
                 } else {
@@ -2371,6 +2505,49 @@
                 simBusy = false;
                 btn.disabled = false;
                 input.focus();
+            }
+        }
+
+        function updatePoolQuotaWidgets(usage) {
+            if (!usage || typeof usage !== 'object') return;
+            var pct = Number(usage.percent || 0);
+            var clamped = Math.max(0, Math.min(100, pct));
+            var barClass = 'prog-fill' + (pct >= 100 ? ' is-full' : (pct >= 75 ? ' is-warn' : ''));
+
+            var sqPct = document.getElementById('sq-overall-pct');
+            if (sqPct) sqPct.textContent = pct + '%';
+            var sqBar = document.getElementById('sq-overall-bar');
+            if (sqBar) { sqBar.style.width = clamped + '%'; sqBar.className = barClass; }
+
+            var kpiPct = document.getElementById('kpi-pool-pct');
+            if (kpiPct) kpiPct.textContent = pct + '%';
+            var kpiBar = document.getElementById('kpi-pool-bar');
+            if (kpiBar) { kpiBar.style.width = clamped + '%'; kpiBar.className = barClass; }
+
+            var mobilePill = document.getElementById('mobile-pool-pill');
+            if (mobilePill) mobilePill.textContent = 'Pool ' + pct + '%';
+
+            if (Number(usage.groq_keys || 0) > 0) {
+                var tokUsed = Number(usage.groq_tokens_used || 0).toLocaleString('en-US');
+                var tokLimit = Number(usage.groq_tokens_limit || 0).toLocaleString('en-US');
+                var reqUsed = Number(usage.groq_used || 0).toLocaleString('en-US');
+                var reqLimit = Number(usage.groq_limit || 0).toLocaleString('en-US');
+                var sqGroqTok = document.getElementById('sq-groq-tok');
+                if (sqGroqTok) sqGroqTok.innerHTML = '<strong>' + tokUsed + '</strong> / ' + tokLimit + ' tok';
+                var sqGroqReq = document.getElementById('sq-groq-req');
+                if (sqGroqReq) sqGroqReq.textContent = reqUsed + '/' + reqLimit + ' req';
+                var kpiSub = document.getElementById('kpi-pool-sub');
+                if (kpiSub) kpiSub.textContent = tokUsed + ' / ' + tokLimit + ' tok';
+            }
+
+            if (Number(usage.cloudflare_keys || 0) > 0) {
+                var neuUsed = Number(usage.neurons_used || 0);
+                var neuLimit = Number(usage.neurons_limit || 0);
+                var neuPct = neuLimit > 0 ? Math.min(100, Math.round((neuUsed / neuLimit) * 1000) / 10) : 0;
+                var sqCfNeu = document.getElementById('sq-cf-neu');
+                if (sqCfNeu) sqCfNeu.innerHTML = '<strong>' + neuUsed.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '</strong> / ' + neuLimit.toLocaleString('en-US') + ' neu';
+                var sqCfPct = document.getElementById('sq-cf-pct');
+                if (sqCfPct) sqCfPct.textContent = neuPct + '%';
             }
         }
 

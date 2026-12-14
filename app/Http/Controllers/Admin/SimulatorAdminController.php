@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\SimulatorProfile;
 use App\Services\Cloudflare\CfGatewayService;
+use App\Services\Cloudflare\CfKeyPoolService;
 use App\Services\Simulator\KnowledgePortabilityService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -254,7 +255,7 @@ class SimulatorAdminController extends Controller
     /**
      * Execute a live multi-turn chat test against CfGatewayService using simulated Satek-Client-FE config.
      */
-    public function chat(Request $request, CfGatewayService $gateway): JsonResponse
+    public function chat(Request $request, CfGatewayService $gateway, CfKeyPoolService $pool): JsonResponse
     {
         $validated = $request->validate([
             'messages' => ['required', 'array', 'min:1', 'max:30'],
@@ -362,6 +363,7 @@ class SimulatorAdminController extends Controller
             'usage' => $result['data']['usage'] ?? null,
             'duration_ms' => $durationMs,
             'system_prompt' => $systemPrompt,
+            'pool_usage' => $pool->poolUsageSummary(),
         ]);
     }
 

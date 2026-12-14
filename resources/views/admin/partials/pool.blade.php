@@ -8,7 +8,7 @@
                 @endif
                 @if ($poolUsage['groq_keys'] > 0)
                     @if ($poolUsage['cloudflare_keys'] > 0) · @endif
-                    Groq: <strong class="num">{{ number_format($poolUsage['groq_used']) }}</strong> / {{ number_format($poolUsage['groq_limit']) }} req · {{ number_format($poolUsage['groq_tokens_used']) }} tok
+                    Groq: <strong class="num">{{ number_format($poolUsage['groq_used']) }}</strong> / {{ number_format($poolUsage['groq_limit']) }} req · <strong class="num">{{ number_format($poolUsage['groq_tokens_used']) }}</strong> / {{ number_format($poolUsage['groq_tokens_limit']) }} tok
                 @endif
             </p>
         </div>

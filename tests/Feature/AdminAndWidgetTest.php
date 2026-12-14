@@ -522,7 +522,9 @@ class AdminAndWidgetTest extends TestCase
             ->assertOk()
             ->assertSee('FE Config Simulator')
             ->assertSee('Danh sách Cấu hình Giả lập FE')
-            ->assertSee('Satek CRM (Khuyến mãi + Bảng giá)');
+            ->assertSee('Satek CRM (Khuyến mãi + Bảng giá)')
+            ->assertSee('id="sq-overall-pct"', false)
+            ->assertSee('CF Neurons');
 
         // Create a new Dental preset profile -> redirects straight into its Workbench
         $createRes = $this->post('/admin/simulator/profiles', [
