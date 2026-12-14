@@ -406,8 +406,8 @@ class CfKeyPoolService
 
             $remTokens = $response->header('x-ratelimit-remaining-tokens');
             $resetTokens = (string) ($response->header('x-ratelimit-reset-tokens') ?: '');
-            if ($remTokens !== null && $remTokens !== '' && (int) $remTokens < 1500) {
-                $cooldownSec = max(2, min($this->parseDurationSeconds($resetTokens), 60));
+            if ($remTokens !== null && $remTokens !== '' && (int) $remTokens < 2400) {
+                $cooldownSec = max(2, min($this->parseDurationSeconds($resetTokens), 45));
                 $cache->put($this->cooldownCacheKey($fp), 1, $now->addSeconds($cooldownSec));
             }
 

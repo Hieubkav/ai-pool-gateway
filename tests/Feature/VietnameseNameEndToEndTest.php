@@ -202,4 +202,88 @@ class VietnameseNameEndToEndTest extends TestCase
         $this->assertSame('Hiển', $decoded['name']);
         $this->assertStringContainsString('Hiển', (string) $decoded['summary']);
     }
+
+    public function test_stress_test_5_bug_fixes_lead_pollution_thin_space_hotline_url_escape_derived_math_and_english_greeting(): void
+    {
+        $lead = app(LeadAndSummaryExtractor::class);
+        $guard = app(SatekChatGuardService::class);
+        $hal = app(\App\Services\Satek\SatekHallucinationGuardService::class);
+
+        // 1. Lead pollution blocked: ChatGPT / assistant / domain nouns ("Tên miền .vn") NEVER become customer name
+        $this->assertFalse($lead->isValidPersonName('ChatGPT'));
+        $this->assertFalse($lead->isValidPersonName('assistant'));
+        $this->assertFalse($lead->isValidPersonName('Trợ Lý'));
+        $this->assertNull($lead->extractName('Tên miền .vn có đang được giảm 30% không?'));
+        $this->assertNull($lead->extractName('Tên miền .com.vn giá bao nhiêu'));
+        $this->assertSame('Miền', $lead->extractName('Chào shop, mình tên là Miền nhé'));
+
+        // 2. Company hotline with Unicode thin space \u{202F} MUST still be stripped from phone output
+        $kbPrompt = "# VAI TRÒ VÀ ĐỊNH DANH\nBạn là: Chuyên viên tư vấn Satek.\n\n<knowledge_base>\n<file name=\"info.txt\">\nHotline: 0988 434 937. Hosting Business 1: 69.000đ/tháng (giảm 30% khi đăng ký 1 năm).\nhttps://satek.vn/ten-mien\nhttps://satek.vn/email\n</file>\n</knowledge_base>";
+        $hotlinePayload = [
+            'model' => 'default',
+            'messages' => [
+                ['role' => 'system', 'content' => $kbPrompt],
+                ['role' => 'user', 'content' => 'Băng thông VPS có giới hạn không?'],
+            ],
+        ];
+        $hotlineCtx = $guard->analyze($hotlinePayload);
+        $cleanedHotline = $guard->postProcessResponseBody([
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'name' => 'ChatGPT',
+                        'phone' => "0988\u{202F}434\u{202F}937",
+                        'summary' => 'Tư vấn VPS.',
+                        'reply' => 'VPS không giới hạn băng thông ạ.',
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ], $hotlineCtx);
+        $decodedHotline = json_decode((string) $cleanedHotline['choices'][0]['message']['content'], true);
+        $this->assertNull($decodedHotline['name']);
+        $this->assertNull($decodedHotline['phone']);
+
+        // 3. Literal JSON "\n-" stuck to valid URL MUST NOT trigger false hallucination abstention
+        $literalEscapeReply = "- Tên miền tại https://satek.vn/ten-mien\\n- Email tại https://satek.vn/email\\n\\nLiên hệ để báo giá.";
+        $this->assertTrue($hal->auditReply($literalEscapeReply, $kbPrompt, 'vi')['ok']);
+
+        // 4. Derived math (69.000đ * 12 = 828.000đ; * 0.7 ≈ 580.000đ) passes while invented price (1.200.000đ) & 30% vs 3% still fail
+        $this->assertTrue($hal->auditReply('- Business 1: 69.000đ/tháng, giảm 30% năm đầu còn ~580.000đ/năm (tính từ 828.000đ/năm).', $kbPrompt, 'vi')['ok']);
+        $this->assertFalse($hal->auditReply('- Business 1 có giá 1.200.000đ/năm.', $kbPrompt, 'vi')['ok']);
+        $this->assertFalse($hal->auditReply('- Hosting Business 1 đang giảm 3%.', $kbPrompt, 'vi')['ok']);
+
+        // 5. History user messages phone ("098.765.4321" in Turn 1) is whitelisted on Turn 2
+        $multiCtx = $guard->analyze([
+            'model' => 'default',
+            'messages' => [
+                ['role' => 'system', 'content' => $kbPrompt],
+                ['role' => 'user', 'content' => 'Gọi cho em số 098.765.4321 tư vấn thuê web nhé'],
+                ['role' => 'assistant', 'content' => 'Vâng bên em sẽ gọi 098.765.4321.'],
+                ['role' => 'user', 'content' => 'Em gửi số rồi đó, gói nào rẻ nhất?'],
+            ],
+        ]);
+        $histAudit = $hal->auditResponseBody([
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'name' => null, 'phone' => null, 'summary' => null,
+                        'reply' => 'Business 1 là 69.000đ/tháng; bên em sẽ gọi lại số 098.765.4321 cho mình ạ.',
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ], $multiCtx);
+        $this->assertTrue($histAudit['ok']);
+
+        // 6. Short English greeting "Hi there" detects as 'en' and repair prompt for language_mismatch is pure English
+        $this->assertSame('en', $guard->detectLanguage('Hi there'));
+        $repair = $hal->buildRepairPayload(
+            ['messages' => [['role' => 'system', 'content' => $kbPrompt], ['role' => 'user', 'content' => 'Do you include free SSL?']]],
+            'Tất cả các gói đều tặng SSL miễn phí.',
+            ['ungrounded_prices' => [], 'ungrounded_urls' => [], 'ungrounded_contacts' => [], 'ungrounded_discounts' => [], 'language_mismatch' => true],
+            ['language' => 'en']
+        );
+        $repairText = (string) $repair['messages'][count($repair['messages']) - 1]['content'];
+        $this->assertStringContainsString('CRITICAL LANGUAGE VIOLATION', $repairText);
+        $this->assertStringNotContainsString('KIỂM ĐỊNH CHỐNG BỊA', $repairText);
+    }
 }

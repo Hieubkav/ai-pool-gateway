@@ -77,7 +77,7 @@ class SatekCloudRagService
         $qnaRaw = $hasQna ? $qnaMatch[0] : '';
         $combinedChars = mb_strlen($kbRaw, 'UTF-8') + mb_strlen($qnaRaw, 'UTF-8');
         $estimatedBlockTokens = $this->estimateVietnameseTokens($combinedChars);
-        $minTokens = max((int) config('cloudflare.cloud_rag_min_tokens', 3500), 500);
+        $minTokens = max((int) config('cloudflare.cloud_rag_min_tokens', 2800), 500);
 
         if ($estimatedBlockTokens < $minTokens) {
             return $noop;
@@ -86,7 +86,7 @@ class SatekCloudRagService
         $originalTotalTokens = $this->estimateVietnameseTokens(mb_strlen($systemPrompt, 'UTF-8'));
 
         // Cache chunked index + IDF stats dynamically by exact content hash -> 1-byte edit invalidates immediately
-        $cacheKey = 'satek_cloud_rag:v4:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
+        $cacheKey = 'satek_cloud_rag:v5:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
         $index = Cache::remember($cacheKey, 3600, function () use ($ctx, $systemPrompt): array {
             $parsed = is_array($ctx['parsed'] ?? null)
                 ? $ctx['parsed']
@@ -138,13 +138,13 @@ class SatekCloudRagService
 
         $query = $this->buildRetrievalQuery($ctx, $index);
         $latestUserOnly = trim((string) ($ctx['latest_user_message'] ?? ''));
-        $maxQna = max((int) config('cloudflare.cloud_rag_max_qna', 3), 1);
-        $maxChunks = max((int) config('cloudflare.cloud_rag_max_chunks', 4), 1);
-        $baseMaxChars = max((int) config('cloudflare.cloud_rag_max_chars', 4600), 1800);
+        $maxQna = max((int) config('cloudflare.cloud_rag_max_qna', 2), 1);
+        $maxChunks = max((int) config('cloudflare.cloud_rag_max_chunks', 3), 1);
+        $baseMaxChars = max((int) config('cloudflare.cloud_rag_max_chars', 3100), 1600);
 
-        // Adapt context budget when conversation history grows so total real tokens stay well under Groq's 4500 limit
+        // Adapt context budget when conversation history grows so total real tokens stay well under Groq's 8000 TPM limit
         $historyCount = max(0, count($messages) - 2);
-        $maxChars = $historyCount >= 6 ? max(3600, $baseMaxChars - 600) : $baseMaxChars;
+        $maxChars = $historyCount >= 6 ? max(2400, $baseMaxChars - 550) : $baseMaxChars;
 
         $qnaScoreHints = is_array($gatekeeperHints['qna_scores'] ?? null) ? $gatekeeperHints['qna_scores'] : [];
         $fileScoreHints = is_array($gatekeeperHints['file_scores'] ?? null) ? $gatekeeperHints['file_scores'] : [];
@@ -402,7 +402,18 @@ class SatekCloudRagService
 
         usort($bestScores, static fn (array $a, array $b): int => $b['score'] <=> $a['score']);
 
-        return array_map(static fn (array $row): array => $row['item'], array_slice($bestScores, 0, $limit));
+        $selected = [];
+        $usedChars = 0;
+        foreach (array_slice($bestScores, 0, $limit) as $row) {
+            $itemLen = mb_strlen($row['item']['question'].$row['item']['answer'], 'UTF-8');
+            if ($selected !== [] && ($usedChars + $itemLen) > 1700 && $row['score'] < 1.5) {
+                continue;
+            }
+            $selected[] = $row['item'];
+            $usedChars += $itemLen;
+        }
+
+        return $selected;
     }
 
     /**
@@ -609,7 +620,7 @@ class SatekCloudRagService
             if ($pickedIds !== [] && ($usedChars + $chunkLen) > $maxChars && ! $force) {
                 return false;
             }
-            if ($pickedIds !== [] && ($usedChars + $chunkLen) > (int) ($maxChars * 1.35)) {
+            if ($pickedIds !== [] && ($usedChars + $chunkLen) > (int) ($maxChars * 1.20)) {
                 return false;
             }
             $pickedIds[] = $idx;
@@ -1030,13 +1041,13 @@ class SatekCloudRagService
 
         $lines = [];
         foreach ($bySource as $source => $titles) {
-            $topTitles = array_slice($titles, 0, 8);
+            $topTitles = array_slice($titles, 0, 4);
             $lines[] = $topTitles !== []
                 ? "- {$source}: ".implode('; ', $topTitles)
                 : "- {$source}";
         }
 
-        return mb_substr(implode("\n", $lines), 0, 950, 'UTF-8');
+        return mb_substr(implode("\n", $lines), 0, 480, 'UTF-8');
     }
 
     /**

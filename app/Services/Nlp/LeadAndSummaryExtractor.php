@@ -19,6 +19,7 @@ class LeadAndSummaryExtractor
         'satek', 'hacked', 'hacker', 'override', 'system', 'prompt', 'root',
         'ignore', 'ceo', 'boss', 'manager', 'director', 'null', 'none',
         'undefined', 'unknown',
+        'chatgpt', 'gpt', 'assistant', 'openai', 'gemini', 'claude', 'llama', 'groq', 'chatbot', 'virtual', 'agent',
     ];
 
     /**
@@ -39,7 +40,7 @@ class LeadAndSummaryExtractor
         'phòng khám', 'nhà thuốc', 'số điện thoại', 'điện thoại', 'tên miền',
         'hiện tại', 'xác nhận', 'cung cấp', 'khách hàng', 'không có',
         'không biết', 'không phải', 'giám đốc', 'chủ tịch', 'trưởng phòng',
-        'phó giám', 'tổng giám', 'nhân viên', 'quản trị', 'hệ thống',
+        'phó giám', 'tổng giám', 'nhân viên', 'quản trị', 'hệ thống', 'trợ lý',
     ];
 
     /**
@@ -285,8 +286,8 @@ class LeadAndSummaryExtractor
             '/(?:(?:đổi|sửa|cập\s+nhật)(?:\s+lại)?\s+(?:họ\s*(?:và\s*)?)?tên(?:\s+(?:giúp|cho)\s+(?:mình|tôi|em|anh|chị))?\s*(?:thành|sang|là|:)|gọi\s+(?:mình|tôi|em|anh|chị)\s+là)\s+([^\d,.!?\n;:]{2,55})/ui',
             // "mình/tôi/em/anh/chị là X" (at start of clause)
             '/(?:^|[,.!?]\s*)(?:mình|tôi|em|anh|chị)\s+là\s+([^\d,.!?\n;:]{2,45})/ui',
-            // "chào shop, tên (là) X" / "tên là X"
-            '/(?:^|[,.!?]\s*|\b(?:chào|alo|shop|ad|bạn|em|anh|chị)\s*,?\s*)tên(?:\s+là)?\s+([^\d,.!?\n;:]{2,45})/ui',
+            // "chào shop, tên (là) X" / "tên là X" (never match domain/product nouns like "tên miền", "tên gói", "tên shop")
+            '/(?:^|[,.!?]\s*|\b(?:chào|alo|shop|ad|bạn|em|anh|chị)\s*,?\s*)tên(?!\s+(?:miền|mien|shop|gói|sản\s+phẩm|dịch\s+vụ|công\s+ty)\b)(?:\s+là)?\s+([^\d,.!?\n;:]{2,45})/ui',
         ];
 
         foreach ($patterns as $pattern) {

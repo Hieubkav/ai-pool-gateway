@@ -47,8 +47,15 @@ class SatekHallucinationGuardService
             return $empty;
         }
 
-        // 1. Price Grounding Audit
-        $sourcePrices = $this->extractPriceMap($sourceKnowledgeText);
+        // 1. Price Grounding Audit (source prices + exact multi-month / valid-discount derived totals)
+        $sourcePriceEntries = $this->extractPriceEntries($sourceKnowledgeText);
+        $sourcePrices = [];
+        foreach ($sourcePriceEntries as $sp) {
+            $sourcePrices[$sp['key']] = true;
+        }
+        $sourcePercents = $this->extractNormalizedPercents($sourceKnowledgeText);
+        $derivedPrices = $this->buildDerivedSafePriceMap($sourcePriceEntries, $sourcePercents, $reply);
+
         $replyPrices = $this->extractPriceEntries($reply);
         $ungroundedPrices = [];
 
@@ -58,7 +65,7 @@ class SatekHallucinationGuardService
             if ($entry['amount'] === 0) {
                 continue;
             }
-            if (! isset($sourcePrices[$key])) {
+            if (! isset($sourcePrices[$key]) && ! isset($derivedPrices[$key])) {
                 $ungroundedPrices[$entry['raw']] = true;
             }
         }
@@ -101,7 +108,6 @@ class SatekHallucinationGuardService
         }
 
         // 4. Promotional Discount % Grounding Audit (only for affirmative promo/discount claims)
-        $sourcePercents = $this->extractNormalizedPercents($sourceKnowledgeText);
         $ungroundedDiscounts = [];
         foreach ($this->extractPromoDiscountEntries($reply) as $discEntry) {
             if ($discEntry['normalized'] === '0') {
@@ -174,10 +180,18 @@ class SatekHallucinationGuardService
         }
 
         $sourceText = (string) ($ctx['parsed']['system_prompt'] ?? '');
+        $historyUsers = is_array($ctx['parsed']['history_user_messages'] ?? null)
+            ? $ctx['parsed']['history_user_messages']
+            : [];
+        foreach ($historyUsers as $histMsg) {
+            $histTrim = trim((string) $histMsg);
+            if ($histTrim !== '' && ! $this->chatGuard->isPromptInjectionAttempt($histTrim)) {
+                // Whitelist numbers/emails/budgets/phones provided by the customer in earlier turns (e.g. Turn 1 phone with dots)
+                $sourceText .= "\n".$histTrim;
+            }
+        }
         $latestUser = trim((string) ($ctx['latest_user_message'] ?? ''));
         if ($latestUser !== '' && empty($ctx['is_prompt_injection'])) {
-            // Allow the bot to politely reference prices/budgets/emails stated by the user themselves
-            // but NEVER whitelist fake prices injected inside prompt-injection / XML-tag attacks
             $sourceText .= "\n".$latestUser;
         }
         $effectivePhone = is_string($ctx['effective_phone'] ?? null) ? trim($ctx['effective_phone']) : '';
@@ -210,37 +224,55 @@ class SatekHallucinationGuardService
      */
     public function buildRepairPayload(array $upstreamPayload, string $badReply, array $audit, array $ctx): array
     {
-        $issues = [];
-        if (($audit['ungrounded_prices'] ?? []) !== []) {
-            $issues[] = 'Mức giá KHÔNG tồn tại trong tài liệu nguồn: '.implode(', ', $audit['ungrounded_prices']);
-        }
-        if (($audit['ungrounded_urls'] ?? []) !== []) {
-            $issues[] = 'Đường dẫn URL KHÔNG tồn tại trong tài liệu nguồn: '.implode(', ', $audit['ungrounded_urls']);
-        }
-        if (($audit['ungrounded_contacts'] ?? []) !== []) {
-            $issues[] = 'Email/Hotline KHÔNG tồn tại trong tài liệu nguồn: '.implode(', ', $audit['ungrounded_contacts']);
-        }
-        if (($audit['ungrounded_discounts'] ?? []) !== []) {
-            $issues[] = 'Mức % giảm giá/khuyến mãi KHÔNG tồn tại trong tài liệu nguồn: '.implode(', ', $audit['ungrounded_discounts']);
-        }
-        if (! empty($audit['language_mismatch'])) {
-            $issues[] = 'Ngôn ngữ trả lời bị lẫn tiếng Việt trong khi khách hàng hỏi bằng tiếng Anh -> BẮT BUỘC dịch toàn bộ nội dung sang 100% tiếng Anh tự nhiên (giữ nguyên tên địa danh/số văn bản pháp lý nếu cần).';
-        }
+        $hasFactErrors = ($audit['ungrounded_prices'] ?? []) !== []
+            || ($audit['ungrounded_urls'] ?? []) !== []
+            || ($audit['ungrounded_contacts'] ?? []) !== []
+            || ($audit['ungrounded_discounts'] ?? []) !== [];
+        $langMismatch = ! empty($audit['language_mismatch']);
 
-        $langNote = ($ctx['language'] ?? 'vi') === 'en'
-            ? 'Rewrite the reply in 100% English.'
-            : 'Viết lại trường `reply` bằng tiếng Việt tự nhiên.';
+        if ($langMismatch && ! $hasFactErrors) {
+            // Pure English repair prompt so Groq/CF never gets primed back into Vietnamese
+            $correctionPrompt = implode("\n", [
+                '[CRITICAL LANGUAGE VIOLATION - REWRITE IN ENGLISH ONLY]',
+                'Your previous draft contained Vietnamese text even though the customer asked in ENGLISH.',
+                'Requirements:',
+                '1. Translate and rewrite the ENTIRE JSON `reply` and `summary` fields in 100% natural ENGLISH ONLY.',
+                '2. Do NOT output any Vietnamese sentences or phrases (except exact Vietnamese proper addresses or decree IDs if needed).',
+                '3. Keep all grounded prices, conditions, and URLs strictly accurate to <knowledge_base> / <qna_list>.',
+            ]);
+        } else {
+            $issues = [];
+            if (($audit['ungrounded_prices'] ?? []) !== []) {
+                $issues[] = 'Mức giá KHÔNG tồn tại trong tài liệu nguồn: '.implode(', ', $audit['ungrounded_prices']);
+            }
+            if (($audit['ungrounded_urls'] ?? []) !== []) {
+                $issues[] = 'Đường dẫn URL KHÔNG tồn tại trong tài liệu nguồn: '.implode(', ', $audit['ungrounded_urls']);
+            }
+            if (($audit['ungrounded_contacts'] ?? []) !== []) {
+                $issues[] = 'Email/Hotline KHÔNG tồn tại trong tài liệu nguồn: '.implode(', ', $audit['ungrounded_contacts']);
+            }
+            if (($audit['ungrounded_discounts'] ?? []) !== []) {
+                $issues[] = 'Mức % giảm giá/khuyến mãi KHÔNG tồn tại trong tài liệu nguồn: '.implode(', ', $audit['ungrounded_discounts']);
+            }
+            if ($langMismatch) {
+                $issues[] = 'CRITICAL: Customer asked in ENGLISH -> rewrite the ENTIRE reply and summary 100% in natural ENGLISH ONLY.';
+            }
 
-        $correctionPrompt = implode("\n", [
-            '[KIỂM ĐỊNH CHỐNG BỊA DỮ LIỆU - BẮT BUỘC SỬA NGAY]',
-            'Bản nháp trước vi phạm quy tắc trung thực vì chứa thông tin KHÔNG CÓ trong <knowledge_base> / <qna_list>:',
-            '- '.implode("\n- ", $issues),
-            'Yêu cầu bắt buộc:',
-            '1. XÓA HOÀN TOÀN các mức giá, cấu hình hoặc đường dẫn không có thật kể trên.',
-            '2. CHỈ trích dẫn đúng mức giá, tên gói và đường dẫn xuất hiện nguyên văn trong <knowledge_base> / <qna_list>.',
-            '3. Nếu tài liệu không có gói hoặc mức giá khách hỏi, hãy thông báo thẳng thắn rằng hệ thống hiện chưa có thông tin/bảng giá niêm yết cho mục đó. Tuyệt đối không suy diễn hay bịa số.',
-            '4. '.$langNote,
-        ]);
+            $langNote = ($ctx['language'] ?? 'vi') === 'en'
+                ? 'Rewrite the ENTIRE `reply` and `summary` strictly in 100% natural ENGLISH ONLY.'
+                : 'Viết lại trường `reply` bằng tiếng Việt tự nhiên.';
+
+            $correctionPrompt = implode("\n", [
+                '[KIỂM ĐỊNH CHỐNG BỊA DỮ LIỆU - BẮT BUỘC SỬA NGAY]',
+                'Bản nháp trước vi phạm quy tắc trung thực vì chứa thông tin KHÔNG CÓ trong <knowledge_base> / <qna_list>:',
+                '- '.implode("\n- ", $issues),
+                'Yêu cầu bắt buộc:',
+                '1. XÓA HOÀN TOÀN các mức giá, cấu hình hoặc đường dẫn không có thật kể trên.',
+                '2. CHỈ trích dẫn đúng mức giá, tên gói và đường dẫn xuất hiện nguyên văn trong <knowledge_base> / <qna_list>.',
+                '3. Nếu tài liệu không có gói hoặc mức giá khách hỏi, hãy thông báo thẳng thắn rằng hệ thống hiện chưa có thông tin/bảng giá niêm yết cho mục đó. Tuyệt đối không suy diễn hay bịa số.',
+                '4. '.$langNote,
+            ]);
+        }
 
         $messages = is_array($upstreamPayload['messages'] ?? null) ? $upstreamPayload['messages'] : [];
         $messages[] = [
@@ -460,17 +492,77 @@ class SatekHallucinationGuardService
     }
 
     /**
+     * Allow exact multi-period / valid-discount mathematical totals derived from real listed VND prices
+     * (e.g. 69.000đ/mo x 12 = 828.000đ/yr, or with 30% discount ≈ 580.000đ/yr) ONLY when the reply
+     * discusses period/discount context, never allowing arbitrary fabricated prices.
+     *
+     * @param  list<array{raw: string, currency: string, amount: int, key: string}>  $sourcePriceEntries
+     * @param  array<string, true>  $sourcePercents
+     * @return array<string, true>
+     */
+    private function buildDerivedSafePriceMap(array $sourcePriceEntries, array $sourcePercents, string $reply): array
+    {
+        if (! preg_match('/(?:năm|tháng|thời\s*hạn|tổng|giảm|tiết\s*kiệm|year|month|annual|total|discount)/ui', $reply)) {
+            return [];
+        }
+
+        $hasDiscountContext = preg_match('/(?:\d+\s*%|giảm|ưu\s*đãi|discount|save)/ui', $reply) === 1;
+        $validPercents = [];
+        if ($hasDiscountContext) {
+            foreach (array_keys($sourcePercents) as $pctStr) {
+                $pct = (float) $pctStr;
+                if ($pct > 0.0 && $pct <= 90.0) {
+                    $validPercents[] = $pct;
+                }
+            }
+        }
+
+        $derived = [];
+        foreach ($sourcePriceEntries as $sp) {
+            if ($sp['currency'] !== 'VND' || $sp['amount'] <= 0 || $sp['amount'] > 50_000_000) {
+                continue;
+            }
+
+            $base = $sp['amount'];
+            foreach ([3, 6, 12, 24, 36] as $months) {
+                $periodTotal = $base * $months;
+                $derived['VND:'.$periodTotal] = true;
+
+                // Also allow per-month vs per-year discount math when a grounded discount % exists in KB
+                foreach ($validPercents as $pct) {
+                    $factor = (100.0 - $pct) / 100.0;
+                    foreach ([$base * $factor, $periodTotal * $factor] as $discounted) {
+                        $exact = (int) round($discounted);
+                        $roundedK = (int) (round($discounted / 1000) * 1000);
+                        $ceilK = (int) (ceil($discounted / 1000) * 1000);
+                        $floorK = (int) (floor($discounted / 1000) * 1000);
+                        foreach ([$exact, $roundedK, $ceilK, $floorK] as $val) {
+                            if ($val > 0) {
+                                $derived['VND:'.$val] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return $derived;
+    }
+
+    /**
      * @return list<array{raw: string, normalized: string}>
      */
     private function extractUrlEntries(string $text): array
     {
-        if (! preg_match_all('/https?:\/\/[^\s\)\]>,"\'\x{3002}]+/iu', $text, $matches)) {
+        // Prevent literal JSON "\n" / "\r" / "\t" escape artifacts or markdown tokens from sticking onto a valid URL
+        $cleanText = str_replace(['\\n', '\\r', '\\t'], "\n", $text);
+        if (! preg_match_all('/https?:\/\/[^\s\\\\\)\]>,"\'\`\*\x{3002}]+/iu', $cleanText, $matches)) {
             return [];
         }
 
         $entries = [];
         foreach ($matches[0] as $raw) {
-            $cleanRaw = rtrim($raw, '.,;:!?`*');
+            $cleanRaw = rtrim($raw, '.,;:!?`*\\');
             $normalized = $this->normalizeUrl($cleanRaw);
             if ($normalized !== '') {
                 $entries[] = ['raw' => $cleanRaw, 'normalized' => $normalized];
@@ -608,13 +700,23 @@ class SatekHallucinationGuardService
 
         $map = [];
         foreach ($matches[1] as $num) {
-            $norm = rtrim(rtrim(str_replace(',', '.', $num), '0'), '.');
+            $norm = $this->normalizePercentNumber($num);
             if ($norm !== '') {
                 $map[$norm] = true;
             }
         }
 
         return $map;
+    }
+
+    private function normalizePercentNumber(string $num): string
+    {
+        $norm = str_replace(',', '.', trim($num));
+        if (str_contains($norm, '.')) {
+            $norm = rtrim(rtrim($norm, '0'), '.');
+        }
+
+        return $norm;
     }
 
     /**
@@ -637,7 +739,7 @@ class SatekHallucinationGuardService
             if (preg_match_all($pattern, $sentence, $matches, PREG_SET_ORDER)) {
                 foreach ($matches as $m) {
                     $num = ($m[1] !== '' ? $m[1] : ($m[2] ?? ''));
-                    $norm = rtrim(rtrim(str_replace(',', '.', $num), '0'), '.');
+                    $norm = $this->normalizePercentNumber($num);
                     if ($norm !== '') {
                         $entries[] = ['raw' => trim($m[0]), 'normalized' => $norm];
                     }
@@ -652,7 +754,7 @@ class SatekHallucinationGuardService
     {
         // Strip legitimate Vietnamese proper nouns, decree IDs, and document acronyms
         $stripped = preg_replace('/(?:NĐ-CP|Nghị\s*định|VNNIC|CCCD|CMND|Phan\s+Huy\s+Chú|Tân\s+An|Cần\s+Thơ|Hồ\s+Chí\s+Minh|Hà\s+Nội|Việt\s+Nam|Đà\s+Nẵng)/ui', '', $reply) ?? $reply;
-        $viCount = preg_match_all('/\b(?:của|không|được|vui\s+lòng|chúng\s+tôi|dịch\s+vụ|liên\s+hệ|hồ\s+sơ|giấy\s+phép|bản\s+khai|đại\s+diện|trụ\s+sở|tiến\s+hành|kích\s+hoạt|hỗ\s+trợ|bạn\s+cần|gói\s+dịch|bảng\s+giá|tư\s+vấn|quý\s+khách|công\s+ty)\b/ui', $stripped);
+        $viCount = preg_match_all('/\b(?:của|không|được|vui\s+lòng|chúng\s+tôi|dịch\s+vụ|liên\s+hệ|hồ\s+sơ|giấy\s+phép|bản\s+khai|đại\s+diện|trụ\s+sở|tiến\s+hành|kích\s+hoạt|hỗ\s+trợ|bạn\s+cần|gói\s+dịch|bảng\s+giá|tư\s+vấn|quý\s+khách|công\s+ty|gói|tặng|miễn\s+phí|hằng\s+tuần|hoặc|nếu\s+cần|chuyển\s+sang|mua|riêng|tất\s+cả|cho\s+tôi\s+biết|họ\s+tên|để\s+chúng\s+tôi)\b/ui', $stripped);
 
         return $viCount >= 3;
     }

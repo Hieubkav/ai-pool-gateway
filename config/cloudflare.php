@@ -101,13 +101,13 @@ return [
 
     'cloud_rag_enabled' => filter_var(env('CF_AI_CLOUD_RAG_ENABLED', true), FILTER_VALIDATE_BOOL),
 
-    'cloud_rag_min_tokens' => (int) env('CF_AI_CLOUD_RAG_MIN_TOKENS', 3500),
+    'cloud_rag_min_tokens' => (int) env('CF_AI_CLOUD_RAG_MIN_TOKENS', 2800),
 
-    'cloud_rag_max_chunks' => (int) env('CF_AI_CLOUD_RAG_MAX_CHUNKS', 4),
+    'cloud_rag_max_chunks' => (int) env('CF_AI_CLOUD_RAG_MAX_CHUNKS', 3),
 
-    'cloud_rag_max_qna' => (int) env('CF_AI_CLOUD_RAG_MAX_QNA', 3),
+    'cloud_rag_max_qna' => (int) env('CF_AI_CLOUD_RAG_MAX_QNA', 2),
 
-    'cloud_rag_max_chars' => (int) env('CF_AI_CLOUD_RAG_MAX_CHARS', 4600),
+    'cloud_rag_max_chars' => (int) env('CF_AI_CLOUD_RAG_MAX_CHARS', 3100),
 
     'dense_rag_enabled' => filter_var(env('CF_AI_DENSE_RAG_ENABLED', true), FILTER_VALIDATE_BOOL),
 
