@@ -44,17 +44,46 @@ class UpstreamExecutionStage
             );
         }
 
+        $originalEffort = $context->payload['reasoning_effort'] ?? null;
         $routing = $this->resolveAdaptiveTier($context);
+        $maxAttempts = max((int) config('cloudflare.max_retries', 3), 1);
+
+        $outcome = $this->executeTierAttempts($context, $routing, $maxAttempts, $originalEffort);
+        if (! $outcome['ok'] && $routing['tier'] === 'system1' && ! empty($outcome['escalate_system2'])) {
+            $system2Model = (string) config('cloudflare.default_model', '@cf/openai/gpt-oss-120b');
+            $escalatedRouting = ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'fallback_system2'];
+            $outcome = $this->executeTierAttempts($context, $escalatedRouting, $maxAttempts, $originalEffort);
+        }
+
+        return [
+            'ok' => $outcome['ok'],
+            'status' => $outcome['status'],
+            'data' => $outcome['data'],
+            ...(! empty($outcome['key_name']) ? ['key_name' => $outcome['key_name']] : []),
+        ];
+    }
+
+    /**
+     * Execute upstream candidate attempts for a single resolved routing tier (`system1`, `system2`, or `custom`).
+     *
+     * @param  array{tier: string, model: string, reason: ?string}  $routing
+     * @return array{ok: bool, status: int, data: array<string, mixed>, key_name?: ?string, escalate_system2?: bool}
+     */
+    private function executeTierAttempts(GatewayContext $context, array $routing, int $maxAttempts, mixed $originalEffort): array
+    {
         $targetModel = $routing['model'];
         if ($routing['tier'] !== 'custom' && $targetModel !== '') {
             $context->upstreamPayload['model'] = $targetModel;
             if ($routing['tier'] === 'system1') {
                 // System-1 always executes at low reasoning effort for minimal latency/tokens
                 $context->upstreamPayload['reasoning_effort'] = 'low';
+            } elseif ($originalEffort !== null && $originalEffort !== '') {
+                $context->upstreamPayload['reasoning_effort'] = $originalEffort;
+            } else {
+                unset($context->upstreamPayload['reasoning_effort']);
             }
         }
 
-        $maxAttempts = max((int) config('cloudflare.max_retries', 3), 1);
         $candidates = $this->pool->pickCandidates($maxAttempts, $context->upstreamPayload, $targetModel);
 
         if ($candidates->isEmpty()) {
@@ -76,6 +105,7 @@ class UpstreamExecutionStage
                     'pool_exhausted',
                     'pool_exhausted',
                 ),
+                'escalate_system2' => $routing['tier'] === 'system1',
             ];
         }
 
@@ -179,6 +209,17 @@ class UpstreamExecutionStage
                 $classified['code'],
             );
 
+            // When small System-1 stumbles on model_error (e.g. Groq tool_use_failed / json_validate_failed), escalate immediately to System-2 (120b)
+            if ($classified['category'] === 'model_error' && $routing['tier'] === 'system1') {
+                return [
+                    'ok' => false,
+                    'status' => $status,
+                    'data' => $lastError,
+                    'key_name' => $key->name,
+                    'escalate_system2' => true,
+                ];
+            }
+
             if (! $classified['retryable']) {
                 return [
                     'ok' => false,
@@ -194,6 +235,7 @@ class UpstreamExecutionStage
             'status' => $lastStatus >= 400 ? $lastStatus : 502,
             'data' => $lastError,
             'key_name' => $lastKeyName,
+            'escalate_system2' => $routing['tier'] === 'system1',
         ];
     }
 

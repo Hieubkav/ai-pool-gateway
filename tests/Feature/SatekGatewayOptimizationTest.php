@@ -852,4 +852,80 @@ EOT;
         $sentSys = (string) (Http::recorded()[0][0]->data()['messages'][0]['content'] ?? '');
         $this->assertStringContainsString('KHÁCH HÀNG ĐÃ CUNG CẤP HỌ TÊN: "Hoàng"', $sentSys);
     }
+
+    public function test_system1_tool_use_failed_escalates_to_system2_and_persists_400_log(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.env_keys' => [
+                ['provider' => 'groq', 'name' => 'GROQ1', 'account_id' => 'groq', 'api_token' => 'gsk_test_escalate_400'],
+            ],
+            'cloudflare.adaptive_model_routing_enabled' => true,
+        ]);
+
+        Http::fake([
+            'https://api.groq.com/openai/v1/chat/completions' => Http::sequence()
+                ->push([
+                    'error' => [
+                        'message' => 'Tool choice is none, but model called a tool',
+                        'type' => 'invalid_request_error',
+                        'param' => null,
+                        'code' => 'tool_use_failed',
+                    ],
+                ], 400)
+                ->push([
+                    'id' => 'chatcmpl-escalated-120b',
+                    'object' => 'chat.completion',
+                    'created' => time(),
+                    'model' => 'openai/gpt-oss-120b',
+                    'choices' => [[
+                        'index' => 0,
+                        'message' => [
+                            'role' => 'assistant',
+                            'content' => json_encode([
+                                'name' => null,
+                                'phone' => null,
+                                'summary' => 'Khách hỏi băng thông VPS NVMe.',
+                                'reply' => 'VPS NVMe tại Satek không giới hạn băng thông ạ.',
+                            ], JSON_UNESCAPED_UNICODE),
+                        ],
+                        'finish_reason' => 'stop',
+                    ]],
+                    'usage' => ['prompt_tokens' => 420, 'completion_tokens' => 50, 'total_tokens' => 470],
+                ], 200),
+            '*/ai/run/@cf/baai/bge-reranker-base' => Http::response(['result' => ['response' => []], 'success' => true], 200),
+        ]);
+
+        $kb = "<file name=\"vps.txt\">\nVPS Premium Gold băng thông không giới hạn, giá từ 269.000đ/tháng.\n</file>";
+        $res = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'temperature' => 0.2,
+            'response_format' => $this->satekResponseFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(kbContent: $kb)],
+                ['role' => 'user', 'content' => 'Băng thông của VPS NVMe bên mình thế nào?'],
+            ],
+        ])->assertOk();
+
+        $decoded = json_decode((string) $res->json('choices.0.message.content'), true);
+        $this->assertStringContainsString('không giới hạn băng thông', (string) ($decoded['reply'] ?? ''));
+
+        $sentModels = collect(Http::recorded())->map(fn (array $pair): string => (string) ($pair[0]->data()['model'] ?? ''));
+        $this->assertSame(['openai/gpt-oss-20b', 'openai/gpt-oss-120b'], $sentModels->values()->all());
+
+        // Both the 400 model_error attempt on 20b and the 200 fallback_system2 call on 120b must be logged in DB
+        $logs = CfRequestLog::query()->orderBy('id')->get();
+        $this->assertCount(2, $logs);
+        $this->assertSame(400, $logs[0]->status_code);
+        $this->assertSame('openai/gpt-oss-20b', $logs[0]->model);
+        $this->assertSame(200, $logs[1]->status_code);
+        $this->assertSame('openai/gpt-oss-120b', $logs[1]->model);
+        $this->assertStringContainsString('fallback_system2', (string) $logs[1]->reasoning_text);
+
+        // Key itself stays available (not penalized as rate-limited/down)
+        $pool = app(\App\Services\Cloudflare\CfKeyPoolService::class);
+        $key = $pool->allKeys()->first();
+        $this->assertSame('active', $pool->statusOf($key));
+    }
 }

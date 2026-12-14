@@ -195,6 +195,20 @@ class CloudflareAiClient
             ];
         }
 
+        if (
+            in_array($errorCode, ['tool_use_failed', 'json_validate_failed', 'failed_generation'], true)
+            || str_contains($haystack, 'tool choice is none')
+            || str_contains($haystack, 'failed to generate json')
+            || str_contains($haystack, 'failed to validate json')
+        ) {
+            return [
+                'category' => 'model_error',
+                'code' => $errorCode ?: (string) $status,
+                'message' => $message,
+                'retryable' => true,
+            ];
+        }
+
         return [
             'category' => 'client_error',
             'code' => $errorCode ?: (string) $status,

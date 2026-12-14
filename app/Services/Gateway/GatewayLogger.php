@@ -79,6 +79,6 @@ class GatewayLogger
             }
             $executed = true;
             $callback();
-        });
+        }, always: true);
     }
 }
