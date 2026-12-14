@@ -131,7 +131,7 @@ return [
 
     'fast_router_qna_direct_enabled' => filter_var(env('CF_AI_FAST_ROUTER_QNA_DIRECT_ENABLED', true), FILTER_VALIDATE_BOOL),
 
-    'fast_router_offtopic_enabled' => filter_var(env('CF_AI_FAST_ROUTER_OFFTOPIC_ENABLED', true), FILTER_VALIDATE_BOOL),
+    'fast_router_offtopic_enabled' => filter_var(env('CF_AI_FAST_ROUTER_OFFTOPIC_ENABLED', false), FILTER_VALIDATE_BOOL),
 
     'fast_router_handoff_enabled' => filter_var(env('CF_AI_FAST_ROUTER_HANDOFF_ENABLED', true), FILTER_VALIDATE_BOOL),
 

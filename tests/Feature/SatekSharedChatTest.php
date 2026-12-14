@@ -292,4 +292,41 @@ class SatekSharedChatTest extends TestCase
         $this->assertFileExists(public_path('cdn/ai-chat.js'));
         $this->assertFileExists(public_path('cdn/widget.iife.js'));
     }
+
+    public function test_shared_chat_honors_fe_ai_error_message_when_upstream_fails(): void
+    {
+        config(['cloudflare.env_keys' => []]);
+
+        $widget = WidgetClient::create([
+            'name' => 'Satek FE Config Test',
+            'site_code' => 'cw_live_errconfig123',
+            'widget_id' => 'satek-err-config',
+            'allowed_domains' => 'satek.vn',
+            'allow_localhost' => true,
+            'chatbox_config' => [
+                'aiErrorBehavior' => 'message',
+                'aiErrorMessage' => 'Hiện trợ lý AI chưa trả lời được. Bạn vui lòng để lại SĐT nhé!',
+            ],
+            'is_active' => true,
+        ]);
+
+        $userRes = $this->withHeaders([
+            'code' => $widget->site_code,
+            'Origin' => 'https://satek.vn',
+        ])->postJson('/v1/shared/chats/0/messages', [
+            'role' => 'user',
+            'content' => 'Hôm nay có gì vui',
+        ])->assertCreated();
+
+        $chatId = (int) $userRes->json('data.chat_id');
+
+        $this->withHeaders([
+            'code' => $widget->site_code,
+            'Origin' => 'https://satek.vn',
+        ])->postJson("/v1/shared/chats/{$chatId}/messages", [
+            'role' => 'system',
+        ])->assertCreated()
+            ->assertJsonPath('data.role', 'system')
+            ->assertJsonPath('data.content', 'Hiện trợ lý AI chưa trả lời được. Bạn vui lòng để lại SĐT nhé!');
+    }
 }

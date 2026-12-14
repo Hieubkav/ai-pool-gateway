@@ -635,7 +635,19 @@ class SatekCloudRagService
             }
         }
 
-        // 5b. Guarantee #1 overall winner and top chunk for each sub-query
+        // 5b. For open/casual queries with zero or weak sparse KB matches (e.g. "Hôm nay có gì vui"),
+        // prioritize real promotion/offer/overview chunks from the full KB so the LLM can naturally pitch real offers.
+        $maxSparseScore = $sparseRawScores !== [] ? max($sparseRawScores) : 0.0;
+        if ($mustCoverTerms === [] && $maxSparseScore < 1.5) {
+            foreach ($this->findPromoOrOverviewChunkIds($chunks, $chunkCleanTitles) as $promoIdx) {
+                if (count($pickedIds) >= min(2, $limit)) {
+                    break;
+                }
+                $tryAdd($promoIdx, true);
+            }
+        }
+
+        // 5c. Guarantee #1 overall winner and top chunk for each sub-query
         if (isset($orderedIds[0])) {
             $tryAdd($orderedIds[0], true);
         }
@@ -643,7 +655,7 @@ class SatekCloudRagService
             $tryAdd($sqIdx, true);
         }
 
-        // 5c. Fill remaining slots by RRF rank respecting per-file diversity cap
+        // 5d. Fill remaining slots by RRF rank respecting per-file diversity cap
         foreach ($orderedIds as $idx) {
             if (count($pickedIds) >= $limit) {
                 break;
@@ -651,7 +663,15 @@ class SatekCloudRagService
             $tryAdd($idx, false);
         }
 
-        // 5d. Fallback if still empty: take first 2 overview chunks
+        // 5e. Fallback if still empty: take promo/overview chunks first, then first 2 chunks
+        if ($pickedIds === []) {
+            foreach ($this->findPromoOrOverviewChunkIds($chunks, $chunkCleanTitles) as $idx) {
+                if (count($pickedIds) >= 2) {
+                    break;
+                }
+                $pickedIds[] = $idx;
+            }
+        }
         if ($pickedIds === []) {
             foreach (array_slice(array_keys($chunks), 0, 2) as $idx) {
                 $pickedIds[] = $idx;
@@ -661,6 +681,42 @@ class SatekCloudRagService
         $pickedChunks = array_map(static fn (int $idx): array => $chunks[$idx], $pickedIds);
 
         return [$pickedChunks, $mode, $prunedFilesNote];
+    }
+
+    /**
+     * Find chunks mentioning real promotions, offers, or company overview for open/casual queries.
+     *
+     * @param  list<array{source: string, title: string, content: string}>  $chunks
+     * @param  array<int, string>  $chunkCleanTitles
+     * @return list<int>
+     */
+    private function findPromoOrOverviewChunkIds(array $chunks, array $chunkCleanTitles): array
+    {
+        $scored = [];
+        foreach ($chunks as $idx => $chunk) {
+            $title = (string) ($chunkCleanTitles[$idx] ?? ($chunk['title'] ?? ''));
+            $content = (string) ($chunk['content'] ?? '');
+            $haystack = $title."\n".$content;
+
+            $score = 0;
+            if (preg_match('/(?:khuyến\s*mãi|ưu\s*đãi|giảm\s*giá|tặng\s+kèm|miễn\s*phí|combo|voucher|chương\s*trình\s+(?:ưu\s*đãi|khuyến\s*mãi)|promotion|discount|special\s+offer)/ui', $haystack)) {
+                $score += 3;
+            }
+            if (preg_match('/(?:khuyến\s*mãi|ưu\s*đãi|giảm\s*giá|promotion|offer)/ui', $title)) {
+                $score += 2;
+            }
+            if (preg_match('/(?:giới\s*thiệu|tổng\s*quan|dịch\s*vụ\s+nổi\s*bật|sản\s*phẩm\s+chính|about\s+us|overview)/ui', $title)) {
+                $score += 1;
+            }
+
+            if ($score > 0) {
+                $scored[] = ['idx' => $idx, 'score' => $score];
+            }
+        }
+
+        usort($scored, static fn (array $a, array $b): int => $b['score'] <=> $a['score'] ?: $a['idx'] <=> $b['idx']);
+
+        return array_map(static fn (array $row): int => $row['idx'], $scored);
     }
 
     /**

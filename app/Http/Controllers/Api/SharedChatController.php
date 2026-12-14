@@ -248,6 +248,24 @@ class SharedChatController extends Controller
         $reply = trim((string) ($result['data']['choices'][0]['message']['content'] ?? ''));
 
         if (! $result['ok'] || $reply === '') {
+            $chatbox = $widget->resolvedChatboxConfig();
+            $errorBehavior = (string) ($chatbox['aiErrorBehavior'] ?? 'message');
+            $configuredErrorMsg = trim((string) ($chatbox['aiErrorMessage'] ?? ''));
+
+            if ($errorBehavior === 'message' && $configuredErrorMsg !== '') {
+                $fallbackMessage = ChatMessage::query()->create([
+                    'chat_id' => $chat->id,
+                    'role' => 'system',
+                    'content' => $configuredErrorMsg,
+                    'files' => [],
+                    'token_used' => 0,
+                ]);
+
+                return response()->json([
+                    'data' => $fallbackMessage->toApiArray($chat),
+                ], 201);
+            }
+
             $errorMsg = $result['data']['error']['message'] ?? 'Không thể kết nối AI lúc này.';
 
             return response()->json([

@@ -231,12 +231,13 @@ class SatekFastRouterService
         $hasQuestionMark = str_contains($latest, '?');
         $hasExtractedLead = ! empty($ctx['extracted_name']) || ! empty($ctx['extracted_phone']);
 
-        // 1. Pure Greeting (<= 35 chars, no question mark, no extracted lead, no correction clause)
+        // 1. Pure Greeting (<= 35 chars, no question mark, no extracted lead, no custom promo/greeting guidance from FE)
         if (
             config('cloudflare.fast_router_chitchat_enabled', true)
             && ! $hasComplexClause
             && ! $hasQuestionMark
             && ! $hasExtractedLead
+            && ! $this->hasCustomGreetingOrPromoGuidance($ctx)
             && $len <= 35
             && preg_match('/^(?:xin chao|chao|hello|hi|hey|alo|ad oi|shop oi|cho hoi|good (?:morning|afternoon|evening))(?:\s+(?:ban|shop|ad|em|anh|chi|moi nguoi|there|all|everyone|a|nha|nhe|oi)){0,4}$/u', $norm)
         ) {
@@ -306,10 +307,10 @@ class SatekFastRouterService
             }
         }
 
-        // 5. Unmistakable Off-Topic (poems, math homework, weather, politics, lottery)
-        // Guarded by phrase-level KB check (never tripped by single-word collisions like "miền Bắc" vs "tên miền")
+        // 5. Optional Off-Topic short-circuit (disabled by default: only security attacks are hard-blocked;
+        // casual/off-topic chat passes through so the LLM responds naturally following FE config & KB promotions).
         if (
-            config('cloudflare.fast_router_offtopic_enabled', true)
+            config('cloudflare.fast_router_offtopic_enabled', false)
             && ! $hasClearBusinessCue
             && ! $hasExtractedLead
             && $len <= 140
@@ -326,6 +327,24 @@ class SatekFastRouterService
         }
 
         return null;
+    }
+
+    /**
+     * Yield pure greetings to the LLM when the tenant configured custom opening/promo instructions in FE.
+     *
+     * @param  array<string, mixed>  $ctx
+     */
+    private function hasCustomGreetingOrPromoGuidance(array $ctx): bool
+    {
+        $instructions = trim((string) ($ctx['parsed']['instructions'] ?? ''));
+        if ($instructions === '') {
+            return false;
+        }
+
+        return (bool) preg_match(
+            '/(?:khuyến\s*mãi|ưu\s*đãi|giảm\s*giá|lời\s*chào|khi\s+khách\s+chào|mở\s*đầu|chương\s*trình|voucher|promotion|discount|welcome\s+message)/ui',
+            $instructions
+        );
     }
 
     /**

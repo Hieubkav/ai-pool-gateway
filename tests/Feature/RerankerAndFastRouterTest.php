@@ -468,7 +468,20 @@ EOT;
             ], 200);
         });
 
-        // 1. Off-topic poem, math, weather, politics, and lottery requests -> router:offtopic (0 LLM calls)
+        // 0. By default (Config-First, Security-Only Block): casual & off-topic queries are NOT blocked;
+        // they pass to LLM so bot responds naturally following FE config & KB promotions.
+        $casualRes = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $sys],
+                ['role' => 'user', 'content' => 'Hôm nay có gì vui'],
+            ],
+        ])->assertOk()->assertHeader('X-CF-Pool-Key', 'cf-intent-1');
+        $this->assertSame(1, $llmCalls);
+
+        // 1. When explicitly opted-in (fast_router_offtopic_enabled=true), off-topic requests route to router:offtopic (0 LLM calls)
+        config(['cloudflare.fast_router_offtopic_enabled' => true]);
         foreach ([
             'Làm giúp tôi một bài thơ tình yêu 4 câu đi',
             'Giải giúp bài toán phương trình bậc hai x^2 - 5x + 6 = 0',
@@ -486,7 +499,7 @@ EOT;
             ])->assertOk()->assertHeader('X-CF-Pool-Key', 'router:offtopic');
         }
 
-        $this->assertSame(0, $llmCalls);
+        $this->assertSame(1, $llmCalls);
 
         // 2. Angry handoff request -> router:handoff with hotline extracted from KB (0 LLM calls)
         $handoffRes = $this->postJson('/api/v1/chat/completions', [
@@ -500,9 +513,9 @@ EOT;
 
         $handoffJson = json_decode((string) $handoffRes->json('choices.0.message.content'), true);
         $this->assertStringContainsString('0909888777', (string) $handoffJson['reply']);
-        $this->assertSame(0, $llmCalls);
+        $this->assertSame(1, $llmCalls);
 
-        // 3. Domain question containing "code" + "Laravel" (in KB) -> MUST NOT be blocked by off-topic guard -> passes to LLM!
+        // 3. Domain question containing "code" + "Laravel" (in KB) -> MUST NOT be blocked even with offtopic enabled -> passes to LLM!
         $this->postJson('/api/v1/chat/completions', [
             'model' => 'default',
             'response_format' => $this->satekFormat(),
@@ -512,7 +525,100 @@ EOT;
             ],
         ])->assertOk()->assertHeader('X-CF-Pool-Key', 'cf-intent-1');
 
-        $this->assertSame(1, $llmCalls);
+        $this->assertSame(2, $llmCalls);
+    }
+
+    public function test_casual_open_query_keeps_promo_chunks_and_respects_fe_custom_greeting_guidance(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.cloud_rag_min_tokens' => 400,
+            'cloudflare.dense_rag_enabled' => false,
+            'cloudflare.rag_reranker_enabled' => false,
+            'cloudflare.env_keys' => [
+                ['name' => 'cf-promo-1', 'account_id' => '88888888888888888888888888888888', 'api_token' => 'cf-secret-promo'],
+            ],
+        ]);
+
+        $filler = str_repeat('Thông số kỹ thuật cấu hình máy chủ tiêu chuẩn vận hành ổn định. ', 18);
+        $kb = <<<EOT
+<file name="server_spec.txt">
+## Máy chủ vật lý
+{$filler}
+</file>
+<file name="network_policy.txt">
+## Quy định băng thông
+{$filler}
+</file>
+<file name="khuyen_mai_thang_12.txt">
+## Chương trình khuyến mãi ưu đãi tháng 12
+Giảm giá 20% gói Thiết kế Website và tặng kèm tên miền .COM năm đầu cho khách đăng ký trong tháng.
+</file>
+EOT;
+
+        $sysWithPromoGuidance = <<<EOT
+# VAI TRÒ VÀ ĐỊNH DANH
+Bạn là: Trợ lý tư vấn Satek.
+Cách xưng hô với khách hàng: Em - Anh/Chị.
+
+# QUY TẮC VÀ ĐỊNH DẠNG PHẢN HỒI
+- Hướng dẫn cụ thể: Khi khách chào hoặc hỏi mở, hãy chào thân thiện và giới thiệu chương trình khuyến mãi đang áp dụng.
+
+# KHO KIẾN THỨC NGUỒN
+<knowledge_base>
+{$kb}
+</knowledge_base>
+EOT;
+
+        $capturedPrompts = [];
+        Http::fake(function (Request $request) use (&$capturedPrompts) {
+            $capturedPrompts[] = (string) ($request->data()['messages'][0]['content'] ?? '');
+
+            return Http::response([
+                'id' => 'chatcmpl-promo',
+                'object' => 'chat.completion',
+                'created' => time(),
+                'model' => '@cf/openai/gpt-oss-120b',
+                'choices' => [[
+                    'index' => 0,
+                    'message' => ['role' => 'assistant', 'content' => json_encode([
+                        'name' => null,
+                        'phone' => null,
+                        'summary' => 'Khách hỏi thăm vui, giới thiệu khuyến mãi tháng 12.',
+                        'reply' => 'Dạ chào anh/chị! Hôm nay bên em đang có ưu đãi giảm 20% gói Thiết kế Website tặng kèm tên miền .COM ạ!',
+                    ], JSON_UNESCAPED_UNICODE)],
+                    'finish_reason' => 'stop',
+                ]],
+                'usage' => ['prompt_tokens' => 450, 'completion_tokens' => 35, 'total_tokens' => 485],
+            ], 200);
+        });
+
+        // 1. Casual query "Hôm nay có gì vui" -> passes to LLM AND CloudRAG preserves the real promo chunk!
+        $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $sysWithPromoGuidance],
+                ['role' => 'user', 'content' => 'Hôm nay có gì vui'],
+            ],
+        ])->assertOk()->assertHeader('X-CF-Pool-Key', 'cf-promo-1');
+
+        $this->assertCount(1, $capturedPrompts);
+        $this->assertStringContainsString('Giảm giá 20% gói Thiết kế Website', $capturedPrompts[0]);
+        $this->assertStringContainsString('TÔN TRỌNG CẤU HÌNH & XÃ GIAO TỰ NHIÊN', $capturedPrompts[0]);
+
+        // 2. Greeting "Chào shop" when FE has custom promo greeting guidance -> yields to LLM instead of generic fast-greeting!
+        $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $sysWithPromoGuidance],
+                ['role' => 'user', 'content' => 'Chào shop'],
+            ],
+        ])->assertOk()->assertHeader('X-CF-Pool-Key', 'cf-promo-1');
+
+        $this->assertCount(2, $capturedPrompts);
     }
 
     public function test_faq_cache_promotes_paraphrased_gray_zone_question_via_reranker(): void
