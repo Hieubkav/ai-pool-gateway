@@ -43,14 +43,20 @@ class UpstreamExecutionStage
             );
         }
 
+        $routing = $this->resolveAdaptiveTier($context);
+        $targetModel = $routing['model'];
+        if ($routing['tier'] !== 'custom' && $targetModel !== '') {
+            $context->upstreamPayload['model'] = $targetModel;
+        }
+
         $maxAttempts = max((int) config('cloudflare.max_retries', 3), 1);
-        $candidates = $this->pool->pickCandidates($maxAttempts, $context->upstreamPayload);
+        $candidates = $this->pool->pickCandidates($maxAttempts, $context->upstreamPayload, $targetModel);
 
         if ($candidates->isEmpty()) {
             $this->logger->record(
                 context: $context,
                 keyLabel: null,
-                model: $context->resolvedModel,
+                model: $targetModel !== '' ? $targetModel : $context->resolvedModel,
                 statusCode: 503,
                 usage: null,
                 durationMs: 0,
@@ -75,7 +81,7 @@ class UpstreamExecutionStage
         foreach ($candidates as $key) {
             /** @var PoolKey $key */
             $lastKeyName = $key->name;
-            $keyModel = $this->client->resolveModelForKey($key, $context->payload['model'] ?? null);
+            $keyModel = $this->client->resolveModelForKey($key, $targetModel !== '' ? $targetModel : ($context->payload['model'] ?? null));
             $startedAt = hrtime(true);
 
             try {
@@ -117,16 +123,16 @@ class UpstreamExecutionStage
                 $this->pool->markSuccess($key);
 
                 $usage = is_array($body['usage'] ?? null) ? $body['usage'] : null;
-                $this->pool->recordProviderUsage($key, $response, $usage);
+                $this->pool->recordProviderUsage($key, $response, $usage, $keyModel);
 
                 $hallucinationNote = null;
                 if ($context->isSatek()) {
-                    [$body, $hallucinationNote] = $this->applySatekPostGuards($context, $key, $body);
+                    [$body, $hallucinationNote] = $this->applySatekPostGuards($context, $key, $body, $routing);
                 }
 
                 $assistantMsg = is_array($body['choices'][0]['message'] ?? null) ? $body['choices'][0]['message'] : [];
                 $responseText = is_string($assistantMsg['content'] ?? null) ? $assistantMsg['content'] : null;
-                $reasoningText = $this->buildReasoningText($context, $assistantMsg, $hallucinationNote);
+                $reasoningText = $this->buildReasoningText($context, $assistantMsg, $hallucinationNote, $routing);
 
                 $this->logger->record(
                     context: $context,
@@ -152,8 +158,8 @@ class UpstreamExecutionStage
             $status = $response->status();
 
             match ($classified['category']) {
-                'exhausted' => $this->pool->markExhausted($key, $classified['code'], $classified['message']),
-                'rate_limited' => $this->pool->markRateLimited($key, $classified['message'], $classified['retry_after'] ?? null),
+                'exhausted' => $this->pool->markExhausted($key, $classified['code'], $classified['message'], $keyModel),
+                'rate_limited' => $this->pool->markRateLimited($key, $classified['message'], $classified['retry_after'] ?? null, $keyModel),
                 'unauthorized' => $this->pool->markUnauthorized($key, $classified['code'], $classified['message']),
                 'paid_required', 'transient' => $this->pool->markTransientFailure($key, $classified['code'], $classified['message']),
                 default => null,
@@ -187,12 +193,66 @@ class UpstreamExecutionStage
     }
 
     /**
-     * Run hallucination audit + optional auto-repair + Satek post-processing + deferred FAQ cache store.
+     * Route simple single-topic Satek turns to fast/cheap System-1 (`gpt-oss-20b`),
+     * reserving System-2 (`gpt-oss-120b`) for multi-topic, comparative, or calculation-heavy queries.
+     *
+     * @return array{tier: string, model: string, reason: ?string}
+     */
+    private function resolveAdaptiveTier(GatewayContext $context): array
+    {
+        $requested = trim((string) ($context->payload['model'] ?? ''));
+        ['model' => $baseModel, 'effort' => $suffixEffort] = $this->client->splitModelAndEffort($requested);
+
+        if (! $context->isSatek() || ! config('cloudflare.adaptive_model_routing_enabled', true)) {
+            return ['tier' => 'custom', 'model' => $context->resolvedModel, 'reason' => null];
+        }
+
+        $isDefaultModel = $baseModel === ''
+            || in_array($baseModel, ['default', 'gpt-oss-120b', '@cf/openai/gpt-oss-120b', 'openai/gpt-oss-120b'], true);
+
+        $explicitEffort = trim((string) ($context->payload['reasoning_effort'] ?? ($suffixEffort ?? '')));
+        $wantsHeavyReasoning = in_array(strtolower($explicitEffort), ['medium', 'high'], true);
+
+        if (! $isDefaultModel || $wantsHeavyReasoning) {
+            return ['tier' => 'custom', 'model' => $context->resolvedModel, 'reason' => null];
+        }
+
+        $system2Model = (string) config('cloudflare.default_model', '@cf/openai/gpt-oss-120b');
+        $system1Model = (string) config('cloudflare.system1_model', '@cf/openai/gpt-oss-20b');
+
+        $latest = trim((string) ($context->satekCtx['latest_user_message'] ?? ''));
+        if (! empty($context->satekCtx['is_prompt_injection'])) {
+            return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'security'];
+        }
+
+        if ($latest !== '' && count($this->cloudRag->decomposeQuery($latest)) >= 2) {
+            return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'multi-topic'];
+        }
+
+        if ($latest !== '' && mb_strlen($latest, 'UTF-8') > 170) {
+            return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'long-query'];
+        }
+
+        if ($latest !== '' && preg_match('/(?:so\s+sánh|khác\s+(?:gì|nhau)|nên\s+chọn|tổng\s+cộng|cộng\s+lại|tính\s+tổng|hết\s+bao\s+nhiêu|kèm\s+theo|\b\d+\s*(?:năm|user|tài\s+khoản|website|site|người\s+dùng)\b|compare|difference|total\s+(?:cost|price)|versus|\bvs\b)/ui', $latest)) {
+            return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'compare-or-math'];
+        }
+
+        $rawSysLen = mb_strlen((string) ($context->satekCtx['parsed']['system_prompt'] ?? ''), 'UTF-8');
+        if (empty($context->ragMeta['compressed']) && $rawSysLen > 9000) {
+            return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'large-uncompressed-kb'];
+        }
+
+        return ['tier' => 'system1', 'model' => $system1Model, 'reason' => 'fast-lookup'];
+    }
+
+    /**
+     * Run hallucination audit + optional cross-tier auto-repair + Satek post-processing + deferred FAQ cache store.
      *
      * @param  array<string, mixed>  $body
+     * @param  array{tier: string, model: string, reason: ?string}  $routing
      * @return array{0: array<string, mixed>, 1: ?string}
      */
-    private function applySatekPostGuards(GatewayContext $context, PoolKey $key, array $body): array
+    private function applySatekPostGuards(GatewayContext $context, PoolKey $key, array $body, array $routing): array
     {
         $hallucinationNote = null;
 
@@ -216,18 +276,38 @@ class UpstreamExecutionStage
                         $context->satekCtx,
                     );
 
+                    $system1Model = (string) config('cloudflare.system1_model', '@cf/openai/gpt-oss-20b');
+                    $system2Model = (string) config('cloudflare.default_model', '@cf/openai/gpt-oss-120b');
+
+                    // Escalate System-1 failures to System-2; offload System-2 formatting/guard repairs to fast System-1
+                    if ($routing['tier'] === 'system1') {
+                        $repairTargetModel = $system2Model;
+                        $repairLabel = 'escalated System-2';
+                    } elseif (config('cloudflare.repair_use_system1', true)) {
+                        $repairTargetModel = $system1Model;
+                        $repairLabel = 'System-1';
+                    } else {
+                        $repairTargetModel = $routing['model'];
+                        $repairLabel = 'same-tier';
+                    }
+
+                    $repairPayload['model'] = $repairTargetModel;
+                    $repairPayload['reasoning_effort'] = 'low';
+                    $repairKey = $this->pool->pickCandidates(2, $repairPayload, $repairTargetModel)->first() ?? $key;
+                    $repairKeyModel = $this->client->resolveModelForKey($repairKey, $repairTargetModel);
+
                     try {
-                        $repairRes = $this->client->chatCompletions($key, $repairPayload);
+                        $repairRes = $this->client->chatCompletions($repairKey, $repairPayload);
                         if ($repairRes->successful()) {
                             $repairBody = $repairRes->json();
                             if (is_array($repairBody) && isset($repairBody['choices'])) {
                                 $repairUsage = is_array($repairBody['usage'] ?? null) ? $repairBody['usage'] : null;
-                                $this->pool->recordProviderUsage($key, $repairRes, $repairUsage);
+                                $this->pool->recordProviderUsage($repairKey, $repairRes, $repairUsage, $repairKeyModel);
                                 $secondAudit = $this->hallucinationGuard->auditResponseBody($repairBody, $context->satekCtx);
                                 $body = $repairBody;
                                 if ($secondAudit['ok']) {
                                     $repaired = true;
-                                    $hallucinationNote = '[HallucinationGuard auto-repaired: '.implode(', ', $flagged).']';
+                                    $hallucinationNote = '[HallucinationGuard auto-repaired: '.implode(', ', $flagged)." · {$repairLabel}]";
                                 } else {
                                     $audit = $secondAudit;
                                 }
@@ -275,14 +355,20 @@ class UpstreamExecutionStage
 
     /**
      * @param  array<string, mixed>  $assistantMsg
+     * @param  array{tier: string, model: string, reason: ?string}  $routing
      */
-    private function buildReasoningText(GatewayContext $context, array $assistantMsg, ?string $hallucinationNote): ?string
+    private function buildReasoningText(GatewayContext $context, array $assistantMsg, ?string $hallucinationNote, array $routing): ?string
     {
         $reasoningText = is_string($assistantMsg['reasoning_content'] ?? null)
             ? $assistantMsg['reasoning_content']
             : (is_string($assistantMsg['reasoning'] ?? null) ? $assistantMsg['reasoning'] : null);
 
         $diagNotes = [];
+        if ($routing['tier'] === 'system1') {
+            $diagNotes[] = '[Router: System-1 gpt-oss-20b'.($routing['reason'] ? " · {$routing['reason']}" : '').']';
+        } elseif ($routing['tier'] === 'system2') {
+            $diagNotes[] = '[Router: System-2 gpt-oss-120b'.($routing['reason'] ? " · {$routing['reason']}" : '').']';
+        }
         if (! empty($context->ragMeta['compressed'])) {
             $fileNote = ! empty($context->ragMeta['pruned_files']) ? " · files {$context->ragMeta['pruned_files']}" : '';
             $diagNotes[] = "[CloudRAG {$context->ragMeta['mode']}{$fileNote} {$context->ragMeta['original_tokens']}→{$context->ragMeta['compressed_tokens']} tok · {$context->ragMeta['selected_chunks']} chunks · {$context->ragMeta['selected_qna']} Q&A]";
@@ -295,7 +381,7 @@ class UpstreamExecutionStage
             return $reasoningText;
         }
 
-        $prefix = implode(' ', $diagNotes);
+        $prefix = implode("\n", $diagNotes);
 
         return $reasoningText !== null && trim($reasoningText) !== ''
             ? $prefix."\n".$reasoningText

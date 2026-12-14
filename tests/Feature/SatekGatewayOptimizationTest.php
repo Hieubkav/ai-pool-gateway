@@ -453,4 +453,147 @@ EOT;
             && ($request->data()['reasoning_effort'] ?? '') === 'high'
             && ($request->data()['messages'][0]['content'] ?? '') === 'Hello again');
     }
+
+    public function test_adaptive_system1_router_independent_groq_model_buckets_and_locked_cumulative_summary(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.env_keys' => [
+                ['provider' => 'groq', 'name' => 'GROQ1', 'account_id' => 'groq', 'api_token' => 'gsk_test_dual_bucket'],
+            ],
+            'cloudflare.adaptive_model_routing_enabled' => true,
+            'cloudflare.repair_use_system1' => true,
+        ]);
+
+        Http::fake([
+            'https://api.groq.com/openai/v1/chat/completions' => Http::sequence()
+                // Call 1: Complex comparison -> routes to System-2 (openai/gpt-oss-120b), triggers 120b TPM cooldown (rem=400),
+                // and forgets prior summary / leaks bad URL so HallucinationGuard repairs via System-1 (openai/gpt-oss-20b)
+                ->push([
+                    'id' => 'chatcmpl-sys2-complex',
+                    'object' => 'chat.completion',
+                    'created' => time(),
+                    'model' => 'openai/gpt-oss-120b',
+                    'choices' => [[
+                        'index' => 0,
+                        'message' => [
+                            'role' => 'assistant',
+                            'content' => json_encode([
+                                'name' => null,
+                                'phone' => null,
+                                'summary' => 'So sánh gói web.',
+                                'reply' => 'Website giới thiệu giá bịa 19.999.000đ ạ.',
+                            ], JSON_UNESCAPED_UNICODE),
+                        ],
+                        'finish_reason' => 'stop',
+                    ]],
+                    'usage' => ['prompt_tokens' => 450, 'completion_tokens' => 90, 'total_tokens' => 540],
+                ], 200, [
+                    'x-ratelimit-limit-requests' => '1000',
+                    'x-ratelimit-remaining-requests' => '998',
+                    'x-ratelimit-remaining-tokens' => '400',
+                    'x-ratelimit-reset-tokens' => '20s',
+                ])
+                // Repair call (for Call 1): offloaded to System-1 (openai/gpt-oss-20b) on same GROQ1 despite 120b cooldown!
+                ->push([
+                    'id' => 'chatcmpl-sys1-repair',
+                    'object' => 'chat.completion',
+                    'created' => time(),
+                    'model' => 'openai/gpt-oss-20b',
+                    'choices' => [[
+                        'index' => 0,
+                        'message' => [
+                            'role' => 'assistant',
+                            'content' => json_encode([
+                                'name' => null,
+                                'phone' => null,
+                                'summary' => 'So sánh Landing Page 900.000đ và Website giới thiệu 7.900.000đ.',
+                                'reply' => 'Landing Page giá 900.000đ, Website giới thiệu giá 7.900.000đ ạ.',
+                            ], JSON_UNESCAPED_UNICODE),
+                        ],
+                        'finish_reason' => 'stop',
+                    ]],
+                    'usage' => ['prompt_tokens' => 460, 'completion_tokens' => 45, 'total_tokens' => 505],
+                ], 200, [
+                    'x-ratelimit-limit-requests' => '1000',
+                    'x-ratelimit-remaining-requests' => '999',
+                    'x-ratelimit-remaining-tokens' => '7400',
+                ])
+                // Call 2: Simple follow-up -> routes directly to System-1 (openai/gpt-oss-20b) even while 120b bucket is in cooldown,
+                // returns `summary: null`, and Gateway locks + keeps earlier color & packages in summary!
+                ->push([
+                    'id' => 'chatcmpl-sys1-fast',
+                    'object' => 'chat.completion',
+                    'created' => time(),
+                    'model' => 'openai/gpt-oss-20b',
+                    'choices' => [[
+                        'index' => 0,
+                        'message' => [
+                            'role' => 'assistant',
+                            'content' => json_encode([
+                                'name' => null,
+                                'phone' => null,
+                                'summary' => null,
+                                'reply' => 'Website giới thiệu giá 7.900.000đ và hỗ trợ màu đỏ theo yêu cầu ạ.',
+                            ], JSON_UNESCAPED_UNICODE),
+                        ],
+                        'finish_reason' => 'stop',
+                    ]],
+                    'usage' => ['prompt_tokens' => 380, 'completion_tokens' => 40, 'total_tokens' => 420],
+                ], 200, [
+                    'x-ratelimit-limit-requests' => '1000',
+                    'x-ratelimit-remaining-requests' => '998',
+                    'x-ratelimit-remaining-tokens' => '6980',
+                ]),
+            '*/ai/run/@cf/baai/bge-reranker-base' => Http::response(['result' => ['response' => []], 'success' => true], 200),
+        ]);
+
+        // Call 1: Complex comparison ("So sánh ...") -> hits 120b, auto-repairs with 20b
+        $kb = "<file name=\"web.txt\">\nLanding Page 900.000đ, Website giới thiệu 7.900.000đ.\n</file>";
+        $res1 = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekResponseFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(name: 'Hiếu', summary: 'Khách: Hiếu | Thích website màu đỏ', kbContent: $kb)],
+                ['role' => 'user', 'content' => 'So sánh gói Landing Page với Website giới thiệu khác gì nhau?'],
+            ],
+        ])->assertOk();
+
+        $decoded1 = json_decode((string) $res1->json('choices.0.message.content'), true);
+        $this->assertStringContainsString('7.900.000đ', (string) ($decoded1['reply'] ?? ''));
+        $this->assertStringContainsString('màu đỏ', (string) ($decoded1['summary'] ?? ''));
+
+        $log1 = CfRequestLog::query()->latest('id')->firstOrFail();
+        $this->assertSame('openai/gpt-oss-120b', $log1->model);
+        $this->assertStringContainsString('[Router: System-2 gpt-oss-120b', (string) $log1->reasoning_text);
+        $this->assertStringContainsString('· System-1]', (string) $log1->reasoning_text);
+
+        // GROQ1 120b bucket is in cooldown, yet 20b bucket remains available!
+        $pool = app(\App\Services\Cloudflare\CfKeyPoolService::class);
+        $groqKey = $pool->allKeys()->first();
+        $this->assertFalse($pool->isAvailable($groqKey, 'openai/gpt-oss-120b'));
+        $this->assertTrue($pool->isAvailable($groqKey, 'openai/gpt-oss-20b'));
+
+        // Call 2: Simple single-topic follow-up -> uses System-1 (openai/gpt-oss-20b) seamlessly and preserves prior summary!
+        $res2 = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekResponseFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(name: 'Hiếu', summary: (string) $decoded1['summary'], kbContent: $kb)],
+                ['role' => 'user', 'content' => 'Tôi thích web màu gì?'],
+            ],
+        ])->assertOk();
+
+        $decoded2 = json_decode((string) $res2->json('choices.0.message.content'), true);
+        $this->assertStringContainsString('màu đỏ', (string) ($decoded2['summary'] ?? ''));
+        $this->assertStringContainsString('Hiếu', (string) ($decoded2['summary'] ?? ''));
+
+        $log2 = CfRequestLog::query()->latest('id')->firstOrFail();
+        $this->assertSame('openai/gpt-oss-20b', $log2->model);
+        $this->assertStringContainsString('[Router: System-1 gpt-oss-20b', (string) $log2->reasoning_text);
+
+        $sentModels = collect(Http::recorded())->map(fn (array $pair): string => (string) ($pair[0]->data()['model'] ?? ''));
+        $this->assertSame(['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'openai/gpt-oss-20b'], $sentModels->values()->all());
+    }
 }

@@ -367,6 +367,95 @@ class LeadAndSummaryExtractor
         return mb_substr(implode(' | ', $segments), 0, 600);
     }
 
+    /**
+     * Deterministically preserve prior customer facts/preferences/packages across turns
+     * so small System-1 models never lose long-term context when rewriting `summary`.
+     */
+    public function mergeCumulativeSummary(
+        ?string $previousSummary,
+        ?string $modelSummary,
+        ?string $name,
+        ?string $phone,
+        string $latestUserMessage = '',
+        string $replyTopic = '',
+    ): ?string {
+        $prev = trim((string) $previousSummary);
+        $curr = trim((string) $modelSummary);
+
+        if ($prev === '') {
+            return $curr !== '' ? $curr : null;
+        }
+
+        $cleanSegments = static function (string $raw): array {
+            $cleaned = preg_replace('/^\[KH:[^\]]+\]\s*/u', '', $raw) ?? $raw;
+            $cleaned = preg_replace('/^Khách(?:\s+hàng)?:\s*[^|]+\|\s*/u', '', $cleaned) ?? $cleaned;
+            $parts = preg_split('/\s*\|\s*/u', $cleaned) ?: [];
+            $out = [];
+            foreach ($parts as $p) {
+                $p = trim(preg_replace('/^(?:Lịch sử|Trước đó):\s*/u', '', trim($p)) ?? '');
+                if ($p === '' || preg_match('/^(?:Yêu cầu|Xin)\s+(?:thông tin\s+)?liên hệ(?:\s+để\s+báo giá)?\.?$/ui', $p)) {
+                    continue;
+                }
+                if (! in_array($p, $out, true)) {
+                    $out[] = $p;
+                }
+            }
+
+            return $out;
+        };
+
+        $prevParts = $cleanSegments($prev);
+        $currClean = trim((string) preg_replace('/^\[KH:[^\]]+\]\s*/u', '', $curr));
+        $currClean = trim((string) preg_replace('/^Khách(?:\s+hàng)?:\s*[^|]+\|\s*/u', '', $currClean));
+        $currTokens = $currClean !== '' ? array_flip($this->text->tokenize($currClean, false)) : [];
+
+        $preserved = [];
+        foreach ($prevParts as $seg) {
+            if ($currClean === '') {
+                $preserved[] = $seg;
+                continue;
+            }
+
+            $segTokens = $this->text->tokenize($seg, false);
+            if ($segTokens === []) {
+                continue;
+            }
+
+            $overlap = 0;
+            foreach ($segTokens as $tok) {
+                if (isset($currTokens[$tok])) {
+                    $overlap++;
+                }
+            }
+
+            if (($overlap / count($segTokens)) < 0.60) {
+                $preserved[] = $seg;
+            }
+        }
+
+        if ($curr !== '' && $preserved === []) {
+            return $curr;
+        }
+
+        $merged = array_slice($preserved, -4);
+        if ($currClean !== '') {
+            $merged[] = $currClean;
+        } else {
+            $cleanQ = preg_replace('/\s+/u', ' ', trim($latestUserMessage)) ?? '';
+            if ($cleanQ !== '') {
+                $merged[] = 'Hỏi mới: '.mb_substr($cleanQ, 0, 90, 'UTF-8');
+            } elseif ($replyTopic !== '') {
+                $merged[] = mb_substr($replyTopic, 0, 90, 'UTF-8');
+            }
+        }
+
+        if ($merged === []) {
+            return $curr !== '' ? $curr : $prev;
+        }
+
+        return mb_substr(implode(' | ', $merged), 0, 480, 'UTF-8');
+    }
+
     public function isValidPersonName(?string $candidate): bool
     {
         if ($candidate === null || trim($candidate) === '') {

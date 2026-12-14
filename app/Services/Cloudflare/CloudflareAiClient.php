@@ -67,7 +67,7 @@ class CloudflareAiClient
         }
 
         if ($cfResolved === '@cf/openai/gpt-oss-20b' || $cfResolved === 'gpt-oss-20b') {
-            return 'openai/gpt-oss-20b';
+            return (string) config('cloudflare.groq_system1_model', 'openai/gpt-oss-20b');
         }
 
         if (str_starts_with($cfResolved, '@cf/')) {

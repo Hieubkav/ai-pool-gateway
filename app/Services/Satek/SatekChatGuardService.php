@@ -282,13 +282,13 @@ class SatekChatGuardService
             $finalPhone = $this->normalizeOptionalString($decoded['phone'] ?? null) ?: ($ctx['effective_phone'] ?? null);
             $currentSummary = $this->normalizeOptionalString($decoded['summary']);
             $prevSummary = is_string($ctx['previous_summary'] ?? null) ? trim((string) $ctx['previous_summary']) : '';
-            if ($currentSummary === null && $prevSummary !== '') {
-                $currentSummary = $this->lead->buildSummary(
+
+            if ($prevSummary !== '') {
+                $currentSummary = $this->lead->mergeCumulativeSummary(
                     previousSummary: $prevSummary,
-                    knownName: $ctx['known_name'] ?? null,
-                    knownPhone: $ctx['known_phone'] ?? null,
-                    extractedName: $decoded['name'] ?? null,
-                    extractedPhone: $decoded['phone'] ?? null,
+                    modelSummary: $currentSummary,
+                    name: $finalName,
+                    phone: $finalPhone,
                     latestUserMessage: (string) ($ctx['latest_user_message'] ?? ''),
                     replyTopic: mb_substr($reply, 0, 90, 'UTF-8'),
                 );

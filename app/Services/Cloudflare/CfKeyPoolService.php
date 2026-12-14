@@ -94,17 +94,18 @@ class CfKeyPoolService
     }
 
     /**
-     * Pick an ordered list of healthy keys tailored to the active multi-provider strategy and payload size.
+     * Pick an ordered list of healthy keys tailored to the active multi-provider strategy, payload size, and model bucket.
      *
      * @param  array<string, mixed>  $payload
      * @return Collection<int, PoolKey>
      */
-    public function pickCandidates(int $maxAttempts, array $payload = []): Collection
+    public function pickCandidates(int $maxAttempts, array $payload = [], ?string $model = null): Collection
     {
         $now = CarbonImmutable::now('UTC');
+        $effectiveModel = $model ?? (is_string($payload['model'] ?? null) ? $payload['model'] : null);
 
         $healthy = $this->allKeys()
-            ->filter(fn (PoolKey $key): bool => $this->isAvailable($key))
+            ->filter(fn (PoolKey $key): bool => $this->isAvailable($key, $effectiveModel))
             ->values();
 
         if ($healthy->isEmpty()) {
@@ -134,8 +135,8 @@ class CfKeyPoolService
         $groqMaxInput = max((int) config('cloudflare.groq_max_input_tokens_per_call', 4500), 1);
         $preferCloudflareForLargePrompt = $estTokens > $groqMaxInput;
 
-        $ranked = $rotated->values()->map(function (PoolKey $key, int $order) use ($strategy, $preferCloudflareForLargePrompt): array {
-            $usage = $this->usageOf($key);
+        $ranked = $rotated->values()->map(function (PoolKey $key, int $order) use ($strategy, $preferCloudflareForLargePrompt, $effectiveModel): array {
+            $usage = $this->usageOf($key, $effectiveModel);
             $tier = match ($strategy) {
                 'groq_first' => ($preferCloudflareForLargePrompt && $key->isGroq())
                     ? 2
@@ -165,17 +166,21 @@ class CfKeyPoolService
         return $ranked->take($take);
     }
 
-    public function isAvailable(PoolKey $key): bool
+    public function isAvailable(PoolKey $key, ?string $model = null): bool
     {
         $cache = $this->cache();
         $fp = $key->fingerprint();
+        $bucket = $key->isGroq() ? $this->normalizeGroqModelBucket($model) : '';
 
-        return ! $cache->has($this->disabledCacheKey($fp))
-            && ! $cache->has($this->exhaustedCacheKey($fp))
-            && ! $cache->has($this->cooldownCacheKey($fp));
+        if ($cache->has($this->disabledCacheKey($fp)) || $cache->has($this->globalCooldownCacheKey($fp))) {
+            return false;
+        }
+
+        return ! $cache->has($this->exhaustedCacheKey($fp, $bucket))
+            && ! $cache->has($this->cooldownCacheKey($fp, $bucket));
     }
 
-    public function statusOf(PoolKey $key): string
+    public function statusOf(PoolKey $key, ?string $model = null): string
     {
         $cache = $this->cache();
         $fp = $key->fingerprint();
@@ -184,11 +189,17 @@ class CfKeyPoolService
             return 'disabled';
         }
 
-        if ($cache->has($this->exhaustedCacheKey($fp))) {
+        if ($cache->has($this->globalCooldownCacheKey($fp))) {
+            return 'cooldown';
+        }
+
+        $bucket = $key->isGroq() ? $this->normalizeGroqModelBucket($model) : '';
+
+        if ($cache->has($this->exhaustedCacheKey($fp, $bucket))) {
             return 'exhausted';
         }
 
-        if ($cache->has($this->cooldownCacheKey($fp))) {
+        if ($cache->has($this->cooldownCacheKey($fp, $bucket))) {
             return 'cooldown';
         }
 
@@ -208,7 +219,7 @@ class CfKeyPoolService
      *     state: string
      * }
      */
-    public function usageOf(PoolKey $key): array
+    public function usageOf(PoolKey $key, ?string $model = null): array
     {
         $utcDate = CarbonImmutable::now('UTC')->toDateString();
         $cache = $this->cache();
@@ -216,11 +227,55 @@ class CfKeyPoolService
 
         if ($key->isGroq()) {
             $defaultLimit = max((int) config('cloudflare.groq_daily_requests_per_key', 1000), 1);
-            $reqLimit = (int) $cache->get($this->groqLimitCacheKey($fp, $utcDate), $defaultLimit);
-            $reqUsed = (float) $cache->get($this->groqUsedCacheKey($fp, $utcDate), 0);
-
             $tokenLimit = max((int) config('cloudflare.groq_daily_tokens_per_key', 200000), 1);
-            $tokenUsed = (int) $cache->get($this->groqTokensCacheKey($fp, $utcDate), 0);
+
+            if ($model !== null) {
+                $bucket = $this->normalizeGroqModelBucket($model);
+                $reqLimit = (int) $cache->get($this->groqLimitCacheKey($fp, $utcDate, $bucket), $defaultLimit);
+                $reqUsed = (float) $cache->get($this->groqUsedCacheKey($fp, $utcDate, $bucket), 0);
+                $tokenUsed = (int) $cache->get($this->groqTokensCacheKey($fp, $utcDate, $bucket), 0);
+
+                if ($this->statusOf($key, $model) === 'exhausted') {
+                    return [
+                        'unit' => 'requests',
+                        'used' => max($reqUsed, (float) $reqLimit),
+                        'limit' => $reqLimit,
+                        'tokens_used' => $tokenUsed,
+                        'tokens_limit' => $tokenLimit,
+                        'neurons_used' => 0.0,
+                        'neurons_limit' => 0,
+                        'percent' => 100.0,
+                        'state' => 'full',
+                    ];
+                }
+
+                $reqPercent = ($reqUsed / max($reqLimit, 1)) * 100;
+                $tokenPercent = ($tokenUsed / max($tokenLimit, 1)) * 100;
+                $percent = min(100.0, round(max($reqPercent, $tokenPercent), 2));
+                $state = ($reqUsed <= 0.0 && $tokenUsed <= 0) ? 'unused' : ($percent >= 100.0 ? 'full' : 'partial');
+
+                return [
+                    'unit' => 'requests',
+                    'used' => $reqUsed,
+                    'limit' => $reqLimit,
+                    'tokens_used' => $tokenUsed,
+                    'tokens_limit' => $tokenLimit,
+                    'neurons_used' => 0.0,
+                    'neurons_limit' => 0,
+                    'percent' => $percent,
+                    'state' => $state,
+                ];
+            }
+
+            $buckets = $this->trackedGroqBuckets($fp, $utcDate);
+            $reqLimit = (int) $cache->get($this->groqLimitCacheKey($fp, $utcDate, ''), $defaultLimit);
+            $reqUsed = 0.0;
+            $tokenUsed = 0;
+
+            foreach ($buckets as $b) {
+                $reqUsed += (float) $cache->get($this->groqUsedCacheKey($fp, $utcDate, $b), 0);
+                $tokenUsed += (int) $cache->get($this->groqTokensCacheKey($fp, $utcDate, $b), 0);
+            }
 
             if ($this->statusOf($key) === 'exhausted') {
                 return [
@@ -378,7 +433,7 @@ class CfKeyPoolService
      *
      * @param  array<string, mixed>|null  $usage
      */
-    public function recordProviderUsage(PoolKey $key, Response $response, ?array $usage): void
+    public function recordProviderUsage(PoolKey $key, Response $response, ?array $usage, ?string $model = null): void
     {
         if ($key->isGroq()) {
             $now = CarbonImmutable::now('UTC');
@@ -386,6 +441,8 @@ class CfKeyPoolService
             $utcDate = $now->toDateString();
             $cache = $this->cache();
             $fp = $key->fingerprint();
+            $bucket = $this->normalizeGroqModelBucket($model);
+            $this->registerGroqBucket($fp, $utcDate, $bucket, $nextUtcReset);
 
             $headerLimit = $response->header('x-ratelimit-limit-requests');
             $headerRemaining = $response->header('x-ratelimit-remaining-requests');
@@ -393,22 +450,22 @@ class CfKeyPoolService
             if ($headerLimit !== null && $headerLimit !== '' && $headerRemaining !== null && $headerRemaining !== '') {
                 $limit = max((int) $headerLimit, 1);
                 $used = max(0, $limit - (int) $headerRemaining);
-                $cache->put($this->groqLimitCacheKey($fp, $utcDate), $limit, $nextUtcReset);
-                $cache->put($this->groqUsedCacheKey($fp, $utcDate), $used, $nextUtcReset);
+                $cache->put($this->groqLimitCacheKey($fp, $utcDate, $bucket), $limit, $nextUtcReset);
+                $cache->put($this->groqUsedCacheKey($fp, $utcDate, $bucket), $used, $nextUtcReset);
             } else {
-                $this->incrementCounter($cache, $this->groqUsedCacheKey($fp, $utcDate), $nextUtcReset, 1);
+                $this->incrementCounter($cache, $this->groqUsedCacheKey($fp, $utcDate, $bucket), $nextUtcReset, 1);
             }
 
             $totalTokens = (int) ($usage['total_tokens'] ?? 0);
             if ($totalTokens > 0) {
-                $this->incrementCounter($cache, $this->groqTokensCacheKey($fp, $utcDate), $nextUtcReset, $totalTokens);
+                $this->incrementCounter($cache, $this->groqTokensCacheKey($fp, $utcDate, $bucket), $nextUtcReset, $totalTokens);
             }
 
             $remTokens = $response->header('x-ratelimit-remaining-tokens');
             $resetTokens = (string) ($response->header('x-ratelimit-reset-tokens') ?: '');
             if ($remTokens !== null && $remTokens !== '' && (int) $remTokens < 2400) {
                 $cooldownSec = max(2, min($this->parseDurationSeconds($resetTokens), 45));
-                $cache->put($this->cooldownCacheKey($fp), 1, $now->addSeconds($cooldownSec));
+                $cache->put($this->cooldownCacheKey($fp, $bucket), 1, $now->addSeconds($cooldownSec));
             }
 
             return;
@@ -461,26 +518,28 @@ class CfKeyPoolService
         $cache->put($this->statsLastUsedKey($fp), $now->toIso8601String(), $now->addDays(7));
     }
 
-    public function markRateLimited(PoolKey $key, string $message = 'HTTP 429 rate limited', ?int $retryAfterSeconds = null): void
+    public function markRateLimited(PoolKey $key, string $message = 'HTTP 429 rate limited', ?int $retryAfterSeconds = null, ?string $model = null): void
     {
         $seconds = max($retryAfterSeconds ?? (int) config('cloudflare.cooldown_seconds', 60), 5);
         $now = CarbonImmutable::now('UTC');
         $until = $now->addSeconds($seconds);
         $fp = $key->fingerprint();
         $cache = $this->cache();
+        $bucket = $key->isGroq() ? $this->normalizeGroqModelBucket($model) : '';
 
-        $cache->put($this->cooldownCacheKey($fp), 1, $until);
+        $cache->put($this->cooldownCacheKey($fp, $bucket), 1, $until);
         $this->recordFailureStats($cache, $fp, $now, '429');
     }
 
-    public function markExhausted(PoolKey $key, string $code = '4006', string $message = 'Daily free allocation exhausted'): void
+    public function markExhausted(PoolKey $key, string $code = '4006', string $message = 'Daily free allocation exhausted', ?string $model = null): void
     {
         $now = CarbonImmutable::now('UTC');
         $nextUtcReset = $now->addDay()->startOfDay();
         $fp = $key->fingerprint();
         $cache = $this->cache();
+        $bucket = $key->isGroq() ? $this->normalizeGroqModelBucket($model) : '';
 
-        $cache->put($this->exhaustedCacheKey($fp), 1, $nextUtcReset);
+        $cache->put($this->exhaustedCacheKey($fp, $bucket), 1, $nextUtcReset);
         $this->recordFailureStats($cache, $fp, $now, $code);
     }
 
@@ -501,7 +560,7 @@ class CfKeyPoolService
         $fp = $key->fingerprint();
         $cache = $this->cache();
 
-        $cache->put($this->cooldownCacheKey($fp), 1, $until);
+        $cache->put($this->globalCooldownCacheKey($fp), 1, $until);
         $this->recordFailureStats($cache, $fp, $now, $code);
     }
 
@@ -509,10 +568,20 @@ class CfKeyPoolService
     {
         $fp = $key->fingerprint();
         $cache = $this->cache();
-        $cache->forget($this->cooldownCacheKey($fp));
-        $cache->forget($this->exhaustedCacheKey($fp));
+        $utcDate = CarbonImmutable::now('UTC')->toDateString();
+
+        $cache->forget($this->globalCooldownCacheKey($fp));
         $cache->forget($this->disabledCacheKey($fp));
         $cache->forget($this->statsLastErrKey($fp));
+
+        $buckets = $key->isGroq()
+            ? array_values(array_unique(array_merge(['', 'gpt-oss-20b'], $this->trackedGroqBuckets($fp, $utcDate))))
+            : [''];
+
+        foreach ($buckets as $bucket) {
+            $cache->forget($this->cooldownCacheKey($fp, $bucket));
+            $cache->forget($this->exhaustedCacheKey($fp, $bucket));
+        }
     }
 
     public function resetAll(): int
@@ -577,24 +646,86 @@ class CfKeyPoolService
         return is_int($value) ? $value : $amount;
     }
 
+    private function normalizeGroqModelBucket(?string $model): string
+    {
+        $raw = strtolower(trim((string) $model));
+        if ($raw === '' || str_contains($raw, 'gpt-oss-120b') || $raw === 'default') {
+            return '';
+        }
+
+        if (str_contains($raw, 'gpt-oss-20b')) {
+            return 'gpt-oss-20b';
+        }
+
+        $clean = preg_replace('/[^a-z0-9\-_]+/', '_', $raw) ?? $raw;
+
+        return trim($clean, '_');
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function trackedGroqBuckets(string $fp, string $utcDate): array
+    {
+        $stored = $this->cache()->get($this->groqBucketsKey($fp, $utcDate));
+        $buckets = [''];
+        if (is_array($stored)) {
+            foreach ($stored as $b) {
+                if (is_string($b) && $b !== '' && ! in_array($b, $buckets, true)) {
+                    $buckets[] = $b;
+                }
+            }
+        }
+
+        return $buckets;
+    }
+
+    private function registerGroqBucket(string $fp, string $utcDate, string $bucket, CarbonImmutable $expiresAt): void
+    {
+        if ($bucket === '') {
+            return;
+        }
+
+        $cache = $this->cache();
+        $listKey = $this->groqBucketsKey($fp, $utcDate);
+        $stored = $cache->get($listKey);
+        $list = is_array($stored) ? $stored : [];
+
+        if (! in_array($bucket, $list, true)) {
+            $list[] = $bucket;
+            $cache->put($listKey, $list, $expiresAt);
+        }
+    }
+
+    private function groqBucketsKey(string $fp, string $utcDate): string
+    {
+        return "cf_pool:groq_buckets:{$fp}:{$utcDate}";
+    }
+
     private function neuronsCacheKey(string $fp, string $utcDate): string
     {
         return "cf_pool:neurons:{$fp}:{$utcDate}";
     }
 
-    private function groqUsedCacheKey(string $fp, string $utcDate): string
+    private function groqUsedCacheKey(string $fp, string $utcDate, string $bucket = ''): string
     {
-        return "cf_pool:groq_used:{$fp}:{$utcDate}";
+        $suffix = $bucket !== '' ? ":{$bucket}" : '';
+
+        return "cf_pool:groq_used:{$fp}{$suffix}:{$utcDate}";
     }
 
-    private function groqLimitCacheKey(string $fp, string $utcDate): string
+    private function groqLimitCacheKey(string $fp, string $utcDate, string $bucket = ''): string
     {
-        return "cf_pool:groq_limit:{$fp}:{$utcDate}";
+        $suffix = $bucket !== '' ? ":{$bucket}" : '';
+
+        return "cf_pool:groq_limit:{$fp}{$suffix}:{$utcDate}";
     }
 
-    private function groqTokensCacheKey(string $fp, string $utcDate): string
+    private function groqTokensCacheKey(string $fp, string $utcDate, string $bucket = ''): string
     {
-        return "cf_pool:groq_tokens:{$fp}:{$utcDate}";
+        $suffix = $bucket !== '' ? ":{$bucket}" : '';
+
+        return "cf_pool:groq_tokens:{$fp}{$suffix}:{$utcDate}";
     }
 
     private function cache(): CacheRepository
@@ -604,14 +735,23 @@ class CfKeyPoolService
         return $store ? Cache::store($store) : Cache::store();
     }
 
-    private function cooldownCacheKey(string $fp): string
+    private function globalCooldownCacheKey(string $fp): string
     {
-        return "cf_pool:cooldown:{$fp}";
+        return "cf_pool:cooldown_global:{$fp}";
     }
 
-    private function exhaustedCacheKey(string $fp): string
+    private function cooldownCacheKey(string $fp, string $bucket = ''): string
     {
-        return "cf_pool:exhausted:{$fp}";
+        $suffix = $bucket !== '' ? ":{$bucket}" : '';
+
+        return "cf_pool:cooldown:{$fp}{$suffix}";
+    }
+
+    private function exhaustedCacheKey(string $fp, string $bucket = ''): string
+    {
+        $suffix = $bucket !== '' ? ":{$bucket}" : '';
+
+        return "cf_pool:exhausted:{$fp}{$suffix}";
     }
 
     private function disabledCacheKey(string $fp): string

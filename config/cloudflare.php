@@ -71,6 +71,14 @@ return [
 
     'groq_default_model' => env('GROQ_DEFAULT_MODEL', 'openai/gpt-oss-120b'),
 
+    'system1_model' => env('CF_AI_SYSTEM1_MODEL', '@cf/openai/gpt-oss-20b'),
+
+    'groq_system1_model' => env('GROQ_SYSTEM1_MODEL', 'openai/gpt-oss-20b'),
+
+    'adaptive_model_routing_enabled' => filter_var(env('CF_AI_ADAPTIVE_MODEL_ROUTING_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'repair_use_system1' => filter_var(env('CF_AI_REPAIR_USE_SYSTEM1', true), FILTER_VALIDATE_BOOL),
+
     'model_aliases' => [
         'default' => '@cf/openai/gpt-oss-120b',
         'gpt-oss-120b' => '@cf/openai/gpt-oss-120b',
