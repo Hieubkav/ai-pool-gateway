@@ -6,13 +6,15 @@
                 <button type="button" class="seg-btn" data-sim-subtab="behavior" aria-pressed="true" onclick="simSwitchSubtab('behavior')">Cấu hình AI</button>
                 <button type="button" class="seg-btn" data-sim-subtab="knowledge" aria-pressed="false" onclick="simSwitchSubtab('knowledge')">KB &amp; Q&amp;A</button>
             </div>
-            <div class="actions">
-                <div class="seg-group" role="group" aria-label="Mẫu ngành hàng">
-                    <button type="button" class="seg-btn" data-sim-preset="satek" aria-pressed="true" onclick="simApplyPreset('satek')">Satek</button>
-                    <button type="button" class="seg-btn" data-sim-preset="dental" aria-pressed="false" onclick="simApplyPreset('dental')">Nha khoa</button>
-                    <button type="button" class="seg-btn" data-sim-preset="realestate" aria-pressed="false" onclick="simApplyPreset('realestate')">BĐS</button>
-                </div>
-                <button type="button" class="btn btn-secondary btn-sm" onclick="simCopyConfigJson(this)">Copy JSON</button>
+            <button type="button" class="btn btn-secondary btn-sm" style="flex-shrink:0" onclick="simCopyConfigJson(this)">Copy JSON</button>
+        </div>
+
+        <div class="sim-quick-bar" style="justify-content:space-between;align-items:center;">
+            <span style="font-size:12px;font-weight:600;color:var(--grey-500);white-space:nowrap;">Mẫu nhanh</span>
+            <div style="display:flex;align-items:center;gap:6px;">
+                <button type="button" class="sim-chip" data-sim-preset="satek" aria-pressed="true" onclick="simApplyPreset('satek')">Satek + KM</button>
+                <button type="button" class="sim-chip" data-sim-preset="dental" aria-pressed="false" onclick="simApplyPreset('dental')">Nha khoa</button>
+                <button type="button" class="sim-chip" data-sim-preset="realestate" aria-pressed="false" onclick="simApplyPreset('realestate')">BĐS</button>
             </div>
         </div>
 

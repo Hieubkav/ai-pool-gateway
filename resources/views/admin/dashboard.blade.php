@@ -513,6 +513,7 @@
             font-weight: 600;
             padding: 5px 10px;
             border-radius: var(--radius-sm);
+            white-space: nowrap;
             cursor: pointer;
         }
         .seg-btn[aria-pressed="true"] {
@@ -898,6 +899,7 @@
             margin-bottom: 4px;
         }
 
+        [hidden] { display: none !important; }
         [data-tab-panel][hidden] { display: none !important; }
 
         /* FE Simulator Tab (Equal-height 2-col workbench, RUI-035, RUI-038, RUI-043) */
@@ -913,9 +915,9 @@
         .sim-pane {
             display: flex;
             flex-direction: column;
-            height: calc(100vh - 136px);
-            min-height: 540px;
-            max-height: 700px;
+            height: calc(100vh - 148px);
+            min-height: 520px;
+            max-height: 680px;
         }
         @media (max-width: 1020px) {
             .sim-pane { height: auto; min-height: 0; max-height: none; }
@@ -985,7 +987,8 @@
             cursor: pointer;
             transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
         }
-        .sim-chip:hover {
+        .sim-chip:hover,
+        .sim-chip[aria-pressed="true"] {
             border-color: var(--primary-500);
             color: var(--primary-700);
             background: var(--primary-100);
