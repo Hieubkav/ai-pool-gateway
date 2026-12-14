@@ -372,7 +372,7 @@ class LeadAndSummaryExtractor
     {
         // Strip conversational trailing fillers & clauses WITHOUT ever slicing real names like "Cần" or "Nha"
         $clean = preg_replace(
-            '/(?:\s+\b(?:và|với)\s+(?:sđt|sdt|số|điện\s+thoại|email|mail|zalo|đang|cần|muốn)\b|\s+\b(?:mà|đó|đấy|kìa|chứ|ơi|nhé|nha|ạ|nhá|ad|shop|bạn|nhắn|hỏi|tư\s+vấn|sđt|sdt|điện\s+thoại)\b|\s+\b(?:cần|muốn|đang)\s+(?:tư\s+vấn|hỏi|làm|mua|thuê|hỗ\s+trợ|báo\s+giá|xem|đăng\s+ký|tìm|dùng|cần|muốn)\b|\s+\bsố\s*(?:điện\s+thoại|đt|dt|\d)).*$/ui',
+            '/(?:\s+\b(?:mới\s+đúng|đúng\s+hơn|nhầm)\b|\s+\b(?:và|với)\s+(?:sđt|sdt|số|điện\s+thoại|email|mail|zalo|đang|cần|muốn)\b|\s+\b(?:mà|đó|đấy|kìa|chứ|ơi|nhé|nha|ạ|nhá|ad|shop|bạn|nhắn|hỏi|tư\s+vấn|sđt|sdt|điện\s+thoại)\b|\s+\b(?:cần|muốn|đang)\s+(?:tư\s+vấn|hỏi|làm|mua|thuê|hỗ\s+trợ|báo\s+giá|xem|đăng\s+ký|tìm|dùng|cần|muốn)\b|\s+\bsố\s*(?:điện\s+thoại|đt|dt|\d)).*$/ui',
             '',
             trim($raw)
         ) ?? $raw;

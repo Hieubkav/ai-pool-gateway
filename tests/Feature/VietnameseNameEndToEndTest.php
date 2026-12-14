@@ -285,5 +285,8 @@ class VietnameseNameEndToEndTest extends TestCase
         $repairText = (string) $repair['messages'][count($repair['messages']) - 1]['content'];
         $this->assertStringContainsString('CRITICAL LANGUAGE VIOLATION', $repairText);
         $this->assertStringNotContainsString('KIỂM ĐỊNH CHỐNG BỊA', $repairText);
+
+        // 7. Correction phrase "À nhầm, mình tên Tuấn mới đúng..." MUST extract "Tuấn" cleanly
+        $this->assertSame('Tuấn', $lead->extractName('À nhầm, mình tên Tuấn mới đúng, tư vấn hosting giúp mình'));
     }
 }

@@ -644,8 +644,9 @@ class SatekFastRouterService
 
         if ($isEn) {
             $name = ! empty($ctx['effective_name']) ? ' '.$ctx['effective_name'] : '';
+            $enRole = preg_match('/[^\x20-\x7E]/', $role) ? 'your AI Consultant' : "**{$role}**";
 
-            return "Hello{$name}! I am **{$role}**. How can I help you with our products or services today?";
+            return "Hello{$name}! I am {$enRole}. How can I help you with our products or services today?";
         }
 
         $bot = $this->capitalizeUtf8((string) ($parsed['bot_pronoun'] ?? 'mình'));
