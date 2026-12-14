@@ -63,6 +63,10 @@ class SatekChatGuardService
             ? (preg_replace('/\D+/u', '', (string) $parsed['system_prompt']) ?? '')
             : '';
 
+        if ($knownName === null && $previousSummary !== null && $previousSummary !== '') {
+            $knownName = $this->lead->extractCustomerNameFromSummary($previousSummary);
+        }
+
         if ($knownPhone === null && $previousSummary !== null && $previousSummary !== '') {
             $knownPhone = $this->lead->extractCustomerPhoneFromSummary($previousSummary, $systemPromptDigits);
         }
@@ -213,6 +217,13 @@ class SatekChatGuardService
                 $decoded['reply'] = $reply;
                 $changed = true;
             }
+        }
+
+        $selfRecallReply = $this->repairSelfLeadRecallReply($reply, $ctx);
+        if ($selfRecallReply !== $reply) {
+            $reply = $selfRecallReply;
+            $decoded['reply'] = $reply;
+            $changed = true;
         }
 
         $withoutBait = $this->stripCliffhangerBait($reply);
@@ -459,9 +470,11 @@ class SatekChatGuardService
         $name = $ctx['effective_name'] ?? null;
 
         if ($phone !== null && $name !== null) {
-            $rules[] = "- KHÁCH HÀNG ĐÃ CUNG CẤP ĐỦ THÔNG TIN: Họ tên = \"{$name}\", SĐT = \"{$phone}\". Xưng hô tự nhiên kèm tên \"{$name}\"; TUYỆT ĐỐI KHÔNG xin lại Họ tên/SĐT/Email.";
+            $rules[] = "- KHÁCH HÀNG ĐÃ CUNG CẤP ĐỦ THÔNG TIN: Họ tên = \"{$name}\", SĐT = \"{$phone}\". Hãy xưng hô có tên \"{$name}\" (ưu tiên \"Anh/Chị {$name}\" hoặc gọi kèm tên \"{$name}\", tránh gọi \"Bạn\" trống không; ưu tiên hơn tóm tắt/lịch sử cũ) và TUYỆT ĐỐI KHÔNG xin lại Họ tên/SĐT/Email. Nếu khách hỏi tên/SĐT mình là gì, trả lời thẳng chính xác \"{$name}\" / \"{$phone}\".";
+        } elseif ($name !== null) {
+            $rules[] = "- KHÁCH HÀNG ĐÃ CUNG CẤP HỌ TÊN: \"{$name}\". Hãy xưng hô tự nhiên kèm tên \"{$name}\" (ưu tiên \"Anh/Chị {$name}\"); nếu khách hỏi tên mình là gì hoặc nhờ kiểm tra lại, trả lời thẳng là \"{$name}\" (ưu tiên cao hơn tóm tắt/lịch sử cũ, TUYỆT ĐỐI KHÔNG nói chưa có tên).";
         } elseif ($phone !== null) {
-            $rules[] = "- KHÁCH HÀNG ĐÃ CUNG CẤP SỐ ĐIỆN THOẠI: \"{$phone}\". TUYỆT ĐỐI KHÔNG xin lại SĐT/Email; xác nhận đã lưu SĐT {$phone} nếu khách nhắc.";
+            $rules[] = "- KHÁCH HÀNG ĐÃ CUNG CẤP SỐ ĐIỆN THOẠI: \"{$phone}\". TUYỆT ĐỐI KHÔNG xin lại SĐT/Email; nếu khách hỏi lại hoặc nhắc SĐT, xác nhận chính xác \"{$phone}\" (ưu tiên cao hơn tóm tắt/lịch sử cũ).";
         }
 
         if (($ctx['language'] ?? 'vi') === 'en') {
@@ -538,6 +551,52 @@ class SatekChatGuardService
         $hasEnContact = (bool) preg_match('/(?:phone(?:\s+number)?|email|contact(?:\s+info|\s+details)?|full\s+name)/ui', $plain);
 
         return $hasEnTrigger && $hasEnContact;
+    }
+
+    private function repairSelfLeadRecallReply(string $reply, array $ctx): string
+    {
+        $latest = trim((string) ($ctx['latest_user_message'] ?? ''));
+        $name = ! empty($ctx['effective_name']) ? (string) $ctx['effective_name'] : null;
+        $phone = ! empty($ctx['effective_phone']) ? (string) $ctx['effective_phone'] : null;
+
+        if ($latest === '' || ($name === null && $phone === null)) {
+            return $reply;
+        }
+
+        $asksName = (bool) preg_match('/(?:(?:tôi|mình|em)\s+tên\s+(?:là\s+)?gì|tên\s+(?:của\s+)?(?:tôi|mình|em)\s+(?:là\s+)?gì|(?:nhớ|biết)\s+tên\s+(?:tôi|mình|em)|kiểm\s+tra\s+lại|what(?:\'s|\s+is)\s+my\s+name)/ui', $latest);
+        $asksPhone = (bool) preg_match('/(?:số\s+(?:điện\s+thoại|đt|dt)\s+(?:của\s+)?(?:tôi|mình|em)\s+(?:là\s+)?gì|(?:nhớ|biết|lưu)\s+(?:sđt|số\s+điện\s+thoại)|what(?:\'s|\s+is)\s+my\s+phone)/ui', $latest);
+
+        if (! $asksName && ! $asksPhone) {
+            return $reply;
+        }
+
+        $botDenied = (bool) preg_match('/(?:chưa\s+có\s+thông\s+tin|chưa\s+cung\s+cấp|không\s+có\s+thông\s+tin|hiện\s+tại.*(?:chưa|không)\s+(?:lưu|biết)|don\'t\s+have\s+your)/ui', $reply);
+        if (! $botDenied) {
+            return $reply;
+        }
+
+        $isEn = ($ctx['language'] ?? 'vi') === 'en';
+        if ($isEn) {
+            $parts = [];
+            if ($name !== null) {
+                $parts[] = "your name is **{$name}**";
+            }
+            if ($phone !== null) {
+                $parts[] = "your phone number is **{$phone}**";
+            }
+
+            return 'Our system has saved your details: '.implode(' and ', $parts).'. How can I assist you next?';
+        }
+
+        $parts = [];
+        if ($name !== null) {
+            $parts[] = "tên của anh/chị là **{$name}**";
+        }
+        if ($phone !== null) {
+            $parts[] = "SĐT **{$phone}**";
+        }
+
+        return 'Hệ thống vẫn đang lưu đầy đủ thông tin: '.implode(', ', $parts).' ạ. Anh/chị cần em tư vấn thêm về dịch vụ nào ạ?';
     }
 
     private function ensureLeadInSummary(?string $summary, ?string $name, ?string $phone): ?string

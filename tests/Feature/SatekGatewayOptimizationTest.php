@@ -722,4 +722,134 @@ EOT;
         $this->assertSame('openai/gpt-oss-120b', $recorded[1][0]->data()['model']);
         $this->assertSame('high', $recorded[1][0]->data()['reasoning_effort']);
     }
+
+    public function test_55turn_preference_lock_name_only_recall_repair_and_faq_cache_exclusion(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.env_keys' => [
+                ['provider' => 'groq', 'name' => 'GROQ1', 'account_id' => 'groq', 'api_token' => 'gsk_test_55turns'],
+            ],
+            'cloudflare.adaptive_model_routing_enabled' => true,
+        ]);
+
+        // 1. 55-turn stress simulation where Turn 1 was greeting ("Alo"), Turn 2 introduced "thích web màu đỏ",
+        //    Turn 4 merged it with Hosting (>= 60% overlap), followed by 51 distinct topic turns.
+        $lead = app(\App\Services\Nlp\LeadAndSummaryExtractor::class);
+        $summary = (string) $lead->buildSummary(
+            previousSummary: null,
+            knownName: 'Hoàng',
+            knownPhone: null,
+            extractedName: null,
+            extractedPhone: null,
+            latestUserMessage: 'Alo',
+            replyTopic: 'Chào hỏi khách hàng',
+        );
+        $summary = (string) $lead->mergeCumulativeSummary(
+            previousSummary: $summary,
+            modelSummary: 'Khách Hoàng thích làm website màu đỏ.',
+            name: 'Hoàng',
+            phone: null,
+        );
+        // Simulate Turn 4 merging Turn 2 anchor into a broader sentence (`overlap >= 60%`)
+        $summary = (string) $lead->mergeCumulativeSummary(
+            previousSummary: $summary,
+            modelSummary: 'Khách thích làm website màu đỏ, hỏi gói Business 1 giá 69k.',
+            name: 'Hoàng',
+            phone: null,
+        );
+        $topics = ['VPS Premium', 'Tên miền .com.vn', 'Email Start 1', 'SSL Let\'s Encrypt', 'Landing Page 900k', 'Thuê Web2', 'Google Ads', 'Backup tuần'];
+        for ($turn = 5; $turn <= 55; $turn++) {
+            $topic = $topics[$turn % count($topics)]." lượt #{$turn}";
+            if ($turn % 4 === 0) {
+                $summary = (string) $lead->buildSummary(
+                    previousSummary: $summary,
+                    knownName: 'Hoàng',
+                    knownPhone: null,
+                    extractedName: null,
+                    extractedPhone: null,
+                    latestUserMessage: "Tư vấn chi tiết về {$topic}?",
+                    replyTopic: $topic,
+                );
+            } else {
+                $summary = (string) $lead->mergeCumulativeSummary(
+                    previousSummary: $summary,
+                    modelSummary: "Đã tư vấn {$topic} theo bảng giá.",
+                    name: 'Hoàng',
+                    phone: null,
+                );
+            }
+        }
+
+        $this->assertStringContainsString('màu đỏ', $summary);
+
+        // 2. Analyze recovers customer name from `[KH: Hoàng]` even if caller omitted `knownName`,
+        //    and FaqCache strictly refuses personal state queries ("Tôi tên gì", "Tôi thích màu gì", "Kiểm tra lại").
+        $guard = app(\App\Services\Satek\SatekChatGuardService::class);
+        $faqCache = app(\App\Services\Satek\SatekFaqCacheService::class);
+
+        $analyzedFromSummary = $guard->analyze([
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(summary: '[KH: Hoàng] Khách thích web màu đỏ')],
+                ['role' => 'user', 'content' => 'Tôi thích màu gì?'],
+            ],
+        ]);
+        $this->assertSame('Hoàng', $analyzedFromSummary['effective_name']);
+
+        foreach (['Tôi tên gì?', 'Số điện thoại của tôi là gì?', 'Tôi thích màu gì?', 'Kiểm tra lại'] as $personalQ) {
+            $qCtx = $guard->analyze([
+                'messages' => [
+                    ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(name: 'Hoàng', summary: $summary)],
+                    ['role' => 'user', 'content' => $personalQ],
+                ],
+            ]);
+            $this->assertFalse($faqCache->isCacheableQuestion($qCtx, []), "Expected uncacheable personal query: {$personalQ}");
+        }
+
+        // 3. Reproduces real prod log #1023: `# THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT` has `- Tên khách hàng: Hoàng` (no phone),
+        //    stale history/summary claims "chưa có thông tin", LLM wrongly echoes denial, and guard repairs reply with "Hoàng".
+        Http::fake([
+            'https://api.groq.com/openai/v1/chat/completions' => Http::response([
+                'id' => 'chatcmpl-recall-hoang',
+                'object' => 'chat.completion',
+                'created' => time(),
+                'model' => 'openai/gpt-oss-20b',
+                'choices' => [[
+                    'index' => 0,
+                    'message' => [
+                        'role' => 'assistant',
+                        'content' => json_encode([
+                            'name' => null,
+                            'phone' => null,
+                            'summary' => 'Khách hỏi lại tên; trước đó chưa có tên.',
+                            'reply' => '**Xin lỗi, hiện tại hệ thống chưa có thông tin tên của anh/chị.**',
+                        ], JSON_UNESCAPED_UNICODE),
+                    ],
+                    'finish_reason' => 'stop',
+                ]],
+                'usage' => ['prompt_tokens' => 400, 'completion_tokens' => 40, 'total_tokens' => 440],
+            ], 200),
+            '*/ai/run/@cf/baai/bge-reranker-base' => Http::response(['result' => ['response' => []], 'success' => true], 200),
+        ]);
+
+        $kb = "<file name=\"satek.txt\">\nBusiness 1 Hosting NVMe giá 69.000đ/tháng.\n</file>";
+        $res = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekResponseFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(name: 'Hoàng', summary: 'Khách chưa cung cấp thông tin cá nhân.', kbContent: $kb)],
+                ['role' => 'user', 'content' => 'Tôi tên gì'],
+                ['role' => 'assistant', 'content' => 'Xin lỗi, hiện tại tôi chưa có thông tin tên của anh/chị.'],
+                ['role' => 'user', 'content' => 'Kiểm tra lại'],
+            ],
+        ])->assertOk();
+
+        $decoded = json_decode((string) $res->json('choices.0.message.content'), true);
+        $this->assertStringContainsString('Hoàng', (string) ($decoded['reply'] ?? ''));
+        $this->assertStringNotContainsString('chưa có thông tin tên', mb_strtolower((string) ($decoded['reply'] ?? ''), 'UTF-8'));
+
+        $sentSys = (string) (Http::recorded()[0][0]->data()['messages'][0]['content'] ?? '');
+        $this->assertStringContainsString('KHÁCH HÀNG ĐÃ CUNG CẤP HỌ TÊN: "Hoàng"', $sentSys);
+    }
 }

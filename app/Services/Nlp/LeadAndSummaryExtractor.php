@@ -315,6 +315,27 @@ class LeadAndSummaryExtractor
     }
 
     /**
+     * Extract a customer name from canonical rolling summary lead tags (`[KH: Name ...]` or `Khách: Name ...`).
+     */
+    public function extractCustomerNameFromSummary(string $summary): ?string
+    {
+        if (trim($summary) === '') {
+            return null;
+        }
+
+        if (preg_match('/^\[KH:\s*([^\-\]\r\n]+?)(?:\s*-\s*[^\]]+)?\]/u', trim($summary), $m)
+            || preg_match('/^Khách(?:\s+hàng)?:\s*([^\-\|\r\n]+?)(?:\s*-\s*[^|\r\n]+)?(?:\s*\||$)/u', trim($summary), $m)) {
+            $candidate = trim((string) $m[1]);
+            $sanitized = $this->sanitizeNameCandidate($candidate);
+            if ($sanitized !== null) {
+                return $sanitized;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Extract a customer phone from rolling summary while skipping any known company/KB phone digits.
      */
     public function extractCustomerPhoneFromSummary(string $summary, string $excludedCompanyDigits = ''): ?string
@@ -425,13 +446,14 @@ class LeadAndSummaryExtractor
         $prevParts = $this->extractSummarySegments($prev);
         $currClean = trim((string) preg_replace('/^\[KH:[^\]]+\]\s*/u', '', $curr));
         $currClean = trim((string) preg_replace('/^Khách(?:\s+hàng)?:\s*[^|]+\|\s*/u', '', $currClean));
-        if (preg_match('/^Trước đó không có thông tin/ui', $currClean)) {
+        if ($this->isNoiseOrStaleDisavowalSegment($currClean, $name !== null && $name !== '', $phone !== null && $phone !== '')) {
             $currClean = '';
         }
         $currTokens = $currClean !== '' ? array_flip($this->text->tokenize($currClean, false)) : [];
 
         $preserved = [];
-        foreach ($prevParts as $seg) {
+        $anchorCoveredByCurr = false;
+        foreach ($prevParts as $idx => $seg) {
             if ($currClean === '') {
                 $preserved[] = $seg;
                 continue;
@@ -451,6 +473,8 @@ class LeadAndSummaryExtractor
 
             if (($overlap / count($segTokens)) < 0.60) {
                 $preserved[] = $seg;
+            } elseif ($idx === 0) {
+                $anchorCoveredByCurr = true;
             }
         }
 
@@ -459,22 +483,27 @@ class LeadAndSummaryExtractor
         }
 
         if ($currClean !== '') {
-            $preserved[] = $currClean;
+            if ($anchorCoveredByCurr) {
+                // Keep merged anchor at index 0 so durable customer preferences never drift to the droppable tail over 50+ turns
+                array_unshift($preserved, mb_substr($currClean, 0, 240, 'UTF-8'));
+            } else {
+                $preserved[] = $currClean;
+            }
         } else {
             $cleanQ = preg_replace('/\s+/u', ' ', trim($latestUserMessage)) ?? '';
-            if ($cleanQ !== '') {
+            if ($cleanQ !== '' && ! preg_match('/^(?:alo+|xin\s+chào|chào|hello|hi|cảm\s+ơn|ok|kiểm\s+tra\s+lại)\b/ui', $cleanQ)) {
                 $preserved[] = 'Hỏi mới: '.mb_substr($cleanQ, 0, 90, 'UTF-8');
-            } elseif ($replyTopic !== '') {
+            } elseif ($replyTopic !== '' && ! preg_match('/^(?:Chào hỏi khách hàng|Cảm ơn \/ Kết thúc trao đổi|Ghi nhận thông tin liên hệ)$/u', $replyTopic)) {
                 $preserved[] = mb_substr($replyTopic, 0, 90, 'UTF-8');
             }
         }
 
-        $compacted = $this->compactAnchoredSegments($preserved, 5, 560);
+        $compacted = $this->compactAnchoredSegments($preserved, 5, 600);
         if ($compacted === []) {
             return $curr !== '' ? $curr : $prev;
         }
 
-        return mb_substr(implode(' | ', $compacted), 0, 560, 'UTF-8');
+        return mb_substr(implode(' | ', $compacted), 0, 600, 'UTF-8');
     }
 
     /**
@@ -488,22 +517,51 @@ class LeadAndSummaryExtractor
         $cleaned = preg_replace('/^Khách(?:\s+hàng)?:\s*[^|]+\|\s*/u', '', $cleaned) ?? $cleaned;
         $parts = preg_split('/\s*\|\s*/u', $cleaned) ?: [];
         $out = [];
+        $preferences = [];
 
         foreach ($parts as $p) {
             $p = trim(preg_replace('/^(?:Lịch sử|Trước đó|Nhu cầu mới nhất|Đã phản hồi|Hỏi(?:\s+mới)?):\s*/ui', '', trim($p)) ?? '');
-            if (
-                $p === ''
-                || preg_match('/^(?:Yêu cầu|Xin)\s+(?:thông tin\s+)?liên hệ(?:\s+để\s+báo giá)?\.?$/ui', $p)
-                || preg_match('/^Trước đó không có thông tin/ui', $p)
-            ) {
+            if ($p === '' || $this->isNoiseOrStaleDisavowalSegment($p, false, false)) {
                 continue;
             }
+
+            $isPreferenceAnchor = (bool) preg_match('/(?:thích\s+(?:web(?:site)?\s+)?màu|tông\s+màu|màu\s+(?:đỏ|xanh|vàng|trắng|đen|cam|tím|hồng|nâu|xám)|ngân\s+sách\s+[\d.,]+)/ui', $p);
+            if ($isPreferenceAnchor) {
+                if (! in_array($p, $preferences, true)) {
+                    $preferences[] = $p;
+                }
+                continue;
+            }
+
             if (! in_array($p, $out, true)) {
                 $out[] = $p;
             }
         }
 
-        return $out;
+        return array_values(array_unique(array_merge($preferences, $out)));
+    }
+
+    private function isNoiseOrStaleDisavowalSegment(string $segment, bool $hasKnownName, bool $hasKnownPhone): bool
+    {
+        if ($segment === '') {
+            return true;
+        }
+
+        if (preg_match('/^(?:Yêu cầu|Xin)\s+(?:thông tin\s+)?liên hệ(?:\s+để\s+báo giá)?\.?$/ui', $segment)
+            || preg_match('/^Trước đó không có thông tin/ui', $segment)
+            || preg_match('/^(?:Alo+|Chào hỏi khách hàng|Cảm ơn \/ Kết thúc trao đổi|Ghi nhận thông tin liên hệ)$/ui', $segment)) {
+            return true;
+        }
+
+        if ($hasKnownName && preg_match('/(?:chưa\s+(?:cung\s+cấp|có)(?:\s+thông\s+tin)?\s+(?:tên|họ\s+tên|thông\s+tin\s+cá\s+nhân)|hiện\s+chưa\s+có\s+tên)/ui', $segment)) {
+            return true;
+        }
+
+        if ($hasKnownPhone && preg_match('/(?:chưa\s+(?:cung\s+cấp|có)(?:\s+thông\s+tin)?\s+(?:sđt|số\s+điện\s+thoại)|hiện\s+chưa\s+có\s+số)/ui', $segment)) {
+            return true;
+        }
+
+        return false;
     }
 
     /**
