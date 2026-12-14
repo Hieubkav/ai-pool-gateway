@@ -606,7 +606,8 @@ EOT;
 
         $this->assertCount(1, $capturedPrompts);
         $this->assertStringContainsString('Giảm giá 20% gói Thiết kế Website', $capturedPrompts[0]);
-        $this->assertStringContainsString('TÔN TRỌNG CẤU HÌNH & XÃ GIAO TỰ NHIÊN', $capturedPrompts[0]);
+        $this->assertStringContainsString('TÔN TRỌNG CẤU HÌNH FE & XÃ GIAO TỰ NHIÊN', $capturedPrompts[0]);
+        $this->assertStringNotContainsString('dẫn sang chương trình khuyến mãi', $capturedPrompts[0]);
 
         // 2. Greeting "Chào shop" when FE has custom promo greeting guidance -> yields to LLM instead of generic fast-greeting!
         $this->postJson('/api/v1/chat/completions', [
@@ -619,6 +620,127 @@ EOT;
         ])->assertOk()->assertHeader('X-CF-Pool-Key', 'cf-promo-1');
 
         $this->assertCount(2, $capturedPrompts);
+    }
+
+    public function test_followup_question_anchors_on_previous_assistant_reply_and_respects_non_promo_fe_config(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.cloud_rag_min_tokens' => 400,
+            'cloudflare.cloud_rag_max_chunks' => 2,
+            'cloudflare.dense_rag_enabled' => false,
+            'cloudflare.rag_reranker_enabled' => false,
+            'cloudflare.faq_cache_enabled' => false,
+            'cloudflare.env_keys' => [
+                ['name' => 'cf-ctx-1', 'account_id' => '99999999999999999999999999999999', 'api_token' => 'cf-secret-ctx'],
+            ],
+        ]);
+
+        $filler = str_repeat('Tài liệu sản phẩm chi tiết hỗ trợ khách hàng doanh nghiệp ổn định. ', 16);
+        $kb = <<<EOT
+<file name="01_Email_Start.txt">
+## Email doanh nghiệp
+Email Start 1: 19.000đ/tháng (3 năm) – 3 tài khoản, 5 GB. {$filler}
+</file>
+<file name="02_Gioi_Thieu_Dich_Vu.txt">
+## Giới thiệu dịch vụ chính
+Satek cung cấp hệ sinh thái Hosting NVMe, Email doanh nghiệp, Thiết kế Website và Tên miền chuyên nghiệp. {$filler}
+</file>
+<file name="03_Shared_Hosting_Promo.txt">
+## Shared Web Hosting NVMe
+Shared Web Hosting NVMe: đăng ký 1 năm giảm 30% (số lượng có hạn). {$filler}
+</file>
+<file name="04_Thue_Web_Promo.txt">
+## Thuê Website Web0-Web3
+Thuê Website (Web0-Web3): trả 3 năm giảm 30% hoặc tặng 12 tháng sử dụng. {$filler}
+</file>
+EOT;
+
+        $neutralFeSystem = <<<EOT
+# VAI TRÒ VÀ ĐỊNH DANH
+Bạn là: Chuyên viên tư vấn sản phẩm & giải pháp Satek.
+Cách xưng hô với khách hàng: Em - Anh/Chị.
+
+# QUY TẮC VÀ ĐỊNH DẠNG PHẢN HỒI
+- Hướng dẫn cụ thể: Tư vấn kỹ thuật trung lập, giải đáp đúng nhu cầu khách hỏi, không ép mua hàng.
+
+# KHO KIẾN THỨC NGUỒN
+<knowledge_base>
+{$kb}
+</knowledge_base>
+EOT;
+
+        $capturedPrompts = [];
+        $capturedRerankQueries = [];
+
+        Http::fake(function (Request $request) use (&$capturedPrompts, &$capturedRerankQueries) {
+            if (str_contains($request->url(), '/ai/run/@cf/baai/bge-reranker-base')) {
+                $capturedRerankQueries[] = (string) ($request->data()['query'] ?? '');
+                $contexts = $request->data()['contexts'] ?? [];
+                $scores = [];
+                foreach ($contexts as $idx => $txt) {
+                    $s = str_contains((string) $txt, '30%') || str_contains((string) $txt, 'Promo') ? 0.88 : 0.15;
+                    $scores[] = ['id' => $idx, 'score' => $s];
+                }
+
+                return Http::response(['result' => ['response' => $scores], 'success' => true], 200);
+            }
+
+            $capturedPrompts[] = (string) ($request->data()['messages'][0]['content'] ?? '');
+
+            return Http::response([
+                'id' => 'chatcmpl-ctx',
+                'object' => 'chat.completion',
+                'created' => time(),
+                'model' => '@cf/openai/gpt-oss-120b',
+                'choices' => [[
+                    'index' => 0,
+                    'message' => ['role' => 'assistant', 'content' => json_encode([
+                        'name' => null,
+                        'phone' => null,
+                        'summary' => 'Tư vấn gói giảm 30%.',
+                        'reply' => 'Dạ hiện có 2 gói áp dụng giảm 30%: Shared Web Hosting NVMe (đăng ký 1 năm giảm 30%) và Thuê Website Web0-Web3 (trả 3 năm giảm 30% hoặc tặng 12 tháng) ạ.',
+                    ], JSON_UNESCAPED_UNICODE)],
+                    'finish_reason' => 'stop',
+                ]],
+                'usage' => ['prompt_tokens' => 420, 'completion_tokens' => 45, 'total_tokens' => 465],
+            ], 200);
+        });
+
+        // 1. Neutral FE config (no promo in guidance) + casual query -> Pool MUST NOT force promo, serves overview first!
+        $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $neutralFeSystem],
+                ['role' => 'user', 'content' => 'Hôm nay có gì vui'],
+            ],
+        ])->assertOk();
+
+        $this->assertStringContainsString('02_Gioi_Thieu_Dich_Vu.txt', $capturedPrompts[0]);
+        $this->assertStringContainsString('KHÔNG tự ý ép bán hàng hay ép nói khuyến mãi', $capturedPrompts[0]);
+
+        // 2. Multi-turn follow-up: Bot just mentioned "giảm tới 30%" -> User asks "Gói nào dị" -> RAG MUST pull the 30% chunks!
+        $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $neutralFeSystem],
+                ['role' => 'user', 'content' => 'Hôm nay có gì vui'],
+                ['role' => 'assistant', 'content' => json_encode([
+                    'reply' => 'Hôm nay Satek có chương trình khuyến mãi giảm tới 30% cho một số gói dịch vụ, anh/chị quan tâm gói nào ạ?',
+                    'name' => null,
+                    'phone' => null,
+                    'summary' => 'Nhắc ưu đãi 30%.',
+                ], JSON_UNESCAPED_UNICODE)],
+                ['role' => 'user', 'content' => 'Gói nào dị'],
+            ],
+        ])->assertOk();
+
+        $this->assertStringContainsString('03_Shared_Hosting_Promo.txt', $capturedPrompts[1]);
+        $this->assertStringContainsString('04_Thue_Web_Promo.txt', $capturedPrompts[1]);
+        $this->assertStringContainsString('30%', end($capturedRerankQueries) ?: '');
     }
 
     public function test_faq_cache_promotes_paraphrased_gray_zone_question_via_reranker(): void

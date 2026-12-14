@@ -73,7 +73,10 @@ class SatekFastRouterService
         $historyCount = is_array($parsed['history_user_messages'] ?? null)
             ? count($parsed['history_user_messages'])
             : 1;
-        $isFollowUp = $historyCount > 1 && $this->isContextDependentFollowUp($latest);
+        $isFollowUp = $historyCount > 1 && (
+            $this->isContextDependentFollowUp($latest)
+            || (! $hasKbOverlap && mb_strlen($latest, 'UTF-8') <= 28)
+        );
 
         // Stage A: 0ms Pure-PHP Deterministic Fast-Paths (0 Neurons, 0 LLM tokens)
         $stageA = $this->tryDeterministicFastPath(
@@ -133,8 +136,13 @@ class SatekFastRouterService
             return $pass;
         }
 
-        // Preserves full Vietnamese diacritics in both query and contexts
-        $rerank = $this->reranker->rerank($latest, $batchContexts);
+        // Preserves full Vietnamese diacritics; for short follow-ups ("Gói nào dị") include the previous assistant reply
+        // so File-Level Pruning never drops the file containing what the bot just offered.
+        $lastAssistant = trim((string) ($parsed['last_assistant_message'] ?? ''));
+        $rerankQuery = ($isFollowUp && $lastAssistant !== '')
+            ? trim($latest.' '.mb_substr($lastAssistant, 0, 220, 'UTF-8'))
+            : $latest;
+        $rerank = $this->reranker->rerank($rerankQuery, $batchContexts);
         if ($rerank['results'] === []) {
             return $pass;
         }
@@ -620,7 +628,7 @@ class SatekFastRouterService
     private function isContextDependentFollowUp(string $text): bool
     {
         return (bool) preg_match(
-            '/(?:cái\s+đó|gói\s+(?:đó|này|kia)|thì\s+sao|tiếp\s+đi|nói\s+rõ\s+hơn|như\s+vậy|ở\s+trên|vừa\s+rồi|còn\s+gói\s+(?:rẻ|cao|khác|nào)|\bthat\s+one\b|\bthis\s+one\b|\bwhat\s+about\b)/ui',
+            '/(?:(?:cái|gói|loại|chỗ|mục|dịch\s+vụ)\s+(?:đó|này|kia|nào)|giảm\s+(?:ở\s+đâu|chỗ\s+nào|gói\s+nào)|chi\s+tiết\s+(?:hơn|đi|xem|nào)|cụ\s+thể\s+(?:hơn|đi|là\s+gì)|thì\s+sao|tiếp\s+đi|nói\s+rõ\s+hơn|như\s+vậy|ở\s+trên|vừa\s+rồi|còn\s+gói\s+(?:rẻ|cao|khác|nào)|\bthat\s+one\b|\bthis\s+one\b|\bwhich\s+(?:one|plan|package)\b|\bwhat\s+about\b)/ui',
             $text
         );
     }

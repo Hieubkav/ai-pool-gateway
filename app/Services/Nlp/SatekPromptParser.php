@@ -24,6 +24,7 @@ class SatekPromptParser
      *     knowledge_chunks: list<array{source: string, title: string, content: string}>,
      *     is_satek_structured: bool,
      *     latest_user_message: string,
+     *     last_assistant_message: string,
      *     history_user_messages: list<string>,
      *     system_prompt: string
      * }
@@ -32,6 +33,8 @@ class SatekPromptParser
     {
         $systemParts = [];
         $userMessages = [];
+        $lastAssistantMessage = '';
+        $pendingAssistant = '';
 
         foreach ($messages as $message) {
             if (! is_array($message)) {
@@ -46,8 +49,11 @@ class SatekPromptParser
 
             if ($role === 'system' || $role === 'developer') {
                 $systemParts[] = $text;
+            } elseif ($role === 'assistant') {
+                $pendingAssistant = $this->unwrapAssistantReplyText($text);
             } elseif ($role === 'user') {
                 $userMessages[] = $text;
+                $lastAssistantMessage = $pendingAssistant;
             }
         }
 
@@ -105,9 +111,25 @@ class SatekPromptParser
             'knowledge_chunks' => $knowledgeChunks,
             'is_satek_structured' => $isStructured,
             'latest_user_message' => $latestUserMessage,
+            'last_assistant_message' => $lastAssistantMessage,
             'history_user_messages' => $userMessages,
             'system_prompt' => $systemPrompt,
         ];
+    }
+
+    private function unwrapAssistantReplyText(string $raw): string
+    {
+        $trimmed = trim($raw);
+        if ($trimmed === '' || ! str_starts_with($trimmed, '{')) {
+            return $trimmed;
+        }
+
+        $decoded = json_decode($trimmed, true);
+        if (is_array($decoded) && is_string($decoded['reply'] ?? null) && trim($decoded['reply']) !== '') {
+            return trim($decoded['reply']);
+        }
+
+        return $trimmed;
     }
 
     public function flattenContent(mixed $content): string

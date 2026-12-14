@@ -158,13 +158,16 @@ class SatekCloudRagService
             $qnaScoreHints
         );
 
+        $feWantsPromo = $this->feGuidanceMentionsPromo($ctx);
+
         [$selectedChunks, $retrievalMode, $prunedFiles] = $this->selectTopChunksHybrid(
             $query,
             $latestUserOnly !== '' ? $latestUserOnly : $query,
             $index,
             $maxChunks,
             $maxChars,
-            $fileScoreHints
+            $fileScoreHints,
+            $feWantsPromo
         );
 
         $newSystemPrompt = $systemPrompt;
@@ -332,6 +335,13 @@ class SatekCloudRagService
 
         $parts = [$latest];
 
+        // Critical for multi-turn follow-ups (e.g. Bot: "giảm tới 30%" -> User: "Gói nào dị"):
+        // include the immediately preceding assistant reply so RAG anchors on what the bot just offered!
+        $lastAssistant = trim((string) ($ctx['parsed']['last_assistant_message'] ?? ''));
+        if ($lastAssistant !== '') {
+            $parts[] = mb_substr($lastAssistant, 0, 240, 'UTF-8');
+        }
+
         if (count($history) > 1) {
             $prevUsers = array_slice($history, max(0, count($history) - 3), min(2, count($history) - 1));
             foreach (array_reverse($prevUsers) as $prev) {
@@ -343,7 +353,7 @@ class SatekCloudRagService
         }
 
         $summary = trim((string) ($ctx['previous_summary'] ?? ''));
-        if ($titleOwnerTokens === [] && $latestRare === [] && $summary !== '') {
+        if ($titleOwnerTokens === [] && $latestRare === [] && $lastAssistant === '' && $summary !== '') {
             $parts[] = mb_substr($summary, 0, 120, 'UTF-8');
         }
 
@@ -409,6 +419,7 @@ class SatekCloudRagService
         int $limit,
         int $maxChars,
         array $fileScoreHints = [],
+        bool $feWantsPromo = false,
     ): array {
         /** @var list<array{source: string, title: string, content: string}> $chunks */
         $chunks = $index['chunks'];
@@ -432,12 +443,14 @@ class SatekCloudRagService
         // Compute authoritative title-owner & rare-term anchors early so File-Level Pruning never drops dedicated service files
         $titleOwnerTerms = $this->extractTitleOwnerTokens($primaryUserQuery, $index);
         $rareTerms = $this->extractRareQueryTerms($primaryUserQuery, $idf, $vocab, max((int) $index['doc_count'], 1));
-        if ($titleOwnerTerms === [] && $rareTerms === [] && $query !== $primaryUserQuery) {
+        $isContextualFollowUp = $titleOwnerTerms === [] && $rareTerms === [] && $query !== $primaryUserQuery;
+        if ($isContextualFollowUp) {
             $titleOwnerTerms = $this->extractTitleOwnerTokens($query, $index);
             $rareTerms = $this->extractRareQueryTerms($query, $idf, $vocab, max((int) $index['doc_count'], 1));
         }
         $mustCoverTerms = array_values(array_unique(array_merge($titleOwnerTerms, $rareTerms)));
         $isMultiTopic = count($subQueries) >= 2 || count($mustCoverTerms) >= 2;
+        $queryPercents = $this->extractQueryPercents($query);
 
         // 0. File-Level Batch Pruning using Gatekeeper file_scores (reduces noise & BGE-M3 calls on large multi-file KBs)
         [$activeChunks, $activeTitles, $prunedFilesNote] = $this->applyFileLevelPruning(
@@ -515,6 +528,21 @@ class SatekCloudRagService
             }
         }
 
+        // Boost chunks explicitly matching a percentage mentioned in the query or immediate follow-up context (e.g. "30%")
+        $percentMatchedIds = [];
+        if ($queryPercents !== []) {
+            foreach ($activeChunks as $idx => $chunk) {
+                $blob = ($activeTitles[$idx] ?? '')."\n".($chunk['content'] ?? '');
+                foreach ($queryPercents as $pct) {
+                    if (preg_match('/(?<!\d)'.preg_quote($pct, '/').'\s*%/u', $blob) === 1) {
+                        $rrfScores[$idx] = ($rrfScores[$idx] ?? 0.0) + 0.030;
+                        $percentMatchedIds[] = $idx;
+                        break;
+                    }
+                }
+            }
+        }
+
         arsort($rrfScores);
         $orderedIds = array_keys($rrfScores);
 
@@ -532,7 +560,8 @@ class SatekCloudRagService
                 $candTexts[] = "[{$cTitle}]\n{$chunks[$cIdx]['content']}";
             }
 
-            $rerankQuery = $primaryUserQuery !== '' ? $primaryUserQuery : $query;
+            // Use contextual query for short follow-ups ("Gói nào dị") so cross-encoder sees what the bot just discussed
+            $rerankQuery = ($isContextualFollowUp || $primaryUserQuery === '') ? $query : $primaryUserQuery;
             $reranked = $this->reranker->rerank($rerankQuery, $candTexts, count($candIds));
 
             if ($reranked['results'] !== []) {
@@ -635,15 +664,23 @@ class SatekCloudRagService
             }
         }
 
-        // 5b. For open/casual queries with zero or weak sparse KB matches (e.g. "Hôm nay có gì vui"),
-        // prioritize real promotion/offer/overview chunks from the full KB so the LLM can naturally pitch real offers.
+        // 5a-bis. Guarantee up to 2 chunks matching an explicit discount % from query/follow-up (e.g. "giảm 30%" -> "Gói nào dị")
+        if ($percentMatchedIds !== []) {
+            usort($percentMatchedIds, static fn (int $a, int $b): int => ($rrfScores[$b] ?? 0.0) <=> ($rrfScores[$a] ?? 0.0));
+            foreach (array_slice(array_unique($percentMatchedIds), 0, min(2, $limit)) as $pctIdx) {
+                $tryAdd($pctIdx, true);
+            }
+        }
+
+        // 5b. For open/casual queries with zero or weak sparse KB matches (e.g. "Hôm nay có gì vui"):
+        // respect FE config — only prioritize promo chunks when FE guidance asks for promotions; otherwise serve neutral overview chunks.
         $maxSparseScore = $sparseRawScores !== [] ? max($sparseRawScores) : 0.0;
-        if ($mustCoverTerms === [] && $maxSparseScore < 1.5) {
-            foreach ($this->findPromoOrOverviewChunkIds($chunks, $chunkCleanTitles) as $promoIdx) {
+        if ($mustCoverTerms === [] && $percentMatchedIds === [] && $maxSparseScore < 1.5) {
+            foreach ($this->findOpenQueryChunkIds($chunks, $chunkCleanTitles, $feWantsPromo) as $openIdx) {
                 if (count($pickedIds) >= min(2, $limit)) {
                     break;
                 }
-                $tryAdd($promoIdx, true);
+                $tryAdd($openIdx, true);
             }
         }
 
@@ -663,9 +700,9 @@ class SatekCloudRagService
             $tryAdd($idx, false);
         }
 
-        // 5e. Fallback if still empty: take promo/overview chunks first, then first 2 chunks
+        // 5e. Fallback if still empty: take open-query chunks first, then first 2 chunks
         if ($pickedIds === []) {
-            foreach ($this->findPromoOrOverviewChunkIds($chunks, $chunkCleanTitles) as $idx) {
+            foreach ($this->findOpenQueryChunkIds($chunks, $chunkCleanTitles, $feWantsPromo) as $idx) {
                 if (count($pickedIds) >= 2) {
                     break;
                 }
@@ -684,13 +721,13 @@ class SatekCloudRagService
     }
 
     /**
-     * Find chunks mentioning real promotions, offers, or company overview for open/casual queries.
+     * Find balanced chunks for open/casual queries without forcing promotions unless FE guidance asks for them.
      *
      * @param  list<array{source: string, title: string, content: string}>  $chunks
      * @param  array<int, string>  $chunkCleanTitles
      * @return list<int>
      */
-    private function findPromoOrOverviewChunkIds(array $chunks, array $chunkCleanTitles): array
+    private function findOpenQueryChunkIds(array $chunks, array $chunkCleanTitles, bool $feWantsPromo): array
     {
         $scored = [];
         foreach ($chunks as $idx => $chunk) {
@@ -699,14 +736,28 @@ class SatekCloudRagService
             $haystack = $title."\n".$content;
 
             $score = 0;
-            if (preg_match('/(?:khuyến\s*mãi|ưu\s*đãi|giảm\s*giá|tặng\s+kèm|miễn\s*phí|combo|voucher|chương\s*trình\s+(?:ưu\s*đãi|khuyến\s*mãi)|promotion|discount|special\s+offer)/ui', $haystack)) {
-                $score += 3;
-            }
-            if (preg_match('/(?:khuyến\s*mãi|ưu\s*đãi|giảm\s*giá|promotion|offer)/ui', $title)) {
-                $score += 2;
-            }
-            if (preg_match('/(?:giới\s*thiệu|tổng\s*quan|dịch\s*vụ\s+nổi\s*bật|sản\s*phẩm\s+chính|about\s+us|overview)/ui', $title)) {
-                $score += 1;
+            $hasPromoBody = preg_match('/(?:khuyến\s*mãi|ưu\s*đãi|giảm\s*giá|tặng\s+kèm|voucher|chương\s*trình\s+(?:ưu\s*đãi|khuyến\s*mãi)|promotion|discount|special\s+offer)/ui', $haystack) === 1;
+            $hasPromoTitle = preg_match('/(?:khuyến\s*mãi|ưu\s*đãi|giảm\s*giá|promotion|offer)/ui', $title) === 1;
+            $hasOverviewTitle = preg_match('/(?:giới\s*thiệu|tổng\s*quan|dịch\s*vụ\s+(?:nổi\s*bật|chính)|sản\s*phẩm\s+chính|about\s+us|overview|trang\s+chủ)/ui', $title) === 1;
+
+            if ($feWantsPromo) {
+                if ($hasPromoBody) {
+                    $score += 3;
+                }
+                if ($hasPromoTitle) {
+                    $score += 2;
+                }
+                if ($hasOverviewTitle) {
+                    $score += 1;
+                }
+            } else {
+                // Multi-tenant neutral mode: serve overview / flagship info first; never force promo over FE intent
+                if ($hasOverviewTitle) {
+                    $score += 3;
+                }
+                if ($hasPromoTitle) {
+                    $score += 1;
+                }
             }
 
             if ($score > 0) {
@@ -717,6 +768,42 @@ class SatekCloudRagService
         usort($scored, static fn (array $a, array $b): int => $b['score'] <=> $a['score'] ?: $a['idx'] <=> $b['idx']);
 
         return array_map(static fn (array $row): int => $row['idx'], $scored);
+    }
+
+    /**
+     * Check whether the tenant's FE instructions explicitly ask to pitch promotions/offers.
+     *
+     * @param  array<string, mixed>  $ctx
+     */
+    private function feGuidanceMentionsPromo(array $ctx): bool
+    {
+        $parsed = is_array($ctx['parsed'] ?? null) ? $ctx['parsed'] : [];
+        $guidance = trim((string) ($parsed['instructions'] ?? '')).' '.trim((string) ($parsed['compact_instructions'] ?? ''));
+
+        return $guidance !== ''
+            && preg_match('/(?:khuyến\s*mãi|ưu\s*đãi|giảm\s*giá|voucher|promotion|discount|special\s+offer)/ui', $guidance) === 1;
+    }
+
+    /**
+     * Extract concrete percentage figures (e.g. "30" from "30%") mentioned in a query or follow-up context.
+     *
+     * @return list<string>
+     */
+    private function extractQueryPercents(string $query): array
+    {
+        if (! preg_match_all('/(\d+(?:[.,]\d+)?)\s*%/u', $query, $matches)) {
+            return [];
+        }
+
+        $values = [];
+        foreach ($matches[1] as $raw) {
+            $clean = trim($raw);
+            if ($clean !== '' && $clean !== '0') {
+                $values[$clean] = true;
+            }
+        }
+
+        return array_keys($values);
     }
 
     /**
