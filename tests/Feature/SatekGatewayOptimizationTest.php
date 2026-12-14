@@ -928,4 +928,66 @@ EOT;
         $key = $pool->allKeys()->first();
         $this->assertSame('active', $pool->statusOf($key));
     }
+
+    public function test_known_name_strips_redundant_name_ask_and_multi_turn_preferences_combine_at_anchor(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.env_keys' => [
+                ['provider' => 'groq', 'name' => 'GROQ1', 'account_id' => 'groq', 'api_token' => 'gsk_test_no_name_ask'],
+            ],
+            'cloudflare.adaptive_model_routing_enabled' => true,
+        ]);
+
+        Http::fake([
+            'https://api.groq.com/openai/v1/chat/completions' => Http::response([
+                'id' => 'chatcmpl-no-name-ask',
+                'object' => 'chat.completion',
+                'created' => time(),
+                'model' => 'openai/gpt-oss-20b',
+                'choices' => [[
+                    'index' => 0,
+                    'message' => [
+                        'role' => 'assistant',
+                        'content' => json_encode([
+                            'name' => null,
+                            'phone' => null,
+                            'summary' => 'Khách hỏi gói Website giới thiệu.',
+                            'reply' => 'Website giới thiệu trọn gói giá 7.900.000đ. Anh vui lòng để lại **Họ tên + SĐT** hoặc Email để chúng tôi tư vấn chi tiết.',
+                        ], JSON_UNESCAPED_UNICODE),
+                    ],
+                    'finish_reason' => 'stop',
+                ]],
+                'usage' => ['prompt_tokens' => 410, 'completion_tokens' => 60, 'total_tokens' => 470],
+            ], 200),
+            '*/ai/run/@cf/baai/bge-reranker-base' => Http::response(['result' => ['response' => []], 'success' => true], 200),
+        ]);
+
+        // 1. Multi-preference turns (Turn 2 color + Turn 5 budget) combine into index-0 anchor and survive 35 unrelated turns
+        $lead = app(\App\Services\Nlp\LeadAndSummaryExtractor::class);
+        $summary = 'Khách Hùng thích website màu đỏ.';
+        $summary = (string) $lead->mergeCumulativeSummary($summary, 'Khách có ngân sách 8 triệu.', 'Hùng', null);
+        for ($i = 1; $i <= 35; $i++) {
+            $summary = (string) $lead->mergeCumulativeSummary($summary, "Đã hỏi thông số dịch vụ thứ {$i}.", 'Hùng', null);
+        }
+        $this->assertStringContainsString('màu đỏ', $summary);
+        $this->assertStringContainsString('8 triệu', $summary);
+
+        // 2. When name="Hùng" is already known (even without phone), redundant "Họ tên + " is stripped from CTA while keeping SĐT/Email ask
+        $kb = "<file name=\"web.txt\">\nWebsite giới thiệu 7.900.000đ.\n</file>";
+        $res = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekResponseFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(name: 'Hùng', summary: $summary, kbContent: $kb)],
+                ['role' => 'user', 'content' => 'Giá Website giới thiệu bao nhiêu?'],
+            ],
+        ])->assertOk();
+
+        $decoded = json_decode((string) $res->json('choices.0.message.content'), true);
+        $reply = (string) ($decoded['reply'] ?? '');
+        $this->assertStringNotContainsString('Họ tên', $reply);
+        $this->assertStringContainsString('SĐT', $reply);
+    }
 }

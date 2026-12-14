@@ -538,6 +538,12 @@ class LeadAndSummaryExtractor
             }
         }
 
+        if (count($preferences) > 1) {
+            // Merge distinct early customer preference facts (e.g. color + budget from different turns) into one index-0 anchor so none drop over 30+ turns
+            $combinedPref = mb_substr(implode('; ', $preferences), 0, 240, 'UTF-8');
+            $preferences = [$combinedPref];
+        }
+
         return array_values(array_unique(array_merge($preferences, $out)));
     }
 

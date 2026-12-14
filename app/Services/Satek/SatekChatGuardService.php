@@ -217,6 +217,13 @@ class SatekChatGuardService
                 $decoded['reply'] = $reply;
                 $changed = true;
             }
+        } elseif (! empty($ctx['effective_name'])) {
+            $cleanedReply = $this->stripRedundantNameAskFromCta($reply);
+            if ($cleanedReply !== $reply) {
+                $reply = $cleanedReply;
+                $decoded['reply'] = $reply;
+                $changed = true;
+            }
         }
 
         $selfRecallReply = $this->repairSelfLeadRecallReply($reply, $ctx);
@@ -470,9 +477,9 @@ class SatekChatGuardService
         $name = $ctx['effective_name'] ?? null;
 
         if ($phone !== null && $name !== null) {
-            $rules[] = "- KHÁCH HÀNG ĐÃ CUNG CẤP ĐỦ THÔNG TIN: Họ tên = \"{$name}\", SĐT = \"{$phone}\". Hãy xưng hô có tên \"{$name}\" (ưu tiên \"Anh/Chị {$name}\" hoặc gọi kèm tên \"{$name}\", tránh gọi \"Bạn\" trống không; ưu tiên hơn tóm tắt/lịch sử cũ) và TUYỆT ĐỐI KHÔNG xin lại Họ tên/SĐT/Email. Nếu khách hỏi tên/SĐT mình là gì, trả lời thẳng chính xác \"{$name}\" / \"{$phone}\".";
+            $rules[] = "- KHÁCH HÀNG HIỆN TẠI ĐÃ XÁC ĐỊNH (ƯU TIÊN CAO HƠN TÓM TẮT/LỊCH SỬ CŨ): Họ tên = \"{$name}\", SĐT = \"{$phone}\". Hãy xưng hô có tên \"{$name}\" (ưu tiên \"Anh/Chị {$name}\" hoặc gọi kèm tên \"{$name}\", tránh gọi \"Bạn\" trống không) và TUYỆT ĐỐI KHÔNG xin lại Họ tên hay SĐT/Email. Nếu khách hỏi tên/SĐT mình là gì, trả lời thẳng chính xác \"{$name}\" / \"{$phone}\".";
         } elseif ($name !== null) {
-            $rules[] = "- KHÁCH HÀNG ĐÃ CUNG CẤP HỌ TÊN: \"{$name}\". Hãy xưng hô tự nhiên kèm tên \"{$name}\" (ưu tiên \"Anh/Chị {$name}\"); nếu khách hỏi tên mình là gì hoặc nhờ kiểm tra lại, trả lời thẳng là \"{$name}\" (ưu tiên cao hơn tóm tắt/lịch sử cũ, TUYỆT ĐỐI KHÔNG nói chưa có tên).";
+            $rules[] = "- KHÁCH HÀNG ĐÃ CUNG CẤP HỌ TÊN: \"{$name}\". Hãy xưng hô tự nhiên kèm tên \"{$name}\" (ưu tiên \"Anh/Chị {$name}\"); TUYỆT ĐỐI KHÔNG hỏi/xin lại Họ tên (chỉ xin SĐT hoặc Email nếu thật sự cần liên hệ, CẤM viết \"Họ tên + SĐT\"). Nếu khách hỏi tên mình là gì hoặc nhờ kiểm tra lại, trả lời thẳng là \"{$name}\" (ưu tiên cao hơn tóm tắt/lịch sử cũ, TUYỆT ĐỐI KHÔNG nói chưa có tên).";
         } elseif ($phone !== null) {
             $rules[] = "- KHÁCH HÀNG ĐÃ CUNG CẤP SỐ ĐIỆN THOẠI: \"{$phone}\". TUYỆT ĐỐI KHÔNG xin lại SĐT/Email; nếu khách hỏi lại hoặc nhắc SĐT, xác nhận chính xác \"{$phone}\" (ưu tiên cao hơn tóm tắt/lịch sử cũ).";
         }
@@ -551,6 +558,42 @@ class SatekChatGuardService
         $hasEnContact = (bool) preg_match('/(?:phone(?:\s+number)?|email|contact(?:\s+info|\s+details)?|full\s+name)/ui', $plain);
 
         return $hasEnTrigger && $hasEnContact;
+    }
+
+    /**
+     * Strip redundant "Họ tên" requests from CTAs when the customer's name is already known
+     * while preserving genuine SĐT/Email asks (and preserving VNNIC domain-filing legal requirements).
+     */
+    public function stripRedundantNameAskFromCta(string $reply): string
+    {
+        $original = trim($reply);
+        if ($original === '' || preg_match('/(?:CCCD|CMND|bản\s+khai|chủ\s+thể|VNNIC|hồ\s+sơ\s+đăng\s+ký)/ui', $original)) {
+            return $original;
+        }
+
+        $candidate = preg_replace(
+            '/\b(?:họ\s*(?:và\s*)?tên|tên(?:\s+khách\s+hàng)?)\s*(?:\+|và|,|hoặc|\/)\s*(?=(?:sđt|số\s+điện\s+thoại|điện\s+thoại|email))/ui',
+            '',
+            $original
+        ) ?? $original;
+
+        $candidate = preg_replace(
+            '/(?:\*\*|__)?\b(?:Họ\s*(?:và\s*)?tên)\s*(?:\+|và|,)\s*(SĐT|Số\s+điện\s+thoại)(?:\*\*|__)?/ui',
+            '$1',
+            $candidate
+        ) ?? $candidate;
+
+        $candidate = preg_replace(
+            '/\b(?:full\s+name\s*(?:and|,|\+|&)\s*(?:phone(?:\s+number)?|email)|your\s+name\s+and\s+(?:phone(?:\s+number)?|email))\b/ui',
+            'phone number or email',
+            $candidate
+        ) ?? $candidate;
+
+        // Clean leftover double whitespace/punctuation around stripped prefix
+        $candidate = preg_replace('/[ \t]{2,}/u', ' ', $candidate) ?? $candidate;
+        $candidate = preg_replace('/\*\*(\s*)\*\*/u', '', $candidate) ?? $candidate;
+
+        return trim($candidate) !== '' ? trim($candidate) : $original;
     }
 
     private function repairSelfLeadRecallReply(string $reply, array $ctx): string
