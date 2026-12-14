@@ -495,4 +495,86 @@ class AdminAndWidgetTest extends TestCase
             ->assertOk()
             ->assertJsonPath('pool_usage.strategy', 'groq_first');
     }
+
+    public function test_admin_fe_simulator_requires_auth_and_reproduces_satek_fe_config_live(): void
+    {
+        config([
+            'admin.accounts' => [
+                'admin@admin.com' => ['email' => 'admin@admin.com', 'password' => 'admin'],
+            ],
+            'cloudflare.env_keys' => [
+                ['name' => 'KEY1', 'account_id' => 'aaaa1111aaaa1111aaaa1111aaaa1111', 'api_token' => 'env-token-1'],
+            ],
+        ]);
+
+        // Unauthenticated caller cannot access simulator
+        $this->post('/admin/simulator/chat', [
+            'messages' => [['role' => 'user', 'content' => 'Hello']],
+            'config' => ['role' => 'Bot'],
+        ])->assertRedirect('/admin/login');
+
+        $this->post('/admin/login', ['email' => 'admin@admin.com', 'password' => 'admin'])
+            ->assertRedirect('/admin');
+
+        $this->get('/admin?tab=simulator')
+            ->assertOk()
+            ->assertSee('FE Config Simulator')
+            ->assertSee('Cấu hình giả lập FE');
+
+        Http::fake([
+            '*' => Http::response([
+                'id' => 'chatcmpl-sim-1',
+                'object' => 'chat.completion',
+                'created' => 1764468000,
+                'model' => '@cf/openai/gpt-oss-120b',
+                'choices' => [[
+                    'index' => 0,
+                    'message' => [
+                        'role' => 'assistant',
+                        'content' => json_encode([
+                            'reply' => 'Dạ chào anh/chị! Tháng này bên em đang giảm 20% gói Website ạ.',
+                            'name' => null,
+                            'phone' => null,
+                            'summary' => 'Giới thiệu khuyến mãi tháng 12.',
+                        ], JSON_UNESCAPED_UNICODE),
+                    ],
+                    'finish_reason' => 'stop',
+                ]],
+                'usage' => ['prompt_tokens' => 120, 'completion_tokens' => 30, 'total_tokens' => 150],
+            ], 200),
+        ]);
+
+        $res = $this->postJson('/admin/simulator/chat', [
+            'messages' => [
+                ['role' => 'user', 'content' => 'Hôm nay có gì vui'],
+            ],
+            'config' => [
+                'role' => 'Trợ lý tư vấn bán hàng Satek',
+                'pronoun' => 'Em/ Anh-Chị (Thân mật, CSKH)',
+                'tone' => 'friendly',
+                'responseLength' => '4',
+                'temperature' => 0.4,
+                'businessGuidance' => 'Khi khách hỏi mở hãy giới thiệu khuyến mãi.',
+                'useKnowledge' => true,
+                'useQa' => true,
+                'fallbackAction' => 'info',
+                'knownName' => 'Anh Hiển',
+                'qnaText' => "- Q: Giá web?\n  A: Từ 4.900.000đ.",
+                'kbText' => 'Giảm 20% gói Thiết kế Website tháng 12.',
+                'simulateSatekSchema' => true,
+                'reasoningEffort' => 'low',
+            ],
+        ])->assertOk()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('key_name', 'KEY1')
+            ->assertJsonPath('reply', 'Dạ chào anh/chị! Tháng này bên em đang giảm 20% gói Website ạ.')
+            ->assertJsonPath('parsed.summary', '[KH: Anh Hiển] Giới thiệu khuyến mãi tháng 12.');
+
+        $sysPrompt = (string) $res->json('system_prompt');
+        $this->assertStringContainsString('Bạn là: Trợ lý tư vấn bán hàng Satek.', $sysPrompt);
+        $this->assertStringContainsString('Em/ Anh-Chị (Thân mật, CSKH)', $sysPrompt);
+        $this->assertStringContainsString('hỏi thêm nhu cầu chi tiết', $sysPrompt);
+        $this->assertStringContainsString('<qna_list>', $sysPrompt);
+        $this->assertStringContainsString('<knowledge_base>', $sysPrompt);
+    }
 }

@@ -3,6 +3,7 @@
 use App\Http\Controllers\Admin\AuthController;
 use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Admin\PoolAdminController;
+use App\Http\Controllers\Admin\SimulatorAdminController;
 use App\Http\Controllers\Admin\TokenAdminController;
 use App\Http\Controllers\Admin\WidgetAdminController;
 use App\Models\WidgetClient;
@@ -54,5 +55,7 @@ Route::prefix('admin')->name('admin.')->group(function () {
 
         Route::post('/tokens', [TokenAdminController::class, 'store'])->name('tokens.store');
         Route::delete('/tokens/{id}', [TokenAdminController::class, 'destroy'])->name('tokens.delete');
+
+        Route::post('/simulator/chat', [SimulatorAdminController::class, 'chat'])->name('simulator.chat');
     });
 });

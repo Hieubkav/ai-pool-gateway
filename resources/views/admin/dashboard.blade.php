@@ -900,6 +900,122 @@
 
         [data-tab-panel][hidden] { display: none !important; }
 
+        /* FE Simulator Tab (RUI-038 2-col split) */
+        .sim-grid {
+            display: grid;
+            grid-template-columns: minmax(0, 440px) minmax(0, 1fr);
+            gap: 20px;
+            align-items: start;
+        }
+        @media (max-width: 1020px) {
+            .sim-grid { grid-template-columns: 1fr; }
+        }
+        .sim-chat-card {
+            display: flex;
+            flex-direction: column;
+            min-height: 540px;
+            max-height: 700px;
+        }
+        .sim-prompt-box {
+            margin: 0;
+            padding: 12px 16px;
+            background: var(--grey-900);
+            color: hsl(210, 40%, 88%);
+            max-height: 180px;
+            overflow-y: auto;
+            white-space: pre-wrap;
+            word-break: break-word;
+            border-bottom: 1px solid var(--grey-200);
+        }
+        .sim-quick-bar {
+            padding: 10px 16px;
+            background: var(--canvas);
+            border-bottom: 1px solid var(--grey-200);
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+        .sim-chip {
+            border: 1px solid var(--grey-300);
+            background: var(--surface);
+            color: var(--grey-700);
+            border-radius: 999px;
+            padding: 4px 10px;
+            font-family: inherit;
+            font-size: 12px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+        }
+        .sim-chip:hover {
+            border-color: var(--primary-500);
+            color: var(--primary-700);
+            background: var(--primary-100);
+        }
+        .sim-messages {
+            flex: 1;
+            overflow-y: auto;
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            background: var(--canvas);
+        }
+        .sim-empty-chat {
+            margin: auto;
+            max-width: 38ch;
+            text-align: center;
+            font-size: 13px;
+            color: var(--grey-500);
+        }
+        .sim-bubble-wrap {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            max-width: 88%;
+        }
+        .sim-bubble-wrap.is-user { align-self: flex-end; align-items: flex-end; }
+        .sim-bubble-wrap.is-bot { align-self: flex-start; align-items: flex-start; }
+        .sim-bubble {
+            padding: 10px 14px;
+            border-radius: 12px;
+            font-size: 14px;
+            line-height: 1.5;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+        .sim-bubble-wrap.is-user .sim-bubble {
+            background: var(--primary-500);
+            color: #ffffff;
+            border-bottom-right-radius: 4px;
+        }
+        .sim-bubble-wrap.is-bot .sim-bubble {
+            background: var(--surface);
+            color: var(--grey-900);
+            border-bottom-left-radius: 4px;
+            box-shadow: 0 1px 2px hsla(215, 25%, 15%, 0.06);
+        }
+        .sim-bubble-wrap.is-err .sim-bubble {
+            background: var(--err-bg);
+            color: var(--err-fg);
+        }
+        .sim-meta {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 6px;
+            font-size: 11px;
+            color: var(--grey-500);
+        }
+        .sim-composer {
+            padding: 12px 16px;
+            background: var(--surface);
+            border-top: 1px solid var(--grey-200);
+            display: flex;
+            align-items: flex-end;
+            gap: 8px;
+        }
+
         @media (prefers-reduced-motion: reduce) {
             *, *::before, *::after { transition: none !important; }
         }
@@ -938,6 +1054,7 @@
             <button type="button" class="mobile-tab" role="tab" data-tab-btn="logs" aria-selected="{{ $currentTab === 'logs' ? 'true' : 'false' }}">Nhật ký ({{ number_format($recentLogs->total()) }})</button>
             <button type="button" class="mobile-tab" role="tab" data-tab-btn="widgets" aria-selected="{{ $currentTab === 'widgets' ? 'true' : 'false' }}">CDN Widgets ({{ $widgets->count() }})</button>
             <button type="button" class="mobile-tab" role="tab" data-tab-btn="tokens" aria-selected="{{ $currentTab === 'tokens' ? 'true' : 'false' }}">API Tokens ({{ $apiTokens->count() }})</button>
+            <button type="button" class="mobile-tab" role="tab" data-tab-btn="simulator" aria-selected="{{ $currentTab === 'simulator' ? 'true' : 'false' }}">FE Simulator</button>
         </nav>
     </header>
 
@@ -987,6 +1104,14 @@
                         <span>API Tokens</span>
                     </span>
                     <span class="nav-count num">{{ $apiTokens->count() }}</span>
+                </button>
+
+                <button type="button" class="nav-item" role="tab" data-tab-btn="simulator" aria-selected="{{ $currentTab === 'simulator' ? 'true' : 'false' }}">
+                    <span class="nav-item-left">
+                        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                        <span>FE Simulator</span>
+                    </span>
+                    <span class="nav-count">Live</span>
                 </button>
             </nav>
 
@@ -1083,6 +1208,10 @@
 
                 <div data-tab-panel="tokens" @if ($currentTab !== 'tokens') hidden @endif>
                     @include('admin.partials.tokens')
+                </div>
+
+                <div data-tab-panel="simulator" @if ($currentTab !== 'simulator') hidden @endif>
+                    @include('admin.partials.simulator')
                 </div>
             </div>
         </main>
@@ -1254,6 +1383,10 @@
             tokens: {
                 title: 'Server API Tokens',
                 desc: 'Tạo Bearer Token chuẩn OpenAI để kết nối Satek CRM hoặc backend nội bộ vào Gateway.'
+            },
+            simulator: {
+                title: 'FE Config Simulator',
+                desc: 'Giả lập đầy đủ cấu hình BotConfig của Satek-Client-FE và test trực tiếp trên Pipeline thực tế (không lộ FE).'
             }
         };
 
@@ -1436,6 +1569,291 @@
 
             logModal.showModal();
         }
+
+        /* ========== FE Config Simulator ========== */
+        var SIM_STORAGE_KEY = 'cf_admin_fe_sim_v1';
+        var simHistory = [];
+        var simLastSystemPrompt = '';
+        var simBusy = false;
+
+        var SIM_PRESETS = {
+            satek: {
+                role: 'Trợ lý tư vấn bán hàng Satek',
+                pronoun: 'Em/ Anh-Chị (Thân mật, CSKH)',
+                tone: 'friendly',
+                responseLength: '4',
+                temperature: 0.4,
+                reasoningEffort: 'low',
+                fallbackAction: 'staff',
+                useKnowledge: true,
+                useQa: true,
+                simulateSatekSchema: true,
+                knownName: '',
+                knownPhone: '',
+                businessGuidance: 'Khi khách chào hoặc hỏi mở (như "Hôm nay có gì vui"), hãy trò chuyện thân thiện và giới thiệu chương trình khuyến mãi đang áp dụng.',
+                qnaText: '- Q: Giá gói thiết kế website bao nhiêu?\n  A: Gói thiết kế Website chuẩn SEO bên em hiện từ 4.900.000đ trọn gói năm đầu ạ.\n- Q: Bên bạn hỗ trợ mấy giờ?\n  A: Đội ngũ kỹ thuật Satek hỗ trợ 24/7 qua Zalo và Hotline 0909888777 ạ.',
+                kbText: '<file name="khuyen_mai_thang_12.txt">\n## Chương trình khuyến mãi ưu đãi tháng 12\n- Giảm 20% gói Thiết kế Website doanh nghiệp.\n- Tặng kèm tên miền .COM và chứng chỉ SSL năm đầu khi đăng ký gói Website hoặc Hosting.\n</file>\n<file name="bang_gia_dich_vu.txt">\n## Bảng giá dịch vụ Satek\n- Thiết kế Website chuẩn SEO: từ 4.900.000đ.\n- Hosting NVMe tốc độ cao: từ 99.000đ/tháng.\n- VPS NVMe doanh nghiệp: từ 250.000đ/tháng.\nHotline hỗ trợ: 0909888777.\n</file>'
+            },
+            dental: {
+                role: 'Chuyên viên tư vấn Nha khoa Ánh Dương',
+                pronoun: 'Em/ Anh-Chị (Thân mật, CSKH)',
+                tone: 'friendly',
+                responseLength: '4',
+                temperature: 0.4,
+                reasoningEffort: 'low',
+                fallbackAction: 'info',
+                useKnowledge: true,
+                useQa: true,
+                simulateSatekSchema: true,
+                knownName: '',
+                knownPhone: '',
+                businessGuidance: 'Tư vấn nhẹ nhàng, thân thiện. Khi khách hỏi mở, giới thiệu gói ưu đãi lấy cao răng và tẩy trắng răng tháng này.',
+                qnaText: '- Q: Tẩy trắng răng giá bao nhiêu?\n  A: Tẩy trắng răng Laser Whitening đang ưu đãi còn 1.500.000đ (giá gốc 2.500.000đ) ạ.',
+                kbText: '<file name="nha_khoa_uu_dai.txt">\n## Ưu đãi Nha khoa tháng 12\n- Miễn phí khám tổng quát và chụp phim X-Quang.\n- Giảm 40% Tẩy trắng răng Laser còn 1.500.000đ.\n- Niềng răng mắc cài kim loại trọn gói 25.000.000đ (trả góp 0%).\n</file>'
+            },
+            realestate: {
+                role: 'Chuyên viên tư vấn Bất động sản Vinhomes',
+                pronoun: 'Em/ Anh-Chị (Thân mật, CSKH)',
+                tone: 'consultative',
+                responseLength: '4',
+                temperature: 0.3,
+                reasoningEffort: 'low',
+                fallbackAction: 'staff',
+                useKnowledge: true,
+                useQa: true,
+                simulateSatekSchema: true,
+                knownName: '',
+                knownPhone: '',
+                businessGuidance: 'Tư vấn đúng giá niêm yết chủ đầu tư, không bịa chiết khấu ngoài tài liệu.',
+                qnaText: '- Q: Căn hộ 2PN giá bao nhiêu?\n  A: Căn hộ 2PN (65m2) hiện có giá niêm yết từ 3,2 tỷ đồng, hỗ trợ vay 70% lãi suất 0% trong 18 tháng ạ.',
+                kbText: '<file name="du_an_can_ho.txt">\n## Chính sách ưu đãi mở bán\n- Chiết khấu 5% cho khách thanh toán sớm.\n- Tặng gói nội thất 100 triệu đồng cho 20 khách đầu tiên.\n- Studio 32m2: từ 1,6 tỷ · 2PN 65m2: từ 3,2 tỷ.\n</file>'
+            }
+        };
+
+        function simReadConfig() {
+            return {
+                role: document.getElementById('sim-role').value.trim(),
+                pronoun: document.getElementById('sim-pronoun').value,
+                tone: document.getElementById('sim-tone').value,
+                responseLength: document.getElementById('sim-length').value,
+                temperature: parseFloat(document.getElementById('sim-temp').value || '0.4'),
+                reasoningEffort: document.getElementById('sim-effort').value,
+                fallbackAction: document.getElementById('sim-fallback').value,
+                businessGuidance: document.getElementById('sim-guidance').value,
+                useKnowledge: document.getElementById('sim-use-kb').checked,
+                useQa: document.getElementById('sim-use-qa').checked,
+                simulateSatekSchema: document.getElementById('sim-satek-schema').checked,
+                knownName: document.getElementById('sim-known-name').value.trim(),
+                knownPhone: document.getElementById('sim-known-phone').value.trim(),
+                qnaText: document.getElementById('sim-qna').value,
+                kbText: document.getElementById('sim-kb').value
+            };
+        }
+
+        function simWriteConfig(cfg) {
+            document.getElementById('sim-role').value = cfg.role || '';
+            document.getElementById('sim-pronoun').value = cfg.pronoun || 'Em/ Anh-Chị (Thân mật, CSKH)';
+            document.getElementById('sim-tone').value = cfg.tone || 'friendly';
+            document.getElementById('sim-length').value = String(cfg.responseLength || '4');
+            document.getElementById('sim-temp').value = String(cfg.temperature ?? 0.4);
+            document.getElementById('sim-temp-val').textContent = String(cfg.temperature ?? 0.4);
+            document.getElementById('sim-effort').value = cfg.reasoningEffort || 'low';
+            document.getElementById('sim-fallback').value = cfg.fallbackAction || 'staff';
+            document.getElementById('sim-guidance').value = cfg.businessGuidance || '';
+            document.getElementById('sim-use-kb').checked = cfg.useKnowledge !== false;
+            document.getElementById('sim-use-qa').checked = cfg.useQa !== false;
+            document.getElementById('sim-satek-schema').checked = cfg.simulateSatekSchema !== false;
+            document.getElementById('sim-known-name').value = cfg.knownName || '';
+            document.getElementById('sim-known-phone').value = cfg.knownPhone || '';
+            document.getElementById('sim-qna').value = cfg.qnaText || '';
+            document.getElementById('sim-kb').value = cfg.kbText || '';
+            document.getElementById('sim-chat-title').textContent = (cfg.role || 'Trợ lý AI') + ' · Live Sandbox';
+        }
+
+        function simSaveConfig() {
+            var cfg = simReadConfig();
+            document.getElementById('sim-chat-title').textContent = (cfg.role || 'Trợ lý AI') + ' · Live Sandbox';
+            try { localStorage.setItem(SIM_STORAGE_KEY, JSON.stringify(cfg)); } catch (e) {}
+        }
+
+        function simApplyPreset(key) {
+            var preset = SIM_PRESETS[key];
+            if (!preset) return;
+            simWriteConfig(preset);
+            simSaveConfig();
+            simResetChat();
+        }
+
+        function simCopyConfigJson(btn) {
+            var cfg = simReadConfig();
+            var feJson = {
+                role: cfg.role,
+                pronoun: cfg.pronoun,
+                temperature: cfg.temperature,
+                tone: cfg.tone,
+                responseLength: cfg.responseLength,
+                businessGuidance: cfg.businessGuidance,
+                useKnowledge: cfg.useKnowledge,
+                useQa: cfg.useQa,
+                fallbackAction: cfg.fallbackAction
+            };
+            copyText(JSON.stringify(feJson, null, 2), btn);
+        }
+
+        function simTogglePromptPreview() {
+            var el = document.getElementById('sim-prompt-preview');
+            if (!el.hasAttribute('hidden')) {
+                el.setAttribute('hidden', '');
+                return;
+            }
+            el.textContent = simLastSystemPrompt || 'Gửi 1 tin nhắn để xem chính xác System Prompt được ghép từ cấu hình FE.';
+            el.removeAttribute('hidden');
+        }
+
+        function simResetChat() {
+            simHistory = [];
+            var box = document.getElementById('sim-messages');
+            box.innerHTML = '<div class="sim-empty-chat">Chọn một câu test nhanh phía trên hoặc gõ tin nhắn bên dưới để kiểm thử trực tiếp cấu hình FE hiện tại.</div>';
+        }
+
+        function simAppendBubble(role, text, meta) {
+            var box = document.getElementById('sim-messages');
+            var empty = box.querySelector('.sim-empty-chat');
+            if (empty) empty.remove();
+
+            var wrap = document.createElement('div');
+            wrap.className = 'sim-bubble-wrap ' + (role === 'user' ? 'is-user' : (role === 'error' ? 'is-bot is-err' : 'is-bot'));
+
+            var bubble = document.createElement('div');
+            bubble.className = 'sim-bubble';
+            bubble.textContent = text;
+            wrap.appendChild(bubble);
+
+            if (meta) {
+                var metaRow = document.createElement('div');
+                metaRow.className = 'sim-meta num';
+
+                if (meta.key_name) {
+                    var k = document.createElement('span');
+                    var isZero = /^(shield:|cache:|router:)/.test(meta.key_name);
+                    k.className = 'pill ' + (isZero ? 'pill-ok' : 'pill-cf');
+                    k.style.fontSize = '11px';
+                    k.textContent = meta.key_name;
+                    metaRow.appendChild(k);
+                }
+                if (meta.duration_ms) {
+                    var d = document.createElement('span');
+                    d.textContent = meta.duration_ms + ' ms';
+                    metaRow.appendChild(d);
+                }
+                if (meta.usage && meta.usage.total_tokens) {
+                    var t = document.createElement('span');
+                    t.textContent = '· ' + Number(meta.usage.total_tokens).toLocaleString() + ' tok';
+                    metaRow.appendChild(t);
+                }
+                if (meta.parsed && (meta.parsed.name || meta.parsed.phone)) {
+                    var lead = document.createElement('span');
+                    lead.className = 'pill pill-warn';
+                    lead.style.fontSize = '11px';
+                    lead.textContent = 'Lead: ' + [meta.parsed.name, meta.parsed.phone].filter(Boolean).join(' · ');
+                    metaRow.appendChild(lead);
+                }
+                wrap.appendChild(metaRow);
+
+                if (meta.parsed) {
+                    var det = document.createElement('details');
+                    det.style.fontSize = '11px';
+                    det.style.color = 'var(--grey-500)';
+                    var sum = document.createElement('summary');
+                    sum.style.cursor = 'pointer';
+                    sum.textContent = 'Xem JSON Satek';
+                    var pre = document.createElement('pre');
+                    pre.className = 'mono';
+                    pre.style.margin = '4px 0 0';
+                    pre.style.padding = '8px';
+                    pre.style.borderRadius = '8px';
+                    pre.style.background = 'var(--surface)';
+                    pre.style.whiteSpace = 'pre-wrap';
+                    pre.textContent = JSON.stringify(meta.parsed, null, 2);
+                    det.appendChild(sum);
+                    det.appendChild(pre);
+                    wrap.appendChild(det);
+                }
+            }
+
+            box.appendChild(wrap);
+            box.scrollTop = box.scrollHeight;
+            return wrap;
+        }
+
+        function simQuickSend(text) {
+            document.getElementById('sim-input').value = text;
+            simSendMessage();
+        }
+
+        function simHandleSubmit(e) {
+            e.preventDefault();
+            simSendMessage();
+        }
+
+        async function simSendMessage() {
+            if (simBusy) return;
+            var input = document.getElementById('sim-input');
+            var btn = document.getElementById('sim-send-btn');
+            var text = input.value.trim();
+            if (!text) return;
+
+            input.value = '';
+            simHistory.push({ role: 'user', content: text });
+            simAppendBubble('user', text);
+
+            var typing = simAppendBubble('bot', 'Đang chạy qua Gateway Pipeline...');
+            simBusy = true;
+            btn.disabled = true;
+
+            try {
+                var res = await fetch(@json(route('admin.simulator.chat')), {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': @json(csrf_token())
+                    },
+                    body: JSON.stringify({
+                        messages: simHistory,
+                        config: simReadConfig()
+                    })
+                });
+                var data = await res.json();
+                typing.remove();
+
+                if (data.system_prompt) {
+                    simLastSystemPrompt = data.system_prompt;
+                    var pre = document.getElementById('sim-prompt-preview');
+                    if (!pre.hasAttribute('hidden')) pre.textContent = simLastSystemPrompt;
+                }
+
+                if (!res.ok || !data.ok) {
+                    simAppendBubble('error', 'Lỗi (' + res.status + '): ' + (data.error || data.message || 'Không thể kết nối AI'), data);
+                } else {
+                    simHistory.push({ role: 'assistant', content: data.raw_content || data.reply });
+                    simAppendBubble('bot', data.reply || '(Trống)', data);
+                }
+            } catch (err) {
+                typing.remove();
+                simAppendBubble('error', 'Lỗi mạng: ' + (err && err.message ? err.message : String(err)));
+            } finally {
+                simBusy = false;
+                btn.disabled = false;
+                input.focus();
+            }
+        }
+
+        (function initSimulator() {
+            var saved = null;
+            try { saved = JSON.parse(localStorage.getItem(SIM_STORAGE_KEY) || 'null'); } catch (e) {}
+            simWriteConfig(saved || SIM_PRESETS.satek);
+        })();
     </script>
 </body>
 </html>
