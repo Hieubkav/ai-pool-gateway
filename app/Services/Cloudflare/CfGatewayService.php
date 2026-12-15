@@ -8,6 +8,7 @@ use App\Services\Gateway\GatewayContext;
 use App\Services\Gateway\Stages\AbuseBurstStage;
 use App\Services\Gateway\Stages\FaqCacheStage;
 use App\Services\Gateway\Stages\FastRouterStage;
+use App\Services\Gateway\Stages\QueryNormalizationStage;
 use App\Services\Gateway\Stages\SecurityAndMediaStage;
 use App\Services\Gateway\Stages\UpstreamExecutionStage;
 use App\Services\Satek\SatekChatGuardService;
@@ -22,6 +23,7 @@ class CfGatewayService
         private readonly AbuseBurstStage $abuseBurstStage,
         private readonly FastRouterStage $fastRouterStage,
         private readonly UpstreamExecutionStage $upstreamStage,
+        private readonly ?QueryNormalizationStage $queryNormalizationStage = null,
     ) {}
 
     /**
@@ -45,12 +47,15 @@ class CfGatewayService
             widgetClient: $widgetClient,
         );
 
-        foreach ([
+        $stages = [
             $this->securityAndMediaStage,
+            ...($this->queryNormalizationStage !== null ? [$this->queryNormalizationStage] : []),
             $this->faqCacheStage,
             $this->abuseBurstStage,
             $this->fastRouterStage,
-        ] as $stage) {
+        ];
+
+        foreach ($stages as $stage) {
             $shortCircuit = $stage->handle($context);
             if ($shortCircuit !== null) {
                 return $shortCircuit;

@@ -311,9 +311,15 @@ class UpstreamExecutionStage
         $system2Model = (string) config('cloudflare.default_model', '@cf/openai/gpt-oss-120b');
         $system1Model = (string) config('cloudflare.system1_model', '@cf/openai/gpt-oss-20b');
 
-        $latest = trim((string) ($context->satekCtx['latest_user_message'] ?? ''));
+        $latest = trim((string) ($context->satekCtx['normalized_user_message'] ?? $context->satekCtx['latest_user_message'] ?? ''));
         if (! empty($context->satekCtx['is_prompt_injection'])) {
             return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'security'];
+        }
+
+        // Fail-open safety: if phonotactics flagged a typo and the lightweight pre-normalizer could not repair it,
+        // escalate to System-2 (120B) so 20B never panics and treats a typo as an unknown product.
+        if (! empty($context->satekCtx['suspected_typo']) && empty($context->satekCtx['typo_repaired'])) {
+            return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'typo-ambiguous'];
         }
 
         if ($latest !== '' && $this->isMemoryRecallQuery($latest)) {
@@ -509,6 +515,11 @@ class UpstreamExecutionStage
         if (! empty($context->ragMeta['compressed'])) {
             $fileNote = ! empty($context->ragMeta['pruned_files']) ? " · files {$context->ragMeta['pruned_files']}" : '';
             $diagNotes[] = "[CloudRAG {$context->ragMeta['mode']}{$fileNote} {$context->ragMeta['original_tokens']}→{$context->ragMeta['compressed_tokens']} tok · {$context->ragMeta['selected_chunks']} chunks · {$context->ragMeta['selected_qna']} Q&A]";
+        }
+        if (! empty($context->satekCtx['typo_repaired']) && ! empty($context->satekCtx['normalized_user_message'])) {
+            $rawU = trim((string) ($context->satekCtx['latest_user_message'] ?? ''));
+            $normU = trim((string) $context->satekCtx['normalized_user_message']);
+            $diagNotes[] = "[QueryNormalizer: \"{$rawU}\" → \"{$normU}\"]";
         }
         if ($hallucinationNote !== null) {
             $diagNotes[] = $hallucinationNote;

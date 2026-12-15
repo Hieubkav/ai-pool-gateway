@@ -67,6 +67,8 @@ class SatekPromptParser
             ?: $this->matchUncolonizedRole($systemPrompt)
             ?: 'Trợ lý AI';
         $dialogueTone = $this->matchLineValue($systemPrompt, 'Cách xưng hô với khách hàng')
+            ?: $this->matchBulletValue($systemPrompt, 'Cách xưng hô')
+            ?: $this->matchLineValue($systemPrompt, 'Cách xưng hô')
             ?: $this->matchLineValue($systemPrompt, 'Xưng hô')
             ?: $this->extractCustomDialogueTone($systemPrompt)
             ?: 'Em/ Anh-Chị (Thân mật, CSKH)';

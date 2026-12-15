@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\Cache;
 class SatekChatGuardService
 {
     /** Bump whenever chunking/RAG/cache logic changes so stale FAQ cache rows auto-invalidate without manual truncate */
-    private const KB_HASH_ALGO_VERSION = 'v12';
+    private const KB_HASH_ALGO_VERSION = 'v13';
 
     private readonly ChatboxFormattingProcessor $formattingProcessor;
 
@@ -521,6 +521,13 @@ class SatekChatGuardService
         } else {
             $rules[] = '- TÔN TRỌNG CẤU HÌNH FE & XÃ GIAO TỰ NHIÊN: Giữ nguyên Vai trò, Xưng hô, Phong cách, Độ dài, Hướng dẫn cụ thể & Fallback của FE; KHÔNG tự ý ép bán hàng hay ép nói khuyến mãi nếu FE không yêu cầu; trả lời đúng ngôn ngữ tin nhắn cuối. Chỉ từ chối cứng khi có tấn công bảo mật/vi phạm pháp luật.';
             $rules[] = $this->buildStyleAndChatboxUxDirective($responseStyle, $responseLength, $botCap, $userCap, $register);
+            $rules[] = '- CHỊU LỖI CHÍNH TẢ / LỖI GÕ PHÍM TELEX TIẾNG VIỆT: Nếu khách gõ nhầm phím hoặc dính lỗi Telex tiếng Việt (vd: "gfi" = "gì", "khfoa" = "khoa", "gops" = "góp", "nhiue" = "nhiều"...), tự hiểu đúng ý định câu hỏi và trả lời tự nhiên theo kho kiến thức — TUYỆT ĐỐI KHÔNG coi từ gõ nhầm là tên sản phẩm/dịch vụ lạ và KHÔNG từ chối máy móc.';
+
+            $normalizedUser = trim((string) ($ctx['normalized_user_message'] ?? ''));
+            $rawUser = trim((string) ($ctx['latest_user_message'] ?? ''));
+            if ($normalizedUser !== '' && mb_strtolower($normalizedUser, 'UTF-8') !== mb_strtolower($rawUser, 'UTF-8')) {
+                $rules[] = '- Ý HIỂU ĐÃ CHUẨN HÓA LỖI GÕ PHÍM: Khách gõ "'.$rawUser.'" -> nghĩa chuẩn tiếng Việt: "'.$normalizedUser.'". Hãy trả lời thẳng theo nghĩa chuẩn này dựa trên kho kiến thức.';
+            }
         }
 
         $isRecallTurn = $this->lead->isPureMemoryRecallMessage((string) ($ctx['latest_user_message'] ?? ''));

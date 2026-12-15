@@ -86,7 +86,7 @@ class SatekCloudRagService
         $originalTotalTokens = $this->estimateVietnameseTokens(mb_strlen($systemPrompt, 'UTF-8'));
 
         // Cache chunked index + IDF stats dynamically by exact content hash -> 1-byte edit invalidates immediately
-        $cacheKey = 'satek_cloud_rag:v11:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
+        $cacheKey = 'satek_cloud_rag:v12:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
         $index = Cache::remember($cacheKey, 3600, function () use ($ctx, $systemPrompt): array {
             $parsed = is_array($ctx['parsed'] ?? null)
                 ? $ctx['parsed']
@@ -137,7 +137,7 @@ class SatekCloudRagService
         });
 
         $query = $this->buildRetrievalQuery($ctx, $index);
-        $latestUserOnly = trim((string) ($ctx['latest_user_message'] ?? ''));
+        $latestUserOnly = trim((string) ($ctx['normalized_user_message'] ?? $ctx['latest_user_message'] ?? ''));
         $maxQna = max((int) config('cloudflare.cloud_rag_max_qna', 2), 1);
         $maxChunks = max((int) config('cloudflare.cloud_rag_max_chunks', 3), 1);
         $baseMaxChars = max((int) config('cloudflare.cloud_rag_max_chars', 3100), 1600);
@@ -320,7 +320,8 @@ class SatekCloudRagService
      */
     private function buildRetrievalQuery(array $ctx, array $index): string
     {
-        $latest = trim((string) ($ctx['latest_user_message'] ?? ''));
+        $latest = trim((string) ($ctx['normalized_user_message'] ?? $ctx['latest_user_message'] ?? ''));
+        $vocab = is_array($index['vocab'] ?? null) ? $index['vocab'] : [];
         $history = is_array($ctx['parsed']['history_user_messages'] ?? null)
             ? $ctx['parsed']['history_user_messages']
             : [];
@@ -331,7 +332,6 @@ class SatekCloudRagService
 
         // Check if the latest user message already names a concrete topic/title owner from the KB
         $idf = is_array($index['idf'] ?? null) ? $index['idf'] : [];
-        $vocab = is_array($index['vocab'] ?? null) ? $index['vocab'] : [];
         $titleOwnerTokens = $this->extractTitleOwnerTokens($latest, $index);
         $latestRare = $this->extractRareQueryTerms($latest, $idf, $vocab, max((int) ($index['doc_count'] ?? 1), 1));
 

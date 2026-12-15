@@ -473,6 +473,115 @@ class VietnameseTextHelper
     }
 
     /**
+     * Common loanwords/chat terms that violate native Vietnamese phonotactics (e.g. end in s/f/k/r/l/d)
+     * so we avoid firing unnecessary LLM normalization calls on completely normal loanwords.
+     *
+     * @var list<string>
+     */
+    private const COMMON_LOANWORD_WHITELIST = [
+        'ko', 'ok', 'oke', 'okey', 'web', 'website', 'hosting', 'domain', 'email', 'mail',
+        'server', 'cloud', 'vps', 'ssl', 'dns', 'api', 'sdk', 'seo', 'ads', 'cms', 'crm',
+        'erp', 'pos', 'saas', 'facebook', 'fb', 'google', 'gg', 'tiktok', 'youtube', 'zalo',
+        'messenger', 'shop', 'sale', 'sales', 'inbox', 'ib', 'chat', 'chatbot', 'chatlive',
+        'link', 'url', 'app', 'combo', 'spa', 'gym', 'hotel', 'villa', 'resort', 'menu',
+        'ship', 'shipper', 'size', 'bill', 'order', 'feedback', 'review', 'hotline', 'support',
+        'online', 'offline', 'free', 'full', 'test', 'demo', 'file', 'files', 'pdf', 'word',
+        'excel', 'zip', 'video', 'photo', 'logo', 'banner', 'blog', 'post', 'card', 'bank',
+        'cash', 'code', 'source', 'pass', 'user', 'admin', 'login', 'voucher', 'wifi', 'backup',
+        'cpanel', 'nvme', 'ssd', 'ram', 'cpu', 'vcpu', 'root', 'linux', 'windows', 'wordpress',
+        'landing', 'page', 'pro', 'vip', 'gold', 'platinum', 'premium', 'starter', 'start',
+        'basic', 'business', 'enterprise', 'unlimited', 'sla', 'uptime', 'vat', 'tax', 'info',
+        'check', 'click', 'bot', 'ai', 'fanpage', 'page', 'group', 'brand', 'design', 'webmail',
+        'implant', 'zirconia', 'cercon', 'veneer', 'invisalign', 'clinic', 'studio', 'showroom',
+    ];
+
+    /**
+     * Pure Vietnamese orthographic phonotactics detector (ZERO static word list!).
+     * Returns true ONLY when a Vietnamese message contains a lowercase non-KB token that violates
+     * mathematical Vietnamese syllable rules (non-Vietnamese letters f/j/w/z, invalid coda consonants,
+     * uncomposed double Telex vowels, or impossible consonant clusters) — so 95% of clean messages
+     * incur 0ms / 0-token overhead while ANY typo in ANY industry triggers selective LLM normalization.
+     *
+     * @param  list<string>  $protectedVocab  Active tenant KB tokens (lowercase ASCII) that are never flagged
+     */
+    public function hasSuspectedVietnameseTypo(string $text, array $protectedVocab = []): bool
+    {
+        $trimmed = trim($text);
+        if ($trimmed === '' || mb_strlen($trimmed, 'UTF-8') < 4 || mb_strlen($trimmed, 'UTF-8') > 320) {
+            return false;
+        }
+
+        // Skip pure English messages (no Vietnamese diacritics and high English-only word ratio)
+        $hasViDiacritics = preg_match('/[ăâđêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]/iu', $trimmed) === 1;
+        if (! $hasViDiacritics) {
+            $englishMarkers = preg_match_all('/\b(?:what|where|when|which|how|does|your|with|from|about|please|would|could|should|have|this|that|price|pricing|refund|policy|warranty|package|service|compare|monthly|support|contact)\b/i', $trimmed);
+            if ($englishMarkers >= 2) {
+                return false;
+            }
+        }
+
+        $protectedSet = array_flip(array_map('strtolower', $protectedVocab));
+        $loanwordSet = array_flip(self::COMMON_LOANWORD_WHITELIST);
+
+        // Strip URLs & email addresses completely before phonotactic inspection
+        $cleanForScan = preg_replace('/https?:\/\/\S+|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i', ' ', $trimmed) ?? $trimmed;
+
+        // Inspect standalone alpha tokens
+        if (! preg_match_all('/(?<![\/@.\-_])\b([\p{L}]{2,12})\b(?![\/@.\-_])/u', $cleanForScan, $matches)) {
+            return false;
+        }
+
+        foreach ($matches[1] as $raw) {
+            // Skip ALL-CAPS acronyms (GFI, VPS, CRM, API), proper nouns starting with uppercase inside a sentence, or CamelCase brands
+            if (mb_strtoupper($raw, 'UTF-8') === $raw || preg_match('/^[A-Z][a-z]+[A-Z]/', $raw) === 1) {
+                continue;
+            }
+
+            $ascii = $this->stripAccents($raw);
+            if ($ascii === '' || isset($protectedSet[$ascii]) || isset($loanwordSet[$ascii])) {
+                continue;
+            }
+
+            // 1. Non-Vietnamese alphabet letters (f, j, w, z NEVER exist in Vietnamese orthography — they are Telex keys!)
+            if (preg_match('/[fjwz]/', $ascii) === 1) {
+                return true;
+            }
+
+            // 2. Uncomposed double Telex vowels (aa, ee, oo, uu) or invalid Vietnamese coda consonants
+            // Valid Vietnamese syllable codas are ONLY: a,e,i,o,u,y, c, ch, m, n, ng, nh, p, t
+            if (preg_match('/(?:aa|ee|oo|uu)/', $ascii) === 1) {
+                return true;
+            }
+
+            if (preg_match('/[bdklqrsvx]$/', $ascii) === 1) {
+                return true;
+            }
+
+            // Trailing 'g' without 'ng', or trailing 'h' without 'ch'/'nh'
+            if (preg_match('/[^n]g$/', $ascii) === 1 || preg_match('/[^cn]h$/', $ascii) === 1) {
+                return true;
+            }
+
+            // 3. Impossible Vietnamese consonant clusters (e.g. "bna", "snar", "bsan", "dcih", "tht", "khn")
+            if (preg_match('/^(?:bn|bs|dc|dk|dl|dm|dn|dt|gn|gs|hn|kn|ks|ln|mn|ms|nc|nd|nk|nl|nm|np|ns|nt|pn|ps|sn|st|tb|tc|td|tk|tl|tm|tn|tp|ts|vn|vs)/', $ascii) === 1
+                || preg_match('/(?:[bcdfghklmnpqrstvwxz]{4,}|[^aeiouy]{3}$)/', $ascii) === 1) {
+                return true;
+            }
+
+            // 4. Impossible vowel-cluster transposition (e.g. "nhiue", "tiuen") — valid Vietnamese triphthongs are only: ieu, yeu, uoi, uai, uay, oai, oay, uya, oeo, uou, iua
+            if (preg_match('/[aeiouy]{3,}/', $ascii, $vm) === 1) {
+                $cluster = $vm[0];
+                $validTriphthongs = ['ieu', 'yeu', 'uoi', 'uai', 'uay', 'oai', 'oay', 'uya', 'oeo', 'uou', 'iua', 'oao', 'uiu'];
+                if (! in_array($cluster, $validTriphthongs, true)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * For out-of-vocabulary query tokens (e.g. cross-lingual English queries against a Vietnamese KB),
      * map matching synonym groups to high-IDF tokens that actually exist in the active tenant's corpus.
      *

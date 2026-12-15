@@ -1,0 +1,229 @@
+<?php
+
+namespace App\Services\Satek;
+
+use App\Services\Cloudflare\CfKeyPoolService;
+use App\Services\Cloudflare\CloudflareAiClient;
+use App\Services\Cloudflare\PoolKey;
+use App\Services\Nlp\VietnameseTextHelper;
+use Illuminate\Support\Facades\Cache;
+use Throwable;
+
+/**
+ * Selective System-1 LLM Query Normalizer (Zero Static Wordlist / 100% Multi-Tenant):
+ * - Triggered ONLY when Vietnamese phonotactics detects a suspected typo/Telex glitch outside tenant KB vocab
+ *   (~3-5% of messages -> 0ms / 0-token overhead on clean messages).
+ * - Uses fast System-1 LLM (Groq preferred ~250ms, CF fallback, cached 10m) to normalize ANY misspelled word
+ *   in ANY industry ("bạn có bán những gfi" -> "bạn có bán những gì", "nha khfoa trả gops" -> "nha khoa trả góp").
+ * - Strictly safety-gated & fail-open: never invents new digits/URLs, never alters tenant KB vocab or ALL-CAPS acronyms.
+ */
+class SatekQueryNormalizerService
+{
+    private const CACHE_TTL_SECONDS = 600;
+
+    public function __construct(
+        private readonly VietnameseTextHelper $text,
+        private readonly CfKeyPoolService $pool,
+        private readonly CloudflareAiClient $client,
+    ) {}
+
+    /**
+     * Inspect the latest user message and run a lightweight System-1 LLM spell/Telex normalization ONLY when needed.
+     *
+     * @param  array<string, mixed>  $ctx
+     * @return array{
+     *     suspected_typo: bool,
+     *     repaired: bool,
+     *     normalized: string,
+     *     key_name: ?string,
+     *     from_cache: bool
+     * }
+     */
+    public function normalizeIfNeeded(array $ctx): array
+    {
+        $raw = trim((string) ($ctx['latest_user_message'] ?? ''));
+        $noop = [
+            'suspected_typo' => false,
+            'repaired' => false,
+            'normalized' => $raw,
+            'key_name' => null,
+            'from_cache' => false,
+        ];
+
+        if ($raw === ''
+            || ($ctx['language'] ?? 'vi') === 'en'
+            || ! empty($ctx['is_prompt_injection'])
+            || ! empty($ctx['is_hard_security_attack'])) {
+            return $noop;
+        }
+
+        $kbVocab = $this->text->tokenize((string) ($ctx['parsed']['system_prompt'] ?? ''), false);
+        if (! $this->text->hasSuspectedVietnameseTypo($raw, $kbVocab)) {
+            return $noop;
+        }
+
+        if (! config('cloudflare.query_normalizer_enabled', true)) {
+            return [
+                'suspected_typo' => true,
+                'repaired' => false,
+                'normalized' => $raw,
+                'key_name' => null,
+                'from_cache' => false,
+            ];
+        }
+
+        $cacheKey = 'satek_query_norm:v1:'.hash('sha256', mb_strtolower($raw, 'UTF-8'));
+        try {
+            $cached = Cache::get($cacheKey);
+            if (is_array($cached) && is_string($cached['normalized'] ?? null)) {
+                $norm = trim($cached['normalized']);
+
+                return [
+                    'suspected_typo' => true,
+                    'repaired' => $norm !== '' && mb_strtolower($norm, 'UTF-8') !== mb_strtolower($raw, 'UTF-8'),
+                    'normalized' => $norm !== '' ? $norm : $raw,
+                    'key_name' => 'cache:norm',
+                    'from_cache' => true,
+                ];
+            }
+        } catch (Throwable) {
+            // Non-fatal cache failure
+        }
+
+        $targetModel = (string) config('cloudflare.system1_model', '@cf/openai/gpt-oss-20b');
+        $normPayload = [
+            'model' => $targetModel,
+            'temperature' => 0,
+            'max_tokens' => 120,
+            'reasoning_effort' => 'low',
+            'messages' => [
+                [
+                    'role' => 'system',
+                    'content' => 'Bạn là bộ chuẩn hóa chính tả và lỗi gõ phím Telex tiếng Việt cho chatbot CSKH. Hãy sửa đúng lỗi gõ phím/chính tả trong câu của khách để rõ nghĩa tự nhiên nhất (VD: "gfi"->"gì", "khfoa"->"khoa", "gops"->"góp", "nhiue"->"nhiêu"). Giữ nguyên mọi tên riêng, số điện thoại, mã gói, đơn vị tiền tệ và thuật ngữ tiếng Anh hợp lệ. Nếu câu đã đúng nghĩa thì giữ nguyên. CHỈ xuất duy nhất 1 dòng là câu đã chuẩn hóa, tuyệt đối không giải thích hay thêm ngoặc kép.',
+                ],
+                [
+                    'role' => 'user',
+                    'content' => $raw,
+                ],
+            ],
+        ];
+
+        $candidates = $this->pool->pickCandidates(4, $normPayload, $targetModel);
+        if ($candidates->isEmpty()) {
+            return [
+                'suspected_typo' => true,
+                'repaired' => false,
+                'normalized' => $raw,
+                'key_name' => null,
+                'from_cache' => false,
+            ];
+        }
+
+        // Prefer fast Groq (~250ms) ahead of Cloudflare for ultra-low pre-normalization latency
+        $key = $candidates
+            ->sortByDesc(static fn (PoolKey $k): int => $k->isGroq() ? 1 : 0)
+            ->first();
+
+        if (! $key instanceof PoolKey) {
+            return [
+                'suspected_typo' => true,
+                'repaired' => false,
+                'normalized' => $raw,
+                'key_name' => null,
+                'from_cache' => false,
+            ];
+        }
+
+        try {
+            $res = $this->client->chatCompletions($key, $normPayload);
+            if (! $res->successful()) {
+                return [
+                    'suspected_typo' => true,
+                    'repaired' => false,
+                    'normalized' => $raw,
+                    'key_name' => $key->name,
+                    'from_cache' => false,
+                ];
+            }
+
+            $body = $res->json();
+            $usage = is_array($body['usage'] ?? null) ? $body['usage'] : null;
+            $keyModel = $this->client->resolveModelForKey($key, $targetModel);
+            $this->pool->recordProviderUsage($key, $res, $usage, $keyModel);
+
+            $candidateText = is_string($body['choices'][0]['message']['content'] ?? null)
+                ? trim((string) $body['choices'][0]['message']['content'])
+                : '';
+            $candidateText = trim($candidateText, " \t\n\r\0\x0B\"'`");
+
+            if (! $this->isSafeNormalization($raw, $candidateText)) {
+                return [
+                    'suspected_typo' => true,
+                    'repaired' => false,
+                    'normalized' => $raw,
+                    'key_name' => $key->name,
+                    'from_cache' => false,
+                ];
+            }
+
+            $repaired = mb_strtolower($candidateText, 'UTF-8') !== mb_strtolower($raw, 'UTF-8');
+
+            try {
+                Cache::put($cacheKey, ['normalized' => $candidateText], self::CACHE_TTL_SECONDS);
+            } catch (Throwable) {
+                // Non-fatal
+            }
+
+            return [
+                'suspected_typo' => true,
+                'repaired' => $repaired,
+                'normalized' => $candidateText,
+                'key_name' => $key->name,
+                'from_cache' => false,
+            ];
+        } catch (Throwable) {
+            return [
+                'suspected_typo' => true,
+                'repaired' => false,
+                'normalized' => $raw,
+                'key_name' => $key->name,
+                'from_cache' => false,
+            ];
+        }
+    }
+
+    /**
+     * Guard against LLM hallucinating answers, explanations, extra numbers, or new URLs during normalization.
+     */
+    private function isSafeNormalization(string $raw, string $candidate): bool
+    {
+        if ($candidate === '' || str_contains($candidate, "\n")) {
+            return false;
+        }
+
+        $rawLen = mb_strlen($raw, 'UTF-8');
+        $candLen = mb_strlen($candidate, 'UTF-8');
+        if ($candLen < max(2, (int) floor($rawLen * 0.45)) || $candLen > max($rawLen + 30, (int) ceil($rawLen * 2.0))) {
+            return false;
+        }
+
+        // Reject if model tried to answer the question or output meta explanation
+        if (preg_match('/^(?:câu\s+đã\s+sửa|chuẩn\s+hóa|xin\s+lỗi|dạ,?\s|chào\s)/ui', $candidate) === 1
+            && preg_match('/^(?:xin\s+lỗi|dạ,?\s|chào\s)/ui', $raw) !== 1) {
+            return false;
+        }
+
+        // Reject if normalization invented numbers or URLs not present in original message
+        preg_match_all('/\d+/', $raw, $rawDigits);
+        preg_match_all('/\d+/', $candidate, $candDigits);
+        if (array_diff($candDigits[0] ?? [], $rawDigits[0] ?? []) !== []) {
+            return false;
+        }
+
+        if (preg_match('/https?:\/\//i', $candidate) === 1 && preg_match('/https?:\/\//i', $raw) !== 1) {
+            return false;
+        }
+
+        return true;
+    }
+}

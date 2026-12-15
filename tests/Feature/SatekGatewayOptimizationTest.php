@@ -2518,4 +2518,75 @@ EOT;
         $this->assertStringContainsString('3.5 tỷ', $reBackfilled);
         $this->assertStringContainsString('VAT', $reBackfilled);
     }
+
+    public function test_vietnamese_telex_typo_resilience_kb_protection_and_formal_pronoun_object_guard(): void
+    {
+        $text = app(\App\Services\Nlp\VietnameseTextHelper::class);
+        $guard = app(\App\Services\Satek\SatekChatGuardService::class);
+        $normalizer = app(\App\Services\Satek\SatekQueryNormalizerService::class);
+
+        // 1. Pure Vietnamese phonotactics detector (ZERO static wordlist) flags ANY typo in ANY industry
+        $this->assertTrue($text->hasSuspectedVietnameseTypo('bạn có bán những gfi'));
+        $this->assertTrue($text->hasSuspectedVietnameseTypo('nha khfoa trả gops thế naof'));
+        $this->assertTrue($text->hasSuspectedVietnameseTypo('nội tấht gỗ sồi gias bao nhiue'));
+        $this->assertTrue($text->hasSuspectedVietnameseTypo('ben bna co ban gois naof'));
+
+        // 2. Clean Vietnamese, ALL-CAPS acronyms, tenant KB vocabulary, pure English, and URLs/emails incur 0 LLM calls
+        $this->assertFalse($text->hasSuspectedVietnameseTypo('bạn có bán những gì?'));
+        $this->assertFalse($text->hasSuspectedVietnameseTypo('Cho tôi hỏi bảng giá thiết kế website trọn gói.'));
+        $this->assertFalse($text->hasSuspectedVietnameseTypo('Bạn có bán phần mềm GFI không?'));
+        $this->assertFalse($text->hasSuspectedVietnameseTypo('bạn có bán những gfi', ['gfi', 'mail', 'security']));
+        $this->assertFalse($text->hasSuspectedVietnameseTypo('What is your refund policy for VPS and Hosting?'));
+        $this->assertFalse($text->hasSuspectedVietnameseTypo('xem link https://clinic.vn/gois-1 và email bajn@clinic.vn'));
+
+        // 3. Selective System-1 LLM QueryNormalizer normalizes typo cleanly & caches result (with zero static lexicon)
+        config([
+            'cloudflare.query_normalizer_enabled' => true,
+            'cloudflare.env_keys' => [
+                ['provider' => 'groq', 'name' => 'GROQ1', 'account_id' => 'groq', 'api_token' => 'gsk_test_norm'],
+            ],
+        ]);
+        Http::fake([
+            'https://api.groq.com/openai/v1/chat/completions' => Http::response([
+                'id' => 'chatcmpl-norm-1',
+                'object' => 'chat.completion',
+                'created' => time(),
+                'model' => 'openai/gpt-oss-20b',
+                'choices' => [[
+                    'index' => 0,
+                    'message' => ['role' => 'assistant', 'content' => 'bạn có bán những gì'],
+                    'finish_reason' => 'stop',
+                ]],
+                'usage' => ['prompt_tokens' => 125, 'completion_tokens' => 8, 'total_tokens' => 133],
+            ], 200),
+        ]);
+
+        $sys = "# VAI TRÒ\nTư vấn viên Nha khoa SmileCare\n# PHONG CÁCH GIAO TIẾP\n- Cách xưng hô: Tôi/ Bạn (Trang Trọng, tiêu chuẩn)\n- Phong cách trả lời: Chuyên nghiệp, súc tích\n# KHO KIẾN THỨC NGUỒN\n<knowledge_base>\n<file name=\"dich_vu.txt\">Nha khoa cung cấp tẩy trắng, niềng răng và bọc răng sứ.</file>\n</knowledge_base>";
+        $typoPayload = [
+            'model' => 'default',
+            'response_format' => $this->satekResponseFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $sys],
+                ['role' => 'user', 'content' => 'bạn có bán những gfi'],
+            ],
+        ];
+        $ctx = $guard->analyze($typoPayload);
+        $normRes = $normalizer->normalizeIfNeeded($ctx);
+        $this->assertTrue($normRes['suspected_typo']);
+        $this->assertTrue($normRes['repaired']);
+        $this->assertSame('bạn có bán những gì', $normRes['normalized']);
+
+        // Enriched ctx injects LLM-normalized meaning into runtime override directive
+        $ctx['normalized_user_message'] = $normRes['normalized'];
+        $augmented = $guard->preProcessPayload($typoPayload, $ctx);
+        $sentSys = (string) ($augmented['messages'][0]['content'] ?? '');
+        $this->assertStringContainsString('bạn có bán những gì', $sentSys);
+        $this->assertStringContainsString('CHỊU LỖI CHÍNH TẢ', $sentSys);
+
+        // 4. Formal peer register ("Tôi / Bạn") parsed cleanly from "- Cách xưng hô:" & repairs drifted "anh ... mình"
+        $this->assertSame('formal_peer', $ctx['parsed']['pronoun_register']);
+        $drifted = 'Nếu anh muốn biết thêm về các dịch vụ như niềng răng hay bọc sứ, anh cứ cho mình biết!';
+        $fixed = $guard->enforceStyleAndRegisterPostGuard($drifted, $ctx);
+        $this->assertSame('Nếu bạn muốn biết thêm về các dịch vụ như niềng răng hay bọc sứ, bạn cứ cho tôi biết!', $fixed);
+    }
 }

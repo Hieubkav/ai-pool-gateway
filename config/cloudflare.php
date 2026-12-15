@@ -173,6 +173,8 @@ return [
 
     'hallucination_guard_enabled' => filter_var(env('CF_AI_HALLUCINATION_GUARD_ENABLED', true), FILTER_VALIDATE_BOOL),
 
+    'query_normalizer_enabled' => filter_var(env('CF_AI_QUERY_NORMALIZER_ENABLED', true), FILTER_VALIDATE_BOOL),
+
     'hallucination_auto_repair' => filter_var(env('CF_AI_HALLUCINATION_AUTO_REPAIR', true), FILTER_VALIDATE_BOOL),
 
     'language_consistency_guard' => filter_var(env('CF_AI_LANGUAGE_CONSISTENCY_GUARD', true), FILTER_VALIDATE_BOOL),
