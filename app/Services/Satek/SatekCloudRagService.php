@@ -690,12 +690,11 @@ class SatekCloudRagService
             $tryAdd($urlMatchedIds[0], true);
         }
 
-        // Precompute query anchor tokens + per-file title-owner affinity so multi-attribute queries
-        // (e.g. "<service> + <policy/SLA/spec>") pick the chunk combining BOTH attributes over an unrelated file.
-        $queryAnchorTokens = array_values(array_unique(array_merge(
-            $this->text->tokenize($primaryUserQuery, true),
-            $mustCoverTerms
-        )));
+        // Precompute query anchor tokens, contiguous query bigrams, and per-file title-owner affinity so multi-attribute queries
+        // (e.g. "<service> + <policy/SLA/spec>") pick the chunk combining BOTH attributes and real phrases over accidental split hits.
+        $primaryTokens = $this->text->tokenize($primaryUserQuery, true);
+        $queryBigrams = $this->text->bigrams($primaryTokens);
+        $queryAnchorTokens = array_values(array_unique(array_merge($primaryTokens, $mustCoverTerms)));
         $sourceTitleAffinity = [];
         foreach ($activeChunks as $idx => $chunk) {
             $src = (string) ($chunk['source'] ?? '');
@@ -710,7 +709,7 @@ class SatekCloudRagService
             }
         }
 
-        // 5a. Guarantee authoritative rare-term / title-owner chunks FIRST (IDF-sorted with co-occurrence scoring)
+        // 5a. Guarantee authoritative rare-term / title-owner chunks FIRST (IDF-sorted with bigram & file-affinity scoring)
         foreach ($mustCoverTerms as $term) {
             $hasTitleOwnerInCorpus = false;
             foreach ($activeChunks as $idx => $chunk) {
@@ -747,7 +746,7 @@ class SatekCloudRagService
                 if (! $inTitle && ! $inBody) {
                     continue;
                 }
-                $score = ($rrfScores[$idx] ?? 0.0) * 100.0 + ($sparseRawScores[$idx] ?? 0.0) + ($inTitle ? 7.5 : 0.0);
+                $score = ($rrfScores[$idx] ?? 0.0) * 100.0 + ($sparseRawScores[$idx] ?? 0.0) + ($inTitle ? 16.0 : 0.0);
 
                 // Co-occurrence reward: prefer chunks that satisfy MORE distinct query tokens simultaneously
                 $coOccurHits = 0;
@@ -756,10 +755,21 @@ class SatekCloudRagService
                         $coOccurHits++;
                     }
                 }
-                $score += ($coOccurHits * 4.5);
+                $score += ($coOccurHits * 3.0);
 
-                // File-level topic affinity: when a rare attribute (e.g. "uptime", "warranty") appears across multiple services,
-                // prefer the chunk belonging to the service file that owns the query's title-owner term (e.g. "email").
+                // Contiguous phrase (bigram) reward: distinguishes real phrases ("hoàn tiền", "bảo hành", "trả góp")
+                // from accidental split single-token collisions ("hoàn toàn" + "tiền ảo").
+                if ($queryBigrams !== []) {
+                    $normChunk = ' '.$this->text->normalizeForSearch(($activeTitles[$idx] ?? '').' '.($chunk['content'] ?? '')).' ';
+                    foreach ($queryBigrams as $bg) {
+                        if (str_contains($normChunk, ' '.$bg.' ')) {
+                            $score += 10.0;
+                        }
+                    }
+                }
+
+                // File-level topic affinity: when a rare attribute (e.g. "uptime", "warranty", "installment") appears in
+                // multiple service files, strongly prefer the chunk belonging to the file owning the query's service title.
                 $src = (string) ($chunk['source'] ?? '');
                 $otherOwnedCount = 0;
                 foreach (array_keys($sourceTitleAffinity[$src] ?? []) as $ownedTerm) {
@@ -768,7 +778,7 @@ class SatekCloudRagService
                     }
                 }
                 if ($otherOwnedCount > 0) {
-                    $score += ($otherOwnedCount * 4.5);
+                    $score += ($otherOwnedCount * 14.0);
                 }
 
                 // Industry-agnostic: prefer chunks containing concrete price/spec definitions for the SKU over intro summaries
