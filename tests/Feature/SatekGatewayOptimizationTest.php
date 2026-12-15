@@ -1399,4 +1399,120 @@ EOT;
         $this->assertStringNotContainsString('đa ngôn ngữ', $summary);
         $this->assertStringNotContainsString('phở bò', $summary);
     }
+
+    public function test_chat_160_regressions_turn1_color_full_name_browsing_trap_unicode_bilingual_and_cf_groq_failover(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.env_keys' => [
+                ['provider' => 'cloudflare', 'name' => 'KEY3', 'account_id' => '33333333333333333333333333333333', 'api_token' => 'cf-timeout-1'],
+                ['provider' => 'cloudflare', 'name' => 'KEY4', 'account_id' => '44444444444444444444444444444444', 'api_token' => 'cf-slow-2'],
+                ['provider' => 'groq', 'name' => 'GROQ1', 'account_id' => 'groq', 'api_token' => 'gsk-fast-backup'],
+            ],
+            'cloudflare.adaptive_model_routing_enabled' => true,
+        ]);
+
+        $lead = app(\App\Services\Nlp\LeadAndSummaryExtractor::class);
+
+        // 1. "tên đầy đủ là Thảo Nguyên" extracts clean name without "Đầy Đủ Là"
+        $this->assertSame('Thảo Nguyên', $lead->extractName('À quên nhắc nãy mình gõ thiếu, gọi mình tên đầy đủ là Thảo Nguyên nhé.'));
+
+        // 2. Turn 1 captures omitted color ("màu xanh lá") even when previousSummary is empty
+        $turn1 = (string) $lead->mergeCumulativeSummary(
+            previousSummary: '',
+            modelSummary: 'Đề xuất gói Web2 cho website mỹ phẩm 8 trang, đa ngôn ngữ Anh‑Việt, hoá đơn VAT',
+            name: 'Thảo',
+            phone: '0971234567',
+            latestUserMessage: 'Chào shop, mình tên Thảo, SĐT 0971234567, mình cần làm website bán mỹ phẩm tông màu xanh lá tầm 8 trang, có đa ngôn ngữ Anh-Việt và xuất hóa đơn VAT nhé.',
+        );
+        $this->assertStringContainsString('màu xanh lá', $turn1);
+
+        // 3. Browsing "mẫu giao diện ... màu vàng" strips "màu vàng" cleanly
+        $afterTrap = (string) $lead->mergeCumulativeSummary(
+            previousSummary: $turn1,
+            modelSummary: 'hỏi mẫu giao diện bất động sản màu vàng',
+            name: 'Thảo Nguyên',
+            phone: '0939112233',
+            latestUserMessage: 'Mẫu giao diện website bất động sản màu vàng bên bạn nhìn có đẹp không?',
+        );
+        $this->assertStringContainsString('màu xanh lá', $afterTrap);
+        $this->assertStringNotContainsString('màu vàng', $afterTrap);
+
+        // 4. "bỏ phần đa ngôn ngữ đi" clears Unicode non-breaking hyphen "Anh‑Việt" (U+2011) and sets "không đa ngôn ngữ"
+        $afterCancel = (string) $lead->mergeCumulativeSummary(
+            previousSummary: $afterTrap,
+            modelSummary: 'Đổi sang website phòng khám 12 trang, tông màu tím, ngân sách 15 triệu, chốt gói Web2, xuất VAT.',
+            name: 'Thảo Nguyên',
+            phone: '0939112233',
+            latestUserMessage: 'Thôi mình đổi sang làm website phòng khám nha khoa, chọn tông màu tím, nâng lên 12 trang, ngân sách 15 triệu, chốt gói Web2, bỏ phần đa ngôn ngữ đi chỉ giữ xuất hóa đơn VAT thôi.',
+        );
+        $this->assertStringNotContainsString('Anh‑Việt', $afterCancel);
+        $this->assertStringNotContainsString('Anh-Việt', $afterCancel);
+        $this->assertStringContainsString('chỉ tiếng Việt', $afterCancel);
+        $this->assertStringContainsString('màu tím', $afterCancel);
+
+        // 5. Pure lead correction ("gọi mình tên đầy đủ là Thảo Nguyên nhé") hits 0ms FastRouter ack without echoing Turn 17
+        $kb = "<file name=\"web.txt\">\nSatek không bàn giao source code gói trọn gói.\nGói Web2: 299.000đ/tháng.\nGói Web3: 499.000đ/tháng.\n</file>";
+        $resLead = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekResponseFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(phone: '0971234567', name: 'Thảo', summary: $turn1, kbContent: $kb)],
+                ['role' => 'assistant', 'content' => 'Satek không bàn giao source code cho các gói thiết kế website trọn gói.'],
+                ['role' => 'user', 'content' => 'À quên nhắc nãy mình gõ thiếu, gọi mình tên đầy đủ là Thảo Nguyên nhé.'],
+            ],
+        ])->assertOk();
+
+        $leadDec = json_decode((string) $resLead->json('choices.0.message.content'), true);
+        $this->assertSame('Thảo Nguyên', $leadDec['name'] ?? null);
+        $this->assertStringNotContainsString('source code', (string) ($leadDec['reply'] ?? ''));
+
+        // 6. Primary CF timeout on Satek immediately fails over to fast Groq (not second slow CF key!)
+        Http::fake([
+            'https://api.cloudflare.com/*' => function () {
+                throw new \Illuminate\Http\Client\ConnectionException('cURL error 28: Operation timed out after 15000ms');
+            },
+            'https://api.groq.com/openai/v1/chat/completions' => Http::response([
+                'id' => 'chatcmpl-cf-to-groq',
+                'object' => 'chat.completion',
+                'created' => time(),
+                'model' => 'openai/gpt-oss-120b',
+                'choices' => [[
+                    'index' => 0,
+                    'message' => [
+                        'role' => 'assistant',
+                        'content' => json_encode([
+                            'name' => null,
+                            'phone' => null,
+                            'summary' => 'So sánh Web2 vs Web3.',
+                            'reply' => 'Gói Web2 có Hosting 5 GB, Gói Web3 có Hosting 7 GB.',
+                        ], JSON_UNESCAPED_UNICODE),
+                    ],
+                    'finish_reason' => 'stop',
+                ]],
+                'usage' => ['prompt_tokens' => 410, 'completion_tokens' => 45, 'total_tokens' => 455],
+            ], 200),
+            '*/ai/run/@cf/baai/bge-reranker-base' => Http::response(['result' => ['response' => []], 'success' => true], 200),
+        ]);
+
+        $resFailover = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekResponseFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(phone: '0939112233', name: 'Thảo Nguyên', summary: $afterCancel, kbContent: $kb)],
+                ['role' => 'user', 'content' => 'So sánh Web2 và Web3 khác nhau thế nào về dung lượng?'],
+            ],
+        ])->assertOk();
+
+        $failDec = json_decode((string) $resFailover->json('choices.0.message.content'), true);
+        $this->assertStringContainsString('Web2', (string) ($failDec['reply'] ?? ''));
+
+        $urls = collect(Http::recorded())->map(fn (array $pair): string => $pair[0]->url())->all();
+        // Should attempt 1 CF key then immediately jump to Groq (never hitting a 2nd slow CF key in between)
+        $groqIdx = array_search('https://api.groq.com/openai/v1/chat/completions', $urls, true);
+        $this->assertNotFalse($groqIdx);
+        $cfCountBeforeGroq = count(array_filter(array_slice($urls, 0, $groqIdx), fn (string $u): bool => str_contains($u, '/v1/chat/completions') || str_contains($u, 'api.cloudflare.com/client')));
+        $this->assertLessThanOrEqual(2, $cfCountBeforeGroq);
+    }
 }

@@ -86,15 +86,27 @@ class UpstreamExecutionStage
         }
 
         $isEscalation = ($routing['reason'] ?? null) === 'fallback_system2';
-        $fetchLimit = $isEscalation ? max($maxAttempts * 3, 8) : $maxAttempts;
+        $fetchLimit = ($isEscalation || $context->isSatek()) ? max($maxAttempts * 3, 10) : $maxAttempts;
         $candidates = $this->pool->pickCandidates($fetchLimit, $context->upstreamPayload, $targetModel);
 
-        if ($isEscalation && $candidates->isNotEmpty()) {
-            // When escalating after a System-1 stumble, prefer fast Groq (~2s) ahead of slower Cloudflare (~15-25s) to stay well inside CRM's 30s timeout
-            $candidates = $candidates
-                ->sortByDesc(static fn (PoolKey $candidate): int => $candidate->isGroq() ? 1 : 0)
-                ->values()
-                ->take($maxAttempts);
+        if ($candidates->isNotEmpty()) {
+            if ($isEscalation) {
+                // When escalating after a System-1 stumble, prefer fast Groq (~2s) ahead of slower Cloudflare (~15-25s) to stay well inside CRM's 30s timeout
+                $candidates = $candidates
+                    ->sortByDesc(static fn (PoolKey $candidate): int => $candidate->isGroq() ? 1 : 0)
+                    ->values()
+                    ->take($maxAttempts);
+            } elseif ($context->isSatek() && $candidates->count() > 1 && ! $candidates->first()->isGroq()) {
+                // Keep Attempt #0 fair to smart_balance, then immediately place fast Groq keys ahead of secondary slow CF keys so a single 15s CF timeout never cascades into a 24s SLA 504->417
+                $first = $candidates->first();
+                $backups = $candidates
+                    ->slice(1)
+                    ->sortByDesc(static fn (PoolKey $candidate): int => $candidate->isGroq() ? 1 : 0)
+                    ->values();
+                $candidates = collect([$first])->merge($backups)->take($maxAttempts);
+            } else {
+                $candidates = $candidates->take($maxAttempts);
+            }
         }
 
         if ($candidates->isEmpty()) {
@@ -363,7 +375,7 @@ class UpstreamExecutionStage
     private function isMemoryRecallQuery(string $query): bool
     {
         return (bool) preg_match(
-            '/(?:(?:tôi|mình|em|anh|chị)\s+(?:đã\s+|vừa\s+|nãy\s+|lúc\s+nãy\s+|hôm\s+trước\s+)?(?:(?:nói|bảo|nhắn)\s+(?:là\s+|rằng\s+)?(?:mình\s+|tôi\s+|em\s+)?)?(?:thích|nói|bảo|chọn|chốt|bán|kinh\s+doanh|làm|hỏi|cần|tên(?!\s+miền)|muốn|dùng|để\s+lại)\s+(?:màu|cái|gói|ngành|lĩnh\s+vực|mấy|nhiêu|gì|nào|sao|bao\s+nhiêu|đâu)|(?:tôi|mình|em)\s+(?:đang\s+)?(?:có|dùng|xài)\s+(?:tên(?!\s+miền)|sđt|số\s+(?:điện\s+thoại|đt|dt)|màu|ngân\s+sách|gói|ngành)\s+(?:là\s+)?(?:gì|nào|(?:bao\s+)?nhiêu|mấy)|(?:màu|ngân\s+sách|tên(?!\s+miền)|sđt|số\s+(?:điện\s+thoại|đt|dt)|ngành(?:\s+hàng)?|lĩnh\s+vực)(?:\s+(?:của|mà|hiện\s+tại))?\s+(?:tôi|mình|em)(?:\s+(?:thích|chọn|nói|dùng|có))?\s+(?:là\s+)?(?:gì|nào|(?:bao\s+)?nhiêu|mấy)|(?:mấy|bao\s+nhiêu)\s+(?:trang|nhân\s+viên|triệu)|(?:có\s+(?:cần|xuất)\s+(?:hóa\s+đơn\s+)?VAT|đa\s+ngôn\s+ngữ)\s+(?:không|ko|k)\b|(?:nhắc\s+lại|kiểm\s+tra\s+lại|tóm\s+tắt\s+lại)\b|what\s+(?:color|colour|budget|did\s+i|is\s+my\s+(?:name|phone|favorite)))/ui',
+            '/(?:(?:tôi|mình|em|anh|chị)\s+(?:đã\s+|vừa\s+|nãy\s+|lúc\s+nãy\s+|hôm\s+trước\s+)?(?:(?:nói|bảo|nhắn)\s+(?:là\s+|rằng\s+)?(?:mình\s+|tôi\s+|em\s+)?)?(?:thích|nói|bảo|chọn|chốt|bán|kinh\s+doanh|làm|hỏi|cần|tên(?!\s+miền)|muốn|dùng|để\s+lại)\s+(?:màu|cái|gói|ngành|lĩnh\s+vực|mấy|nhiêu|gì|nào|sao|bao\s+nhiêu|đâu)|(?:tôi|mình|em)\s+(?:đang\s+)?(?:có|dùng|xài)\s+(?:tên(?!\s+miền)|sđt|số\s+(?:điện\s+thoại|đt|dt)|màu|ngân\s+sách|gói|ngành)\s+(?:là\s+)?(?:gì|nào|(?:bao\s+)?nhiêu|mấy)|(?:màu|ngân\s+sách|tên(?!\s+miền)|sđt|số\s+(?:điện\s+thoại|đt|dt)|ngành(?:\s+hàng)?|lĩnh\s+vực)(?:\s+(?:web(?:site)?|hiện\s+tại|của|mà))*?\s+(?:tôi|mình|em)(?:\s+(?:thích|chốt|chọn|đổi|nói|dùng|có))*\s+(?:là\s+|sang\s+|thành\s+)?(?:gì|nào|(?:bao\s+)?nhiêu|mấy)|(?:mấy|bao\s+nhiêu)\s+(?:trang|nhân\s+viên|triệu)|(?:có\s+(?:cần|xuất)\s+(?:hóa\s+đơn\s+)?VAT|đa\s+ngôn\s+ngữ)\s+(?:không|ko|k)\b|(?:nhắc\s+lại|kiểm\s+tra\s+lại|tóm\s+tắt\s+(?:lại|giúp\s+(?:mình|tôi|em)|toàn\s+bộ))(?:\s+(?:thông\s+tin\s+cá\s+nhân|yêu\s+cầu\s+cuối\s+cùng|những\s+gì))?|what\s+(?:color|colour|budget|did\s+i|is\s+my\s+(?:name|phone|favorite)))/ui',
             $query
         );
     }

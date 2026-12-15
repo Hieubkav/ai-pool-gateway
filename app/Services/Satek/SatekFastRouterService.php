@@ -288,14 +288,15 @@ class SatekFastRouterService
             ];
         }
 
-        // 4. Pure Lead-Only Drop (supports commas like "Em là Lan ạ, số em 0987654321", excludes customer's own name from KB overlap!)
+        // 4. Pure Lead-Only Drop or Lead Correction (supports commas & updates like "gọi mình tên đầy đủ là Thảo Nguyên", "nhầm số cũ, số đúng là 0939112233", excludes KB/business queries!)
+        $hasPureAnalyticalBlock = (bool) preg_match('/\b(?:so\s+sánh|khác\s+nhau|nên\s+chọn|tại\s+sao|vì\s+sao|compare|difference|why\s+did)\b/ui', $latest);
         if (
             config('cloudflare.fast_router_lead_only_enabled', true)
             && $hasExtractedLead
-            && ! $hasComplexClause
+            && ! $hasPureAnalyticalBlock
             && ! $hasQuestionMark
             && ! $hasClearBusinessCue
-            && $len <= 80
+            && $len <= 115
         ) {
             $withoutLead = $latest;
             if (! empty($ctx['extracted_name'])) {
@@ -304,6 +305,8 @@ class SatekFastRouterService
             if (! empty($ctx['extracted_phone'])) {
                 $withoutLead = str_ireplace((string) $ctx['extracted_phone'], ' ', $withoutLead);
             }
+            // Strip pure Vietnamese lead-correction boilerplate ("gọi", "đầy đủ", "gõ thiếu", "nhầm số") so "gọi" never collides with "gói" in KB
+            $withoutLead = (string) preg_replace('/\b(?:gọi|gõ|thiếu|quên|nhắc|nhầm|sửa|cập\s+nhật|đầy\s+đủ|chính\s+xác|đúng|mới|cũ|hiện\s+tại|tên|số\s+điện\s+thoại|sđt)\b/ui', ' ', $withoutLead);
             $chunks = is_array($ctx['parsed']['knowledge_chunks'] ?? null) ? $ctx['parsed']['knowledge_chunks'] : [];
             if (! $this->hasKbVocabularyOverlap($withoutLead, $chunks)) {
                 return [
@@ -606,13 +609,13 @@ class SatekFastRouterService
         $low = mb_strtolower($text, 'UTF-8');
         $norm = $this->text->normalizeForSearch($text);
 
-        // Diacritic-sensitive check for Vietnamese homographs ("mua" buy vs "mưa" rain, "bán" sell vs "bạn" you)
-        if (preg_match('/\b(?:mua|bán\s+hàng|có\s+bán|giá\s+bán|giá\s+gói|giá\s+thuê)\b/u', $low)) {
+        // Diacritic-sensitive check for Vietnamese homographs ("mua" buy vs "mưa" rain, "bán" sell vs "bạn" you, "gói" package vs "gọi" call)
+        if (preg_match('/\b(?:mua|bán\s+hàng|có\s+bán|giá\s+bán|giá\s+gói|giá\s+thuê|gói)\b/u', $low)) {
             return true;
         }
 
         return (bool) preg_match(
-            '/\b(?:bang gia|bao gia|chi phi|goi|dich vu|san pham|tu van|dang ky|thue|web|website|vps|hosting|domain|ten mien|email|ssl|bao hanh|ho tro|chinh sach|thanh toan|hoa don|khuyen mai|uu dai|ban hang|co ban|gia bao nhieu|gia sao|may tien|price|pricing|cost|quote|service|services|product|package|plan|build|buy|support)\b/u',
+            '/\b(?:bang gia|bao gia|chi phi|dich vu|san pham|tu van|dang ky|thue|web|website|vps|hosting|domain|ten mien|email|ssl|bao hanh|ho tro|chinh sach|thanh toan|hoa don|khuyen mai|uu dai|ban hang|co ban|gia bao nhieu|gia sao|may tien|price|pricing|cost|quote|service|services|product|package|plan|build|buy|support)\b/u',
             $norm
         );
     }

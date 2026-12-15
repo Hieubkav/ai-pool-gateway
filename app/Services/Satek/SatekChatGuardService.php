@@ -309,16 +309,14 @@ class SatekChatGuardService
             $currentSummary = $this->normalizeOptionalString($decoded['summary']);
             $prevSummary = is_string($ctx['previous_summary'] ?? null) ? trim((string) $ctx['previous_summary']) : '';
 
-            if ($prevSummary !== '') {
-                $currentSummary = $this->lead->mergeCumulativeSummary(
-                    previousSummary: $prevSummary,
-                    modelSummary: $currentSummary,
-                    name: $finalName,
-                    phone: $finalPhone,
-                    latestUserMessage: (string) ($ctx['latest_user_message'] ?? ''),
-                    replyTopic: mb_substr($reply, 0, 90, 'UTF-8'),
-                );
-            }
+            $currentSummary = $this->lead->mergeCumulativeSummary(
+                previousSummary: $prevSummary,
+                modelSummary: $currentSummary,
+                name: $finalName,
+                phone: $finalPhone,
+                latestUserMessage: (string) ($ctx['latest_user_message'] ?? ''),
+                replyTopic: mb_substr($reply, 0, 90, 'UTF-8'),
+            );
             $enrichedSummary = $this->ensureLeadInSummary($currentSummary, $finalName, $finalPhone);
 
             if ($enrichedSummary !== $currentSummary || ($enrichedSummary !== null && ($decoded['summary'] ?? null) !== $enrichedSummary)) {
