@@ -698,11 +698,22 @@ class SatekCloudRagService
             $tryAdd($urlMatchedIds[0], true);
         }
 
-        // Precompute query anchor tokens, contiguous query bigrams, and per-file title-owner affinity so multi-attribute queries
-        // (e.g. "<service> + <policy/SLA/spec>") pick the chunk combining BOTH attributes and real phrases over accidental split hits.
+        // Precompute query anchor tokens, contiguous query bigrams (plus OOV bilingual synonym phrases), and per-file title-owner affinity.
+        // In Vietnamese, 2-syllable compounds ("hoàn tiền" != "hoàn toàn", "trả góp" != "trả lời", "bảo hành" != "bảo mật")
+        // must match as phrases when present in corpus so single-syllable homonyms never falsely satisfy coverage.
         $primaryTokens = $this->text->tokenize($primaryUserQuery, true);
         $queryBigrams = $this->text->bigrams($primaryTokens);
+        $weightedPrimary = $this->text->buildWeightedTerms($primaryUserQuery);
+        foreach (array_keys($weightedPrimary) as $wTerm) {
+            if (str_contains($wTerm, ' ') && ! in_array($wTerm, $queryBigrams, true)) {
+                $queryBigrams[] = $wTerm;
+            }
+        }
         $queryAnchorTokens = array_values(array_unique(array_merge($primaryTokens, $mustCoverTerms)));
+        $chunkNormBlobs = [];
+        foreach ($activeChunks as $idx => $chunk) {
+            $chunkNormBlobs[$idx] = ' '.$this->text->normalizeForSearch(($activeTitles[$idx] ?? '').' '.($chunk['content'] ?? '')).' ';
+        }
         $sourceTitleAffinity = [];
         foreach ($activeChunks as $idx => $chunk) {
             $src = (string) ($chunk['source'] ?? '');
@@ -717,7 +728,7 @@ class SatekCloudRagService
             }
         }
 
-        // 5a. Guarantee authoritative rare-term / title-owner chunks FIRST (IDF-sorted with bigram & file-affinity scoring)
+        // 5a. Guarantee authoritative rare-term / title-owner chunks FIRST (IDF-sorted with compound-phrase & file-affinity scoring)
         foreach ($mustCoverTerms as $term) {
             $hasTitleOwnerInCorpus = false;
             foreach ($activeChunks as $idx => $chunk) {
@@ -727,9 +738,34 @@ class SatekCloudRagService
                 }
             }
 
+            // Collect 2-word Vietnamese/bilingual compound phrases containing $term that ACTUALLY exist in the active corpus
+            $termCorpusPhrases = [];
+            foreach ($queryBigrams as $bg) {
+                if (! str_contains(' '.$bg.' ', ' '.$term.' ')) {
+                    continue;
+                }
+                foreach ($chunkNormBlobs as $blob) {
+                    if (str_contains($blob, ' '.$bg.' ')) {
+                        $termCorpusPhrases[] = $bg;
+                        break;
+                    }
+                }
+            }
+
             $alreadyCovered = false;
             foreach ($pickedIds as $pid) {
                 $pidSrc = (string) ($chunks[$pid]['source'] ?? '');
+                if ($termCorpusPhrases !== []) {
+                    $pidBlob = $chunkNormBlobs[$pid] ?? '';
+                    foreach ($termCorpusPhrases as $tp) {
+                        if (str_contains($pidBlob, ' '.$tp.' ')) {
+                            $alreadyCovered = true;
+                            break 2;
+                        }
+                    }
+
+                    continue;
+                }
                 if ($hasTitleOwnerInCorpus) {
                     if (isset($chunkTitleTokenSets[$pid][$term])
                         || (isset($chunkTokenSets[$pid][$term]) && isset($sourceTitleAffinity[$pidSrc][$term]))) {
@@ -765,16 +801,12 @@ class SatekCloudRagService
                 }
                 $score += ($coOccurHits * 3.0);
 
-                // Contiguous phrase (bigram) reward anchored to $term: distinguishes real phrases ("hoàn tiền", "bảo hành", "trả góp")
-                // from accidental split single-token collisions ("hoàn toàn" + "tiền ảo"), without letting boilerplate bigrams ("chính sách", "dịch vụ") hijack rank.
-                if ($queryBigrams !== []) {
-                    $normChunk = ' '.$this->text->normalizeForSearch(($activeTitles[$idx] ?? '').' '.($chunk['content'] ?? '')).' ';
-                    foreach ($queryBigrams as $bg) {
-                        if (! str_contains(' '.$bg.' ', ' '.$term.' ')) {
-                            continue;
-                        }
+                // Contiguous compound-phrase reward anchored to $term ("hoàn tiền" vs "hoàn toàn", "trả góp" vs "trả lời")
+                if ($termCorpusPhrases !== []) {
+                    $normChunk = $chunkNormBlobs[$idx] ?? '';
+                    foreach ($termCorpusPhrases as $bg) {
                         if (str_contains($normChunk, ' '.$bg.' ')) {
-                            $score += 15.0;
+                            $score += 22.0;
                         }
                     }
                 }
