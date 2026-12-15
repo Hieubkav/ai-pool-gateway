@@ -193,6 +193,14 @@ class SatekFastRouterService
                     if (! empty($ctx['effective_phone'])) {
                         $answer = $this->guard->stripContactAskCta($answer);
                     }
+                    // E6: Under `direct` style, condense verbose multi-paragraph Q&A answers or yield to LLM if core is still too long
+                    if ($responseStyle === 'direct') {
+                        $condensed = $this->guard->condenseDirectQnaAnswer($answer, 380);
+                        if ($condensed === null) {
+                            return $pass;
+                        }
+                        $answer = $condensed;
+                    }
                     $answer = $this->guard->enforceStyleAndRegisterPostGuard($answer, $ctx);
                     $answer .= $this->buildLeadAckSuffix($ctx);
 

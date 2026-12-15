@@ -267,9 +267,9 @@ class SatekHallucinationGuardService
                 'Bản nháp trước vi phạm quy tắc trung thực vì chứa thông tin KHÔNG CÓ trong <knowledge_base> / <qna_list>:',
                 '- '.implode("\n- ", $issues),
                 'Yêu cầu bắt buộc:',
-                '1. XÓA HOÀN TOÀN các mức giá, cấu hình hoặc đường dẫn không có thật kể trên.',
-                '2. CHỈ trích dẫn đúng mức giá, tên gói và đường dẫn xuất hiện nguyên văn trong <knowledge_base> / <qna_list>.',
-                '3. Nếu tài liệu không có gói hoặc mức giá khách hỏi, hãy thông báo thẳng thắn rằng hệ thống hiện chưa có thông tin/bảng giá niêm yết cho mục đó. Tuyệt đối không suy diễn hay bịa số.',
+                '1. XÓA HOÀN TOÀN các mức giá, cấu hình hoặc đường dẫn bị cảnh báo ở trên.',
+                '2. GIỮ NGUYÊN toàn bộ các tên gói, thông số và mức giá HỢP LỆ xuất hiện nguyên văn trong <knowledge_base> / <qna_list>; KHÔNG xóa cả câu trả lời thành "chưa có thông tin" nếu tài liệu có sẵn gói khách hỏi.',
+                '3. CHỈ khi tài liệu thực sự không có gói hoặc mức giá khách hỏi, mới thông báo thẳng thắn rằng hệ thống hiện chưa có thông tin/bảng giá niêm yết cho mục đó. Tuyệt đối không suy diễn hay bịa số.',
                 '4. '.$langNote,
             ]);
         }
@@ -476,8 +476,10 @@ class SatekHallucinationGuardService
             return (int) $digits * $multiplier;
         }
 
-        // Handle thousand separators like "1,200" vs decimal like "7,9" or "7.9"
-        if (preg_match('/^\d{1,3}(?:[.,]\d{3})+$/', $numStr)) {
+        // Handle thousand separators like "1,200" (USD / k) vs decimal fractions of million/billion like "3.588 triệu" (= 3,588,000, NEVER 3.588 billion!)
+        $isThousandGrouped = (bool) preg_match('/^\d{1,3}(?:[.,]\d{3})+$/', $numStr);
+        $hasMultipleGroups = (bool) preg_match('/^\d{1,3}(?:[.,]\d{3}){2,}$/', $numStr);
+        if ($isThousandGrouped && ($multiplier < 1_000_000 || $hasMultipleGroups)) {
             $digits = preg_replace('/[.,]/', '', $numStr) ?? '';
 
             return (int) $digits * $multiplier;
@@ -517,6 +519,8 @@ class SatekHallucinationGuardService
             }
         }
 
+        $hasVatContext = preg_match('/\bVAT\b|thuế\s+giá\s+trị\s+gia\s+tăng/ui', $reply) === 1;
+
         $derived = [];
         foreach ($sourcePriceEntries as $sp) {
             if ($sp['currency'] !== 'VND' || $sp['amount'] <= 0 || $sp['amount'] > 50_000_000) {
@@ -524,6 +528,14 @@ class SatekHallucinationGuardService
             }
 
             $base = $sp['amount'];
+            if ($hasVatContext) {
+                foreach ([1.08, 1.10] as $vatFactor) {
+                    $withVat = (int) round($base * $vatFactor);
+                    $derived['VND:'.$withVat] = true;
+                    $derived['VND:'.(int) (round($withVat / 1000) * 1000)] = true;
+                }
+            }
+
             foreach ([3, 6, 12, 24, 36] as $months) {
                 $periodTotal = $base * $months;
                 $derived['VND:'.$periodTotal] = true;

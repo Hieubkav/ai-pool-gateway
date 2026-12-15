@@ -144,7 +144,7 @@ class LeadAndSummaryExtractor
 
     public function __construct(private readonly VietnameseTextHelper $text) {}
 
-    public function extractPhone(string $latestUserMessage): ?string
+    public function extractPhone(string $latestUserMessage, string $systemPromptDigits = ''): ?string
     {
         if (trim($latestUserMessage) === '') {
             return null;
@@ -154,11 +154,23 @@ class LeadAndSummaryExtractor
             return null;
         }
 
+        // E1: Do not treat company hotline verification questions ("Số hotline 0988434937 có phải số của tôi không?") as customer phone capture
+        $isHotlineQuestionWithoutSelfClaim = (bool) preg_match('/(?:(?:số\s+)?(?:hotline|tổng\s+đài|công\s+ty)|có\s+phải\s+số\s+của\s+(?:tôi|mình|em)\s+không)/ui', $latestUserMessage)
+            && ! preg_match('/(?:số(?:\s+điện\s+thoại)?\s+(?:của\s+)?(?:tôi|mình|em)\s+là|liên\s+hệ\s+(?:tôi|mình|em)\s+(?:qua|theo)|đổi\s+(?:sang|lại)\s+số)/ui', $latestUserMessage);
+
         foreach ($matches[0] as $raw) {
             $normalized = $this->normalizeVietnamesePhone($raw);
-            if ($normalized !== null) {
-                return $normalized;
+            if ($normalized === null) {
+                continue;
             }
+            if ($systemPromptDigits !== '' && str_contains($systemPromptDigits, $normalized)) {
+                continue;
+            }
+            if ($isHotlineQuestionWithoutSelfClaim) {
+                continue;
+            }
+
+            return $normalized;
         }
 
         return null;
@@ -1125,7 +1137,7 @@ class LeadAndSummaryExtractor
         }
 
         return (bool) preg_match(
-            '/(?:(?:tôi|mình|em)\s+(?:đã\s+|vừa\s+|nãy\s+|lúc\s+nãy\s+)?(?:có\s+|đang\s+)?(?:tên(?!\s+miền)|sđt|số\s+(?:điện\s+thoại|đt|dt)|thích\s+(?:web(?:site)?\s+)?màu|ngân\s+sách|bán\s+gì|làm\s+(?:web\s+)?ngành\s+gì|chốt\s+(?:làm|gói|đổi|màu|ngành|web)|cần\s+mấy\s+trang)|(?:tôi|mình|em)\s+(?:đã\s+)?chốt\s+.{0,36}\b(?:gì|nào|bao\s+nhiêu|mấy)\b|(?:màu\s+(?:website|web|gì)|ngành\s+gì|bao\s+nhiêu\s+trang).{0,28}(?:mình|tôi|em|chốt|đổi)|(?:nhắc\s+lại|kiểm\s+tra\s+lại|tóm\s+tắt(?:\s+lại|\s+giúp|\s+toàn\s+bộ)?)\s+(?:thông\s+tin|yêu\s+cầu|mình|tôi|em)|^(?:nhắc\s+lại|kiểm\s+tra\s+lại|tóm\s+tắt\s+(?:lại|giúp\s+(?:mình|tôi|em)))\b|what\s+(?:is\s+my\s+(?:name|phone|favorite)|color\s+did\s+i))/ui',
+            '/(?:(?:tôi|mình|em)\s+(?:đã\s+|vừa\s+|nãy\s+|lúc\s+nãy\s+)?(?:có\s+|đang\s+)?(?:tên(?!\s+miền)|sđt|số\s+(?:điện\s+thoại|đt|dt)|thích\s+(?:web(?:site)?\s+)?màu|ngân\s+sách|bán\s+gì|làm\s+(?:web\s+)?ngành\s+gì|chốt\s+(?:làm|gói|đổi|màu|ngành|web)|cần\s+mấy\s+trang)|(?:tôi|mình|em)\s+(?:có\s+)?còn\s+(?:yêu\s+cầu|cần|muốn|làm|chọn)\b|(?:tôi|mình|em)\s+(?:đã\s+)?chốt\s+.{0,36}\b(?:gì|nào|bao\s+nhiêu|mấy)\b|(?:màu\s+(?:website|web|gì)|ngành\s+gì|bao\s+nhiêu\s+trang).{0,28}(?:mình|tôi|em|chốt|đổi)|(?:nhắc\s+lại|kiểm\s+tra\s+lại|tóm\s+tắt(?:\s+lại|\s+giúp|\s+toàn\s+bộ)?)\s+(?:thông\s+tin|yêu\s+cầu|mình|tôi|em)|^(?:nhắc\s+lại|kiểm\s+tra\s+lại|tóm\s+tắt\s+(?:lại|giúp\s+(?:mình|tôi|em)))\b|what\s+(?:is\s+my\s+(?:name|phone|favorite)|color\s+did\s+i))/ui',
             $trimmed
         );
     }

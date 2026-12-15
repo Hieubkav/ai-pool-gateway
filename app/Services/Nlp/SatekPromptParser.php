@@ -255,6 +255,7 @@ class SatekPromptParser
         $lines = preg_split('/\R/u', trim($text)) ?: [];
         $chunks = [];
         $currentTitle = $source;
+        $currentMajorSection = '';
         $buffer = [];
 
         $flush = function () use (&$chunks, &$buffer, &$currentTitle, $source, $maxChunkLen): void {
@@ -306,12 +307,22 @@ class SatekPromptParser
             if (preg_match('/^#{1,4}\s+(.+)$/u', $trimmed, $h)) {
                 $flush();
                 $currentTitle = trim($h[1]);
+                $currentMajorSection = $currentTitle;
 
                 continue;
             }
             if (preg_match('/^\[([^\]]{3,120})\]$/u', $trimmed, $bracket)) {
                 $flush();
-                $currentTitle = trim($bracket[1]);
+                $heading = trim($bracket[1]);
+                if (preg_match('/^\d+\./u', $heading)) {
+                    $currentMajorSection = $heading;
+                    $currentTitle = $heading;
+                } elseif ($currentMajorSection !== '' && ! str_contains($heading, $currentMajorSection)) {
+                    // Keep parent numbered section breadcrumb on unnumbered callouts so nested items stay searchable
+                    $currentTitle = $currentMajorSection.' › '.$heading;
+                } else {
+                    $currentTitle = $heading;
+                }
                 $buffer[] = $line;
 
                 continue;
@@ -319,6 +330,7 @@ class SatekPromptParser
             if (preg_match('/^(?:[IVX]+\.|PHẦN\s+\d+[:.]?)\s+(.{3,100})$/u', $trimmed, $roman)) {
                 $flush();
                 $currentTitle = trim($roman[1]);
+                $currentMajorSection = $currentTitle;
                 $buffer[] = $line;
 
                 continue;

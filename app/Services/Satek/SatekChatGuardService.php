@@ -5,40 +5,49 @@ namespace App\Services\Satek;
 use App\Services\Nlp\LeadAndSummaryExtractor;
 use App\Services\Nlp\SatekPromptParser;
 use App\Services\Nlp\VietnameseTextHelper;
+use App\Services\Satek\ReplyPostProcessors\ChatboxFormattingProcessor;
+use App\Services\Satek\ReplyPostProcessors\ContactCtaGuardProcessor;
+use App\Services\Satek\ReplyPostProcessors\MemoryRecallUxProcessor;
+use App\Services\Satek\ReplyPostProcessors\StyleAndRegisterProcessor;
 use Illuminate\Support\Facades\Cache;
 
+/**
+ * Facade coordinating Satek request analysis, security shields, override directive construction,
+ * lead/summary integrity guards, and the modular ReplyPostProcessors pipeline.
+ */
 class SatekChatGuardService
 {
     /** Bump whenever chunking/RAG/cache logic changes so stale FAQ cache rows auto-invalidate without manual truncate */
-    private const KB_HASH_ALGO_VERSION = 'v6';
+    private const KB_HASH_ALGO_VERSION = 'v7';
+
+    private readonly ChatboxFormattingProcessor $formattingProcessor;
+
+    private readonly ContactCtaGuardProcessor $ctaGuardProcessor;
+
+    private readonly MemoryRecallUxProcessor $memoryRecallProcessor;
+
+    private readonly StyleAndRegisterProcessor $styleRegisterProcessor;
 
     public function __construct(
         private readonly SatekPromptParser $parser,
         private readonly LeadAndSummaryExtractor $lead,
         private readonly VietnameseTextHelper $text,
-    ) {}
+        ?ChatboxFormattingProcessor $formattingProcessor = null,
+        ?ContactCtaGuardProcessor $ctaGuardProcessor = null,
+        ?MemoryRecallUxProcessor $memoryRecallProcessor = null,
+        ?StyleAndRegisterProcessor $styleRegisterProcessor = null,
+    ) {
+        $this->formattingProcessor = $formattingProcessor ?? new ChatboxFormattingProcessor();
+        $this->ctaGuardProcessor = $ctaGuardProcessor ?? new ContactCtaGuardProcessor();
+        $this->memoryRecallProcessor = $memoryRecallProcessor ?? new MemoryRecallUxProcessor($this->lead, $this->text);
+        $this->styleRegisterProcessor = $styleRegisterProcessor ?? new StyleAndRegisterProcessor($this->ctaGuardProcessor);
+    }
 
     /**
      * Analyze incoming OpenAI-compatible payload to detect Satek CRM context and customer lead state.
      *
      * @param  array<string, mixed>  $payload
-     * @return array{
-     *     is_satek: bool,
-     *     is_satek_structured: bool,
-     *     expects_satek_json: bool,
-     *     language: string,
-     *     known_name: ?string,
-     *     known_phone: ?string,
-     *     extracted_name: ?string,
-     *     extracted_phone: ?string,
-     *     effective_name: ?string,
-     *     effective_phone: ?string,
-     *     previous_summary: ?string,
-     *     latest_user_message: string,
-     *     has_media: bool,
-     *     kb_hash: string,
-     *     parsed: array<string, mixed>
-     * }
+     * @return array<string, mixed>
      */
     public function analyze(array $payload): array
     {
@@ -61,8 +70,11 @@ class SatekChatGuardService
             ? ($this->lead->sanitizeModelPhone($rawKnownPhone) ?? $rawKnownPhone)
             : null;
 
-        $systemPromptDigits = ($parsed['system_prompt'] ?? '') !== ''
-            ? (preg_replace('/\D+/u', '', (string) $parsed['system_prompt']) ?? '')
+        // Strip `# THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT` section before computing company-only digits so customer's known phone is never treated as company hotline
+        $kbOnlyPrompt = preg_replace('/#\s*THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT.*$/us', '', (string) ($parsed['system_prompt'] ?? ''))
+            ?? (string) ($parsed['system_prompt'] ?? '');
+        $systemPromptDigits = $kbOnlyPrompt !== ''
+            ? (preg_replace('/\D+/u', '', $kbOnlyPrompt) ?? '')
             : '';
 
         if ($knownName === null && $previousSummary !== null && $previousSummary !== '') {
@@ -76,7 +88,8 @@ class SatekChatGuardService
         $isPromptInjection = $this->isPromptInjectionAttempt($latestUser);
         $isHardSecurityAttack = $this->isHardSecurityAttack($latestUser);
 
-        $extractedPhone = $isPromptInjection ? null : $this->lead->extractPhone($latestUser);
+        // E1: Exclude company hotline/KB numbers right at extraction time
+        $extractedPhone = $isPromptInjection ? null : $this->lead->extractPhone($latestUser, $systemPromptDigits);
         $extractedName = $isPromptInjection ? null : $this->lead->extractName($latestUser);
 
         $effectivePhone = $extractedPhone ?: $knownPhone;
@@ -176,10 +189,8 @@ class SatekChatGuardService
     }
 
     /**
-     * Deterministic post-processing of upstream Satek JSON response:
-     * - Strips redundant phone/email ask CTAs when phone is already known
-     * - Backfills missed name/phone extraction from latest user message
-     * - Preserves customer phone/name in summary so context never decays
+     * Deterministic post-processing of upstream Satek JSON response via the modular ReplyPostProcessors pipeline
+     * plus lead/phone/summary integrity reconciliation.
      *
      * @param  array<string, mixed>  $body
      * @param  array<string, mixed>  $ctx
@@ -202,33 +213,26 @@ class SatekChatGuardService
         }
 
         $changed = false;
-
         $reply = is_string($decoded['reply']) ? $decoded['reply'] : (string) $decoded['reply'];
-        if (config('cloudflare.text_only_media_guard', true)) {
-            $withoutImages = $this->stripMarkdownImages($reply);
-            if ($withoutImages !== $reply) {
-                $reply = $withoutImages;
-                $decoded['reply'] = $reply;
-                $changed = true;
-            }
-        }
-        if (! empty($ctx['effective_phone'])) {
-            $cleanedReply = $this->stripContactAskCta($reply);
-            if ($cleanedReply !== $reply) {
-                $reply = $cleanedReply;
-                $decoded['reply'] = $reply;
-                $changed = true;
-            }
-        } elseif (! empty($ctx['effective_name'])) {
-            $cleanedReply = $this->stripRedundantNameAskFromCta($reply);
-            if ($cleanedReply !== $reply) {
-                $reply = $cleanedReply;
-                $decoded['reply'] = $reply;
-                $changed = true;
-            }
+
+        // Stage 1: Chatbox formatting hygiene (literal \n, Unicode thin-space currency/phone, packed bullets, images)
+        $formattedReply = $this->formattingProcessor->process($reply, $ctx);
+        if ($formattedReply !== $reply) {
+            $reply = $formattedReply;
+            $decoded['reply'] = $reply;
+            $changed = true;
         }
 
-        $selfRecallReply = $this->repairSelfLeadRecallReply($reply, $ctx);
+        // Stage 2: CTA & cliffhanger hygiene
+        $ctaCleanedReply = $this->ctaGuardProcessor->process($reply, $ctx);
+        if ($ctaCleanedReply !== $reply) {
+            $reply = $ctaCleanedReply;
+            $decoded['reply'] = $reply;
+            $changed = true;
+        }
+
+        // Stage 3: Memory recall repair & UX humanization
+        $selfRecallReply = $this->memoryRecallProcessor->repairSelfLeadRecallReply($reply, $ctx);
         if ($selfRecallReply !== $reply) {
             $reply = $selfRecallReply;
             $decoded['reply'] = $reply;
@@ -239,31 +243,50 @@ class SatekChatGuardService
             $changed = true;
         }
 
-        $uxReply = $this->humanizeRoboticRecallReply($reply, $ctx);
+        $uxReply = $this->memoryRecallProcessor->humanizeRoboticRecallReply($reply, $ctx);
         if ($uxReply !== $reply) {
             $reply = $uxReply;
             $decoded['reply'] = $reply;
             $changed = true;
         }
 
-        $withoutBait = $this->stripCliffhangerBait($reply);
-        if ($withoutBait !== $reply) {
-            $reply = $withoutBait;
-            $decoded['reply'] = $reply;
-            $changed = true;
-        }
-
-        $styleGuarded = $this->enforceStyleAndRegisterPostGuard($reply, $ctx);
+        // Stage 4: Style & pronoun register guard
+        $styleGuarded = $this->styleRegisterProcessor->process($reply, $ctx);
         if ($styleGuarded !== $reply) {
             $reply = $styleGuarded;
             $decoded['reply'] = $reply;
             $changed = true;
         }
 
+        // Stage 5: Lead phone/name/summary integrity guard
+        if ($this->reconcileLeadAndSummary($decoded, $reply, $ctx)) {
+            $changed = true;
+        }
+
+        if ($changed) {
+            $encoded = json_encode($decoded, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+            if (is_string($encoded) && $encoded !== '') {
+                $body['choices'][0]['message']['content'] = $encoded;
+            }
+        }
+
+        return $body;
+    }
+
+    /**
+     * Reconcile JSON `phone`, `name`, and cumulative `summary` fields with strict anti-hotline / anti-injection guards.
+     *
+     * @param  array<string, mixed>  $decoded
+     * @param  array<string, mixed>  $ctx
+     */
+    private function reconcileLeadAndSummary(array &$decoded, string $reply, array $ctx): bool
+    {
+        $changed = false;
         $isPromptInjection = ! empty($ctx['is_prompt_injection']);
 
         $systemPromptRaw = (string) ($ctx['parsed']['system_prompt'] ?? '');
-        $systemDigits = $systemPromptRaw !== '' ? (preg_replace('/\D+/u', '', $systemPromptRaw) ?? '') : '';
+        $kbOnlyPrompt = preg_replace('/#\s*THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT.*$/us', '', $systemPromptRaw) ?? $systemPromptRaw;
+        $systemDigits = $kbOnlyPrompt !== '' ? (preg_replace('/\D+/u', '', $kbOnlyPrompt) ?? '') : '';
 
         if (array_key_exists('phone', $decoded)) {
             $modelPhone = $this->normalizeOptionalString($decoded['phone']);
@@ -280,15 +303,18 @@ class SatekChatGuardService
                     $rawDigits = '0'.substr($rawDigits, 2);
                 }
                 $checkDigits = $sanitizedPhone !== null ? (preg_replace('/\D+/u', '', $sanitizedPhone) ?? '') : $rawDigits;
+                $knownPhoneDigits = is_string($ctx['known_phone'] ?? null)
+                    ? (preg_replace('/\D+/u', '', (string) $ctx['known_phone']) ?? '')
+                    : '';
 
-                $isCompanyNumber = empty($ctx['extracted_phone'])
-                    && empty($ctx['known_phone'])
-                    && $systemDigits !== ''
+                // E1: A company hotline appearing in KB/SSOT is NEVER a customer phone unless it was explicitly passed in known_phone
+                $isCompanyNumber = $systemDigits !== ''
                     && $checkDigits !== ''
+                    && $checkDigits !== $knownPhoneDigits
                     && str_contains($systemDigits, $checkDigits);
 
                 if ($isCompanyNumber) {
-                    $decoded['phone'] = null;
+                    $decoded['phone'] = ! empty($ctx['extracted_phone']) ? $ctx['extracted_phone'] : null;
                     $changed = true;
                 } elseif ($sanitizedPhone !== $modelPhone) {
                     $decoded['phone'] = $sanitizedPhone ?? (! empty($ctx['extracted_phone']) ? $ctx['extracted_phone'] : null);
@@ -313,7 +339,6 @@ class SatekChatGuardService
                 $decoded['name'] = $extractedName;
                 $changed = true;
             } elseif ($extractedName !== null && ($modelName === null || mb_stripos($modelName, $extractedName, 0, 'UTF-8') === false)) {
-                // Customer explicitly introduced or corrected their name in this turn -> prioritize it over stale/empty model name
                 $decoded['name'] = $extractedName;
                 $changed = true;
             }
@@ -341,86 +366,39 @@ class SatekChatGuardService
             }
         }
 
-        if ($changed) {
-            $encoded = json_encode($decoded, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
-            if (is_string($encoded) && $encoded !== '') {
-                $body['choices'][0]['message']['content'] = $encoded;
-            }
-        }
+        return $changed;
+    }
 
-        return $body;
+    // --- Backwards-compatible Facade Delegates ---
+
+    public function stripContactAskCta(string $reply): string
+    {
+        return $this->ctaGuardProcessor->stripContactAskCta($reply);
+    }
+
+    public function stripRedundantNameAskFromCta(string $reply): string
+    {
+        return $this->ctaGuardProcessor->stripRedundantNameAskFromCta($reply);
+    }
+
+    public function stripCliffhangerBait(string $reply): string
+    {
+        return $this->ctaGuardProcessor->stripCliffhangerBait($reply);
     }
 
     /**
-     * Strip trailing contact-request CTA sentences/paragraphs (VI & EN) while preserving the main answer.
+     * @param  array<string, mixed>  $ctx
      */
-    public function stripContactAskCta(string $reply): string
+    public function enforceStyleAndRegisterPostGuard(string $reply, array $ctx): string
     {
-        $original = trim($reply);
-        if ($original === '') {
-            return $original;
-        }
+        $formatted = $this->formattingProcessor->process($reply, $ctx);
 
-        $candidate = $original;
+        return $this->styleRegisterProcessor->process($formatted, $ctx);
+    }
 
-        // 1. Strip whole trailing paragraph(s) if they are pure contact-ask CTAs
-        $paragraphs = preg_split('/\R{2,}/u', $candidate) ?: [$candidate];
-        while (count($paragraphs) > 1) {
-            $last = trim($paragraphs[count($paragraphs) - 1]);
-            if ($last !== '' && $this->isContactAskCtaBlock($last)) {
-                array_pop($paragraphs);
-                continue;
-            }
-            break;
-        }
-        $candidate = trim(implode("\n\n", $paragraphs));
-
-        // 2. Strip trailing line inside the last paragraph if separated by single newline
-        $lines = preg_split('/\R/u', $candidate) ?: [$candidate];
-        while (count($lines) > 1) {
-            $lastLine = trim($lines[count($lines) - 1]);
-            if ($lastLine !== '' && $this->isContactAskCtaBlock($lastLine)) {
-                array_pop($lines);
-                continue;
-            }
-            break;
-        }
-        $candidate = trim(implode("\n", $lines));
-
-        // 3. Strip trailing inline CTA sentence (e.g. "... phù hợp. Vui lòng để lại **Họ tên + SĐT hoặc Email** để...")
-        $inlinePatterns = [
-            '/\s+(?:[*_`]+)?(?:Vui\s+lòng|Bạn\s+vui\s+lòng|Anh\/chị\s+vui\s+lòng|Quý\s+khách\s+vui\s+lòng|Xin\s+vui\s+lòng|Hãy|Mời\s+bạn)\s+(?:để\s+lại|cung\s+cấp|gửi(?:\s+lại)?|nhắn(?:\s+giúp)?|cho\s+(?:mình|chúng\s+tôi|em)\s+xin)\b[^\r\n]*?(?:sđt|số\s+điện\s+thoại|điện\s+thoại|email|zalo|thông\s+tin\s+liên\s+hệ|họ\s*(?:và\s*)?tên|tên\s*\+)[^\r\n]*$/ui',
-            '/\s+(?:[*_`]+)?(?:Please|Kindly)\s+(?:share|provide|leave|send|give)\b[^\r\n]*?(?:phone(?:\s+number)?|email|contact(?:\s+info|\s+details)?|full\s+name)[^\r\n]*$/ui',
-        ];
-
-        foreach ($inlinePatterns as $pattern) {
-            $stripped = preg_replace($pattern, '', $candidate);
-            if (is_string($stripped) && trim($stripped) !== '') {
-                $candidate = trim($stripped);
-            }
-        }
-
-        // 4. Strip mid-paragraph contact-ask clauses/sentences even when followed by a polite closing sentence
-        // (skip informational VNNIC/domain registration requirement lines mentioning CCCD/CMND/hồ sơ/quy định)
-        if (! preg_match('/(?:CCCD|CMND|giấy\s+tờ|hồ\s+sơ|quy\s+định|VNNIC)/ui', $candidate)) {
-            $midPatterns = [
-                '/\s*(?:,|;)?\s*hoặc\s+(?:để\s+lại|cung\s+cấp|gửi)\b[^.!?\r\n]{0,80}(?:sđt|số\s+điện\s+thoại|điện\s+thoại)[^.!?\r\n]{0,80}/ui',
-                '/\s*(?:Vui\s+lòng|Bạn\s+vui\s+lòng|Quý\s+khách\s+vui\s+lòng|Hãy)\s+(?:để\s+lại|cung\s+cấp|gửi(?:\s+lại)?)\b[^.!?\r\n]{0,80}(?:sđt|số\s+điện\s+thoại|điện\s+thoại)[^.!?\r\n]{0,80}[.!]?/ui',
-            ];
-            foreach ($midPatterns as $midPattern) {
-                $stripped = preg_replace($midPattern, '', $candidate);
-                if (is_string($stripped) && $stripped !== $candidate && trim($stripped) !== '') {
-                    $candidate = trim(preg_replace('/[ \t]{2,}/u', ' ', $stripped) ?? $stripped);
-                }
-            }
-        }
-
-        // Safety net: never wipe out the entire reply if it was only a short message
-        if (mb_strlen($candidate, 'UTF-8') < 10) {
-            return $original;
-        }
-
-        return $candidate;
+    public function condenseDirectQnaAnswer(string $answer, int $maxChars = 380): ?string
+    {
+        return $this->styleRegisterProcessor->condenseDirectQnaAnswer($answer, $maxChars);
     }
 
     public function detectLanguage(string $text): string
@@ -444,7 +422,6 @@ class SatekChatGuardService
             return 'en';
         }
 
-        // Handle short pure-English greetings/phrases ("Hi there", "Hello", "Please help")
         if ($viCount === 0 && preg_match('/^(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|howdy)(?:\s+[a-z]{1,12}){0,3}[!?.]*$/i', $trimmed)) {
             return 'en';
         }
@@ -523,7 +500,7 @@ class SatekChatGuardService
 
         $pinnedSpecs = $this->lead->extractPinnedSpecsLine($ctx['previous_summary'] ?? null);
         if ($pinnedSpecs !== null) {
-            $rules[] = "- THÔNG SỐ DỰ ÁN KHÁCH ĐÃ CHỐT TRONG HỒ SƠ (ƯU TIÊN TUYỆT ĐỐI CAO HƠN LỊCH SỬ XEM MẪU): \"{$pinnedSpecs}\". CHÚ Ý: Các câu hỏi xem 'mẫu giao diện...' trước đây chỉ là tham khảo, TUYỆT ĐỐI KHÔNG phải ngành hàng hay màu khách đã chọn!";
+            $rules[] = "- THÔNG SỐ DỰ ÁN KHÁCH ĐÃ CHỐT TRONG HỒ SƠ (ƯU TIÊN TUYỆT ĐỐI CAO HƠN LỊCH SỬ XEM MẪU): \"{$pinnedSpecs}\". CHÚ Ý: Các câu hỏi xem 'mẫu giao diện...' trước đây chỉ là tham khảo, TUYỆT ĐỐI KHÔNG liệt kê làm ngành hàng/màu đã chọn!";
         }
 
         if (($ctx['language'] ?? 'vi') === 'en') {
@@ -538,15 +515,16 @@ class SatekChatGuardService
         }
 
         $isRecallTurn = $this->lead->isPureMemoryRecallMessage((string) ($ctx['latest_user_message'] ?? ''));
-        $recallRule = '- TRÍ NHỚ SỞ THÍCH & HỘI THOẠI (UX TRẢ LỜI RÕ NGỮ CẢNH): Nếu khách hỏi lại bất kỳ thông tin hay sở thích cá nhân nào đã nói trước đó (vd: "tôi thích màu gì", "ngân sách bao nhiêu", "chốt gói nào", "tôi tên gì", "sđt của tôi", "tóm tắt yêu cầu"), ĐÂY LÀ NGỮ CẢNH HỢP LỆ — TUYỆT ĐỐI KHÔNG từ chối kiểu "chỉ hỗ trợ sản phẩm/dịch vụ Satek"! Phải đọc kỹ `# THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT` và `# TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ` để trả lời đầy đủ tất cả thông số đã chốt (kể cả gói dịch vụ như Web2 nếu có).';
+        $recallRule = '- TRÍ NHỚ SỞ THÍCH & HỘI THOẠI (UX TRẢ LỜI RÕ NGỮ CẢNH): Nếu khách hỏi lại bất kỳ thông tin hay sở thích cá nhân nào đã nói trước đó (vd: "tôi thích màu gì", "ngân sách bao nhiêu", "chốt gói nào", "tôi có còn yêu cầu đa ngôn ngữ hay VAT không", "tóm tắt yêu cầu"), ĐÂY LÀ CÂU HỎI ĐỌC LẠI HỒ SƠ KHÁCH — TUYỆT ĐỐI KHÔNG từ chối kiểu "chỉ hỗ trợ Satek" và KHÔNG trả lời nhầm sang tính năng mặc định của gói! Phải đọc đúng `# THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT` và `# TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ` để trả lời chính xác yêu cầu cuối khách đã chốt.';
         if ($isRecallTurn) {
-            $recallRule .= ' NGOẠI LỆ QUAN TRỌNG VỀ UX: Được phép trình bày bằng gạch đầu dòng riêng từng ý đúng theo xưng hô "'.$botCap.' / '.$userCap.'" để khách dễ đọc (kèm đầy đủ SĐT và tên gói như Web2 nếu khách nhờ tóm tắt toàn bộ). CẤM TUYỆT ĐỐI xuất nhãn cụt trên một dòng hay dạng bảng ("Tên: ..., SĐT: ...", "Ngành: ..., số trang: 12, ngôn ngữ: ..., VAT: có."). Mỗi gạch đầu dòng phải rõ nghĩa: tiêu đề mô tả rõ ý + giải thích giá trị gắn ngữ cảnh khách chọn (vd: "- **Quy mô giao diện:** Dự kiến thiết kế **12 trang nội dung** cho **phòng khám nha khoa**", "- **Tông màu giao diện:** Thiết kế theo **tông màu tím**", "- **Gói dịch vụ lựa chọn:** Triển khai theo **gói Web2**", "- **Ngôn ngữ & Hóa đơn:** Website chỉ dùng **tiếng Việt** và **có xuất hóa đơn đỏ VAT** đầy đủ").';
+            $recallRule .= ' NGOẠI LỆ QUAN TRỌNG VỀ UX: Được phép trình bày bằng gạch đầu dòng riêng từng ý đúng theo xưng hô "'.$botCap.' / '.$userCap.'" (kèm đầy đủ SĐT và tên gói đúng loại như Web2 là thuê theo tháng nếu khách nhờ tóm tắt). CẤM liệt kê mục "Tham khảo mẫu giao diện..." vào yêu cầu đã chốt, CẤM pha tiếng Anh ("only"), CẤM xuất nhãn cụt trên một dòng.';
         }
         $rules[] = $recallRule;
+
         $cliBaitNote = $responseStyle === 'consultative'
             ? ' Khi tài liệu đã có dữ liệu, trình bày thẳng & đủ ngay lượt này — CẤM hỏi mồi sáo rỗng kiểu "muốn biết chi tiết?", nhưng ĐƯỢC PHÉP kết bằng 1 câu hỏi chẩn đoán nhu cầu thật (quy mô, thời gian vận hành, tính năng).'
             : ' Khi tài liệu đã có dữ liệu, trình bày thẳng & đủ ngay lượt này — CẤM hỏi mồi kiểu "muốn biết chi tiết?", "quan tâm gói nào?".';
-        $rules[] = '- CHỐNG BỊA ĐẶT & LUẬT CỨNG ZERO CLIFFHANGER: Chỉ nêu giá, %, thông số và URL nguyên văn trong `<knowledge_base>` / `<qna_list>` (không tự bịa URL .html hay ghép nhầm % sang gói khác); nêu luôn đơn giá gốc khi tính tổng năm; TUYỆT ĐỐI KHÔNG hỏi ngược khách mô tả sản phẩm của công ty (nếu thiếu thông tin 1 gói thì nói thẳng thiếu gói đó và tư vấn gói có trong tài liệu).'.$cliBaitNote.' Chữ `k`/`ko` cuối câu nghĩa là "không".';
+        $rules[] = '- CHỐNG BỊA ĐẶT & LUẬT CỨNG ZERO CLIFFHANGER: Chỉ nêu giá, %, thông số và URL nguyên văn trong `<knowledge_base>` / `<qna_list>` (không tự bịa URL .html hay ghép nhầm % sang gói khác); nêu luôn đơn giá gốc khi tính tổng năm; dùng dấu chấm chuẩn VN cho tiền tệ (`7.900.000đ`, `299.000đ`); TUYỆT ĐỐI KHÔNG hỏi ngược khách mô tả sản phẩm của công ty.'.$cliBaitNote.' Chữ `k`/`ko` cuối câu nghĩa là "không".';
 
         if (config('cloudflare.text_only_media_guard', true)) {
             $mediaRule = '- KÊNH CHAT CHỈ HỖ TRỢ VĂN BẢN (TEXT-ONLY): Không gửi/nhận ảnh hay tệp, không chèn `![...](...)`; mời khách mô tả bằng chữ hoặc liên hệ qua kênh có trong tài liệu.';
@@ -561,265 +539,32 @@ class SatekChatGuardService
         return implode("\n", $rules);
     }
 
-    /**
-     * Strip pure trailing cliffhanger/bait questions ("Quý khách quan tâm muốn biết chi tiết?")
-     * when the reply already contains substantive information.
-     */
-    public function stripCliffhangerBait(string $reply): string
-    {
-        $original = trim($reply);
-        if (mb_strlen($original, 'UTF-8') < 40) {
-            return $original;
-        }
-
-        $patterns = [
-            '/\s*(?:Quý\s+khách|Anh\/chị|Anh\s+chị|Bạn)\s+(?:có\s+)?(?:đang\s+)?(?:quan\s+tâm(?:\s+và)?\s+)?(?:muốn|cần)\s+(?:biết|xem|tìm\s+hiểu|nghe)\s+(?:thêm\s+)?(?:chi\s+tiết|thông\s+tin(?:\s+chi\s+tiết)?)(?:\s+(?:hơn|không|ko|ạ|nhé|nha))*\s*\?\s*$/ui',
-            '/\s*(?:Would\s+you\s+like|Do\s+you\s+want)\s+(?:to\s+)?(?:know|see|learn)\s+(?:more\s+)?details?\s*\?\s*$/ui',
-        ];
-
-        $candidate = $original;
-        foreach ($patterns as $pattern) {
-            $stripped = preg_replace($pattern, '', $candidate);
-            if (is_string($stripped) && mb_strlen(trim($stripped), 'UTF-8') >= 25) {
-                $candidate = trim($stripped);
-            }
-        }
-
-        return $candidate;
-    }
-
-    /**
-     * Deterministic end-to-end polish for response style & addressing register:
-     * - Under `direct` style, strips trailing filler/sales bait questions & redundant greeting preambles on substantive answers.
-     * - Under `formal_peer` ("Tôi / Bạn") and `formal_corp` ("Chúng tôi / Quý khách"), strips mismatched casual particles ("Dạ", "ạ", "nhé", "bên em").
-     *
-     * @param  array<string, mixed>  $ctx
-     */
-    public function enforceStyleAndRegisterPostGuard(string $reply, array $ctx): string
-    {
-        if (($ctx['language'] ?? 'vi') === 'en') {
-            return $reply;
-        }
-
-        $parsed = is_array($ctx['parsed'] ?? null) ? $ctx['parsed'] : [];
-        $register = (string) ($parsed['pronoun_register'] ?? 'warm');
-        $style = (string) ($parsed['response_style'] ?? 'friendly');
-        $candidate = trim($reply);
-
-        if ($candidate === '') {
-            return $candidate;
-        }
-
-        // 1. Formal register hygiene (Tôi/Bạn & Chúng tôi/Quý khách never use "Dạ", "bên em", or trailing "ạ/nhé/nha")
-        if (in_array($register, ['formal_peer', 'formal_corp'], true)) {
-            $botReplacement = $register === 'formal_corp' ? 'chúng tôi' : 'tôi';
-            $strippedDa = preg_replace('/^Dạ[,\s]+/ui', '', $candidate);
-            if (is_string($strippedDa) && trim($strippedDa) !== '') {
-                $firstChar = mb_substr($strippedDa, 0, 1, 'UTF-8');
-                $candidate = mb_strtoupper($firstChar, 'UTF-8').mb_substr($strippedDa, 1, null, 'UTF-8');
-            }
-            $candidate = (string) preg_replace('/\bbên\s+em\b/ui', 'chúng tôi', $candidate);
-            $candidate = (string) preg_replace('/\bem\s+(xin|sẽ|đã|có\s+thể)\b/ui', $botReplacement.' $1', $candidate);
-            $candidate = (string) preg_replace('/\s+(?:nhé\s+ạ|ạ|nhé|nha)([.!?\s]*)$/um', '$1', $candidate);
-        }
-
-        // 2. Direct style (Ngắn gọn, trực diện): strip trailing social/sales filler questions & redundant greeting lead-in on substantive answers
-        if ($style === 'direct' && mb_strlen($candidate, 'UTF-8') >= 75) {
-            $directGreetingLead = preg_replace(
-                '/^(?:\*{0,2}(?:Chào|Xin\s+chào|Kính\s+chào)\s+[^.!?\r\n]{1,30}[.!?,]\*{0,2}\s*(?:Cảm\s+ơn\s+[^.!?\r\n]{1,40}[.!?]\s*)?)/ui',
-                '',
-                $candidate
-            );
-            if (is_string($directGreetingLead) && mb_strlen(trim($directGreetingLead), 'UTF-8') >= 45) {
-                $candidate = trim($directGreetingLead);
-            }
-
-            $directClosingPatterns = [
-                '/\R*(?:Bạn|Anh\/chị|Anh\s+chị|Quý\s+khách)\s+(?:có\s+)?(?:muốn|cần)\s+(?:nhận\s+báo\s+giá|xem\s+mẫu|tư\s+vấn\s+thêm|hỗ\s+trợ\s+thêm|tìm\s+hiểu\s+thêm|biết\s+thêm|đăng\s+ký)[^?\r\n]{0,80}\?\s*$/ui',
-                '/\R*Nếu\s+(?:bạn|anh\/chị|quý\s+khách)\s+(?:cần|muốn)\s+(?:hỗ\s+trợ\s+thêm|tư\s+vấn\s+thêm|thay\s+đổi|biết\s+thêm)[^.!?\r\n]{0,90}[.!?]\s*$/ui',
-                '/\R*(?:Cần\s+hỗ\s+trợ\s+thêm|Nếu\s+cần\s+thêm\s+thông\s+tin)[^.!?\r\n]{0,60}[.!?]\s*$/ui',
-            ];
-            foreach ($directClosingPatterns as $pattern) {
-                $trimmedClose = preg_replace($pattern, '', $candidate);
-                if (is_string($trimmedClose) && mb_strlen(trim($trimmedClose), 'UTF-8') >= 45) {
-                    $candidate = trim($trimmedClose);
-                }
-            }
-        }
-
-        return trim($candidate) !== '' ? trim($candidate) : trim($reply);
-    }
-
-    private function isContactAskCtaBlock(string $block): bool
-    {
-        $plain = trim(preg_replace('/[*_`~]+/u', '', $block) ?? $block);
-        if ($plain === '' || mb_strlen($plain, 'UTF-8') > 360) {
-            return false;
-        }
-
-        $hasViTrigger = (bool) preg_match('/^(?:[-*•]\s*)?(?:Vui\s+lòng|Bạn\s+vui\s+lòng|Anh\/chị\s+vui\s+lòng|Quý\s+khách\s+vui\s+lòng|Xin\s+vui\s+lòng|Hãy|Mời\s+bạn|Để\s+nhận\s+báo\s+giá|Nếu\s+(?:bạn\s+|anh\/chị\s+)?cần\s+báo\s+giá)/ui', $plain)
-            || (bool) preg_match('/(?:để\s+lại|cung\s+cấp|gửi(?:\s+lại)?|nhắn(?:\s+giúp(?:\s+em|\s+mình)?)?|cho\s+(?:mình|chúng\s+tôi|em)\s+xin)\s+(?:thông\s+tin|họ\s*(?:và\s*)?tên|tên|sđt|số\s+điện\s+thoại)/ui', $plain);
-
-        $hasViContact = (bool) preg_match('/(?:sđt|số\s+điện\s+thoại|điện\s+thoại|email|zalo|thông\s+tin\s+liên\s+hệ|họ\s*(?:và\s*)?tên|tên\s*\+)/ui', $plain);
-
-        if ($hasViTrigger && $hasViContact) {
-            return true;
-        }
-
-        $hasEnTrigger = (bool) preg_match('/^(?:[-*•]\s*)?(?:Please|Kindly|Feel\s+free\s+to|To\s+receive\s+a\s+(?:detailed\s+)?quot)/ui', $plain)
-            || (bool) preg_match('/(?:share|provide|leave|send)\s+(?:your\s+)?(?:full\s+name|name|phone|contact)/ui', $plain);
-
-        $hasEnContact = (bool) preg_match('/(?:phone(?:\s+number)?|email|contact(?:\s+info|\s+details)?|full\s+name)/ui', $plain);
-
-        return $hasEnTrigger && $hasEnContact;
-    }
-
-    /**
-     * Strip redundant "Họ tên" requests from CTAs when the customer's name is already known
-     * while preserving genuine SĐT/Email asks (and preserving VNNIC domain-filing legal requirements).
-     */
-    public function stripRedundantNameAskFromCta(string $reply): string
-    {
-        $original = trim($reply);
-        if ($original === '' || preg_match('/(?:CCCD|CMND|bản\s+khai|chủ\s+thể|VNNIC|hồ\s+sơ\s+đăng\s+ký)/ui', $original)) {
-            return $original;
-        }
-
-        $candidate = preg_replace(
-            '/\b(?:họ\s*(?:và\s*)?tên|tên(?:\s+khách\s+hàng)?)\s*(?:\+|và|,|hoặc|\/)\s*(?=(?:sđt|số\s+điện\s+thoại|điện\s+thoại|email))/ui',
-            '',
-            $original
-        ) ?? $original;
-
-        $candidate = preg_replace(
-            '/(?:\*\*|__)?\b(?:Họ\s*(?:và\s*)?tên)\s*(?:\+|và|,)\s*(SĐT|Số\s+điện\s+thoại)(?:\*\*|__)?/ui',
-            '$1',
-            $candidate
-        ) ?? $candidate;
-
-        $candidate = preg_replace(
-            '/\b(?:full\s+name\s*(?:and|,|\+|&)\s*(?:phone(?:\s+number)?|email)|your\s+name\s+and\s+(?:phone(?:\s+number)?|email))\b/ui',
-            'phone number or email',
-            $candidate
-        ) ?? $candidate;
-
-        // Clean leftover double whitespace/punctuation around stripped prefix
-        $candidate = preg_replace('/[ \t]{2,}/u', ' ', $candidate) ?? $candidate;
-        $candidate = preg_replace('/\*\*(\s*)\*\*/u', '', $candidate) ?? $candidate;
-
-        return trim($candidate) !== '' ? trim($candidate) : $original;
-    }
-
-    private function repairSelfLeadRecallReply(string $reply, array $ctx): string
-    {
-        $latest = trim((string) ($ctx['latest_user_message'] ?? ''));
-        $name = ! empty($ctx['effective_name']) ? (string) $ctx['effective_name'] : null;
-        $phone = ! empty($ctx['effective_phone']) ? (string) $ctx['effective_phone'] : null;
-        $prevSummary = trim((string) ($ctx['previous_summary'] ?? ''));
-
-        if ($latest === '') {
-            return $reply;
-        }
-
-        $asksName = (bool) preg_match('/(?:(?:tôi|mình|em)\s+(?:có\s+)?tên(?!\s+miền)\s+(?:là\s+)?(?:gì|nhiêu)|tên(?!\s+miền)\s+(?:của\s+)?(?:tôi|mình|em)\s+(?:là\s+)?gì|(?:nhớ|biết)\s+tên(?!\s+miền)\s+(?:tôi|mình|em)|kiểm\s+tra\s+lại|what(?:\'s|\s+is)\s+my\s+name)/ui', $latest);
-        $asksPhone = (bool) preg_match('/(?:(?:tôi|mình|em)\s+(?:có|dùng|xài)\s+(?:sđt|số\s+(?:điện\s+thoại|đt|dt))\s+(?:là\s+)?(?:gì|(?:bao\s+)?nhiêu)|(?:sđt|số\s+(?:điện\s+thoại|đt|dt))(?:\s+của)?\s+(?:tôi|mình|em)\s+(?:là\s+)?(?:gì|(?:bao\s+)?nhiêu)|(?:nhớ|biết|lưu)\s+(?:sđt|số\s+điện\s+thoại)|what(?:\'s|\s+is)\s+my\s+phone)/ui', $latest);
-        $asksColor = (bool) preg_match('/(?:(?:(?:mình|tôi|em)\s+(?:(?:đã\s+|vừa\s+|nãy\s+|lúc\s+nãy\s+)?(?:nói|bảo)\s+(?:là\s+)?(?:mình\s+|tôi\s+|em\s+)?)?)?thích\s+(?:làm\s+)?(?:web(?:site)?\s+)?màu\s+(?:gì|nào)|màu\s+(?:yêu\s+thích\s+)?(?:của\s+)?(?:tôi|mình|em)\s+(?:là\s+)?(?:màu\s+)?(?:gì|nào))/ui', $latest);
-        $asksBudget = (bool) preg_match('/ngân\s+sách\s+(?:(?:của|mà)\s+(?:tôi|mình|em)\s+)?(?:là\s+)?(?:(?:bao\s+)?nhiêu|mấy|tầm\s+(?:bao\s+)?nhiêu|gì)/ui', $latest);
-
-        $pinnedSpecs = $this->lead->extractPinnedSpecsLine($prevSummary) ?? '';
-        $rememberedColor = null;
-        if ($asksColor && $pinnedSpecs !== ''
-            && preg_match('/(?:màu\s+(đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be))\b/ui', $pinnedSpecs, $cm)) {
-            $rememberedColor = 'màu '.mb_strtolower(trim($cm[1]), 'UTF-8');
-        } elseif ($asksColor && $prevSummary !== ''
-            && preg_match('/(?:màu\s+(đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be))\b/ui', $prevSummary, $cm)) {
-            $rememberedColor = 'màu '.mb_strtolower(trim($cm[1]), 'UTF-8');
-        }
-
-        $rememberedBudget = null;
-        if ($asksBudget && $prevSummary !== ''
-            && preg_match('/ngân\s+sách\s+([\d.,]+\s*(?:triệu|tr|k|nghìn|đồng|đ|vnd)?)/ui', $prevSummary, $bm)) {
-            $rememberedBudget = trim($bm[1]);
-        }
-
-        $hasNameRecall = $asksName && $name !== null;
-        $hasPhoneRecall = $asksPhone && $phone !== null;
-        $hasColorRecall = $asksColor && $rememberedColor !== null;
-        $hasBudgetRecall = $asksBudget && $rememberedBudget !== null;
-
-        if (! $hasNameRecall && ! $hasPhoneRecall && ! $hasColorRecall && ! $hasBudgetRecall) {
-            return $reply;
-        }
-
-        $botRefusedOrForgot = (bool) preg_match('/(?:chưa\s+có\s+thông\s+tin|chưa\s+cung\s+cấp|không\s+có\s+thông\s+tin|hiện\s+tại.*(?:chưa|không)\s+(?:lưu|biết)|không\s+thể\s+(?:trả\s+lời|hỗ\s+trợ|xác\s+nhận)|câu\s+hỏi\s+cá\s+nhân|ngoài\s+phạm\s+vi|chỉ\s+hỗ\s+trợ\s+(?:các\s+)?(?:câu\s+hỏi|vấn\s+đề).*Satek|không\s+liên\s+quan|don\'t\s+have\s+your|only\s+assist\s+with\s+Satek)/ui', $reply);
-        $plainRememberedColor = $rememberedColor !== null ? trim((string) preg_replace('/^màu\s+/ui', '', $rememberedColor)) : '';
-        $botWrongColor = $hasColorRecall
-            && $plainRememberedColor !== ''
-            && mb_stripos($reply, $plainRememberedColor, 0, 'UTF-8') === false;
-        if (! $botRefusedOrForgot && ! $botWrongColor) {
-            return $reply;
-        }
-
-        $isEn = ($ctx['language'] ?? 'vi') === 'en';
-        if ($isEn) {
-            $parts = [];
-            if ($hasNameRecall) {
-                $parts[] = "your name is **{$name}**";
-            }
-            if ($hasPhoneRecall) {
-                $parts[] = "your phone number is **{$phone}**";
-            }
-            if ($hasColorRecall) {
-                $parts[] = "your preferred website color is **{$rememberedColor}**";
-            }
-            if ($hasBudgetRecall) {
-                $parts[] = "your budget is **{$rememberedBudget}**";
-            }
-
-            return 'Based on our conversation history: '.implode(', ', $parts).'. How can I help you proceed?';
-        }
-
-        $parsed = is_array($ctx['parsed'] ?? null) ? $ctx['parsed'] : [];
-        $register = (string) ($parsed['pronoun_register'] ?? 'warm');
-        $userPronoun = (string) ($parsed['user_pronoun'] ?? 'anh/chị');
-        $botPronoun = (string) ($parsed['bot_pronoun'] ?? 'em');
-        $userCap = match ($register) {
-            'formal_corp' => 'Quý khách',
-            'formal_peer', 'casual' => 'Bạn',
-            default => 'Anh/chị',
+    private function buildStyleAndChatboxUxDirective(
+        string $responseStyle,
+        string $responseLength,
+        string $botCap,
+        string $userCap,
+        string $register,
+    ): string {
+        $registerRule = match ($register) {
+            'formal_corp' => 'Xưng hô bắt buộc "**'.$botCap.' / '.$userCap.'**" (lịch sự chuẩn mực; CẤM đổi sang "em/mình/anh/chị", CẤM dùng "ạ/nhé").',
+            'formal_peer' => 'Xưng hô bắt buộc "**Tôi / Bạn**" (trang trọng chuẩn mực; CẤM tự đổi sang "Dạ em / mình / anh/chị", CẤM đệm "ạ/nhé" cuối câu).',
+            'casual' => 'Xưng hô bắt buộc "**Mình / Bạn**" (gần gũi tự nhiên; có thể dùng "nhé/nha" nhẹ nhàng).',
+            default => 'Xưng hô "**Em / Anh-Chị**" thân mật CSKH, lịch sự với "Dạ ... ạ".',
         };
 
-        $parts = [];
-        if ($hasNameRecall) {
-            $parts[] = "tên của {$userPronoun} là **{$name}**";
-        }
-        if ($hasPhoneRecall) {
-            $parts[] = "SĐT **{$phone}**";
-        }
-        if ($hasColorRecall) {
-            $parts[] = "{$userPronoun} đang chọn thiết kế website **{$rememberedColor}**";
-        }
-        if ($hasBudgetRecall) {
-            $parts[] = "ngân sách dự kiến **{$rememberedBudget}**";
-        }
+        $styleRule = match ($responseStyle) {
+            'direct' => 'PHONG CÁCH TRỰC DIỆN (Zero Fluff): Bỏ toàn bộ lời chào/câu rào trước sau. Vào thẳng đáp án/số liệu ở ngay 5 chữ đầu tiên; ưu tiên tối đa 1-2 câu hoặc 2-3 gạch đầu dòng ngắn gọn nhất có thể (dưới ~320 ký tự; nếu danh sách ưu đãi nhiều mục chỉ nêu tối đa 3-4 ý cốt lõi). QUY TẮC ƯU TIÊN CHO TRỰC DIỆN: Cắt bỏ câu hỏi mời/xã giao ở cuối ngay cả khi Hướng dẫn cụ thể có ghi "kết bằng câu hỏi", CHỈ hỏi khi thực sự thiếu thông tin để báo giá.',
+            'consultative' => 'PHONG CÁCH TƯ VẤN CHUYÊN SÂU: Tạm nới giới hạn "1-2 câu" (nếu FE đang chọn Ngắn). BẮT BUỘC trình bày tách dòng bằng gạch đầu dòng `- ` riêng từng dòng (TUYỆT ĐỐI CẤM dồn nhiều `- **...**` trên cùng 1 dòng hay 1 đoạn văn đặc > 4 dòng): (1) So sánh kỹ thuật/tính năng + quy đổi tổng chi phí 12 tháng/năm (vd: 299.000đ/tháng = 3.588.000đ/năm vs trọn gói 1 lần); (2) Nêu rõ tình huống nào nên chọn gói nào (gợi ý cả gói trọn gói & thuê tháng nếu tài liệu có cả 2); (3) ƯU TIÊN CAO NHẤT Ở CUỐI CÂU: Kết bằng ĐÚNG 1 câu hỏi chẩn đoán nhu cầu thật (quy mô, thời gian vận hành, tích hợp) — KHÔNG kết bằng lời xin Họ tên + SĐT ở lượt tư vấn đầu khi chưa chẩn đoán xong.',
+            'professional' => 'PHONG CÁCH CHUYÊN NGHIỆP, SÚC TÍCH (BLUF): Câu đầu chốt ngay kết luận/đề xuất chính theo ngữ cảnh khách; trình bày tối đa 3-4 gạch đầu dòng `- ` ngắn gọn (in đậm giá/thông số/URL quan trọng để liếc 3 giây nắm ý); văn phong chuẩn mực, sắc gọn, không sến hay lan man.',
+            default => 'PHONG CÁCH THÂN THIỆN, NHIỆT TÌNH: Mở lời ấm áp, thể hiện sự đồng cảm ngắn gọn với nhu cầu khách, giải thích dễ hiểu gần gũi (tránh giọng khô như văn bản hành chính), kết gợi mở hỗ trợ nhẹ nhàng (tối đa 1 emoji tinh tế hoặc không emoji).',
+        };
 
-        if (in_array($register, ['formal_peer', 'formal_corp'], true)) {
-            $prefix = $name !== null
-                ? "Theo thông tin {$userCap} **{$name}** đã trao đổi, {$botPronoun} ghi nhận: "
-                : ucfirst($botPronoun).' vẫn đang ghi nhận đầy đủ thông tin: ';
+        $lengthNote = ($responseStyle !== 'consultative' && $responseLength === '2')
+            ? ' Tôn trọng độ dài ngắn (1-2 câu hoặc <= 3 bullet gọn trong khung chat nhỏ).'
+            : '';
 
-            return $prefix.implode(', ', $parts).". {$userCap} cần tư vấn thêm gói nào phù hợp?";
-        }
-
-        if ($register === 'casual') {
-            $prefix = $name !== null ? "Mình vẫn nhớ thông tin của **{$name}** nhé: " : 'Mình vẫn đang nhớ đầy đủ thông tin nhé: ';
-
-            return $prefix.implode(', ', $parts).'. Bạn cần mình tư vấn thêm gói nào nữa không?';
-        }
-
-        $prefix = $name !== null ? "Dạ anh/chị **{$name}** ơi, hệ thống vẫn nhớ: " : 'Dạ hệ thống vẫn đang nhớ đầy đủ thông tin: ';
-
-        return $prefix.implode(', ', $parts).' ạ. Anh/chị cần em tư vấn thêm gói nào phù hợp không ạ?';
+        return "- PHONG CÁCH & UX CHATBOX: {$registerRule} {$styleRule}{$lengthNote} Định dạng khung chat hẹp: đoạn văn <= 3 dòng, tách list `- ` xuống dòng riêng khi liệt kê >= 2 thông số.";
     }
 
     private function ensureLeadInSummary(?string $summary, ?string $name, ?string $phone): ?string
@@ -847,239 +592,6 @@ class SatekChatGuardService
         $prefix = '[KH: '.implode(' - ', $parts).']';
 
         return $base !== '' ? trim($prefix.' '.$base) : $prefix;
-    }
-
-    /**
-     * Upgrade bare robotic Key-Value dump lines (e.g. "- Số trang: 12", "- Màu sắc: tím", "- Hoá đơn: VAT")
-     * on Vietnamese recall/summary replies into natural, contextual customer-facing descriptions,
-     * and ensure full-summary replies do not silently drop a finalized package (e.g. Web2).
-     *
-     * @param  array<string, mixed>  $ctx
-     */
-    private function humanizeRoboticRecallReply(string $reply, array $ctx): string
-    {
-        if (($ctx['language'] ?? 'vi') === 'en') {
-            return $reply;
-        }
-
-        $latestUser = trim((string) ($ctx['latest_user_message'] ?? ''));
-        if (! $this->lead->isPureMemoryRecallMessage($latestUser)) {
-            return $reply;
-        }
-
-        $parsed = is_array($ctx['parsed'] ?? null) ? $ctx['parsed'] : [];
-        $register = (string) ($parsed['pronoun_register'] ?? 'warm');
-        $responseStyle = (string) ($parsed['response_style'] ?? 'friendly');
-        $userCustomerLabel = match ($register) {
-            'formal_corp' => 'Quý khách',
-            'formal_peer', 'casual' => 'Bạn',
-            default => 'Anh/chị',
-        };
-
-        $prevSummary = (string) ($ctx['previous_summary'] ?? '');
-        $pinnedSpecs = $this->lead->extractPinnedSpecsLine($prevSummary) ?? '';
-        $upgradedCount = 0;
-
-        // Pre-pass: explode single-line comma-separated robotic key-value dumps ("**Ngành**: X, **số trang**: 12, **VAT**: có.") onto distinct bullets
-        $inlineKeyPattern = '(?:Tên|Họ tên|Tên khách hàng|SĐT|Số điện thoại|Điện thoại|Ngành|Ngành nghề|Lĩnh vực|Số trang|Màu(?:\s+sắc|\s+ưa\s+thích|\s+web(?:\s+ưa\s+thích)?|\s+chủ\s+đạo|\s+website)?|Ngôn ngữ|Hóa đơn|Hoá đơn|VAT|Ngân sách|Gói(?:\s+dịch\s+vụ)?)';
-        $preLines = preg_split('/\R/u', $reply) ?: [$reply];
-        $explodedLines = [];
-        foreach ($preLines as $preLine) {
-            if (preg_match_all('/(?:\*{1,2})?'.$inlineKeyPattern.'(?:\*{1,2})?\s*:/ui', $preLine, $km) >= 2) {
-                $split = preg_replace(
-                    '/[.,;]\s*(?=(?:\*{1,2})?'.$inlineKeyPattern.'(?:\*{1,2})?\s*:)/ui',
-                    "\n- ",
-                    $preLine
-                ) ?? $preLine;
-                $split = preg_replace('/^(\s*)(?!-\s|\*\s|•)/u', '$1- ', trim($split)) ?? trim($split);
-                foreach (preg_split('/\R/u', $split) ?: [$split] as $sub) {
-                    $explodedLines[] = $sub;
-                }
-                continue;
-            }
-            $explodedLines[] = $preLine;
-        }
-
-        $lines = $explodedLines;
-        foreach ($lines as $i => $line) {
-            if (! preg_match('/^(\s*(?:(?:[-•]|\*\s)\s*)?)(?:\*{1,2})?([^:\r\n*]{2,36}?)(?:\*{1,2})?\s*:\s*(?:\*{1,2})?\s*(.+)$/u', $line, $m)) {
-                continue;
-            }
-
-            $prefix = $m[1] !== '' ? $m[1] : '- ';
-            $labelRaw = trim($m[2]);
-            $labelAscii = $this->text->normalizeForSearch($labelRaw);
-            $valClean = trim(preg_replace('/^\*{1,2}\s*(.*?)\s*\*{1,2}$/u', '$1', trim($m[3])) ?? trim($m[3]), " \t\n\r\0\x0B.*");
-            $wordCount = count(preg_split('/\s+/u', $valClean) ?: []);
-
-            if ($valClean === '') {
-                continue;
-            }
-
-            $rewritten = null;
-            if (in_array($labelAscii, ['ten', 'ho ten', 'ten khach hang'], true) && $wordCount <= 5) {
-                $valDisplay = preg_replace('/^(?:anh\/chị|bạn|quý\s+khách)\s+/ui', '', $valClean) ?? $valClean;
-                $rewritten = $prefix.'**Thông tin khách hàng:** '.$userCustomerLabel.' **'.$valDisplay.'**';
-            } elseif (in_array($labelAscii, ['sdt', 'so dien thoai', 'dien thoai'], true) && $wordCount <= 4) {
-                $rewritten = $prefix.'**Số điện thoại liên hệ:** **'.$valClean.'**';
-            } elseif (in_array($labelAscii, ['nganh', 'linh vuc', 'nganh nghe'], true) && $wordCount <= 6 && ! preg_match('/(?:thiết\s+kế|website|web\b)/ui', $valClean)) {
-                $rewritten = $prefix.'**Lĩnh vực website:** Thiết kế web cho **'.$valClean.'**';
-            } elseif ($labelAscii === 'so trang' && preg_match('/^(\d+)(?:\s*trang(?:\s+nội\s+dung)?)?$/ui', $valClean, $pm)) {
-                $rewritten = $prefix.'**Quy mô giao diện:** Dự kiến thiết kế **'.$pm[1].' trang nội dung**';
-            } elseif (in_array($labelAscii, ['mau sac', 'mau', 'mau ua thich', 'mau web ua thich', 'mau chu dao', 'mau website'], true) && $wordCount <= 4) {
-                $colorVal = preg_replace('/^màu\s+/ui', '', $valClean) ?? $valClean;
-                $rewritten = $prefix.'**Tông màu giao diện:** Thiết kế theo **tông màu '.$colorVal.'**';
-            } elseif (in_array($labelAscii, ['ngon ngu', 'ngon ngu hien thi'], true) && $wordCount <= 12) {
-                if (preg_match('/(?:chỉ\s+tiếng\s+việt|(?:không|bỏ(?:\s+phần)?)\s+(?:làm\s+)?đa\s+ngôn\s+ngữ)/ui', $valClean)) {
-                    $rewritten = $prefix.'**Ngôn ngữ hiển thị:** Website chỉ dùng **tiếng Việt** (không làm đa ngôn ngữ)';
-                } else {
-                    $normalizedLang = trim((string) preg_replace('/^(?:website\s+(?:hỗ\s+trợ|sử\s+dụng|dùng)\s+|hỗ\s+trợ\s+)/ui', '', $valClean));
-                    $langBody = trim((string) preg_replace('/^(?:song\s+ngữ|đa\s+ngôn\s+ngữ)\s+/ui', '', $normalizedLang));
-                    if (preg_match('/(?:anh[\s\-\x{2010}-\x{2015}]+việt|việt[\s\-\x{2010}-\x{2015}]+anh|song\s+ngữ|đa\s+ngôn\s+ngữ|bilingual)/ui', $normalizedLang)) {
-                        $finalLang = $langBody !== '' ? 'song ngữ '.$langBody : 'đa ngôn ngữ';
-                        $rewritten = $prefix.'**Ngôn ngữ hiển thị:** Website hỗ trợ **'.$finalLang.'**';
-                    } else {
-                        $rewritten = $prefix.'**Ngôn ngữ hiển thị:** Website sử dụng **'.$normalizedLang.'**';
-                    }
-                }
-            } elseif (in_array($labelAscii, ['hoa don', 'xuat hoa don', 'vat'], true) && $wordCount <= 14 && ! preg_match('/^(?:có\s+hỗ\s+trợ|không\s+xuất)/ui', $valClean)) {
-                if (preg_match('/^(?:không|no)\b/ui', $valClean)) {
-                    $rewritten = $prefix.'**Yêu cầu hóa đơn:** Không xuất hóa đơn VAT';
-                } elseif (preg_match('/^(?:có\b|\bVAT\b|xuất\s+hóa\s+đơn)/ui', $valClean)) {
-                    $rewritten = $prefix.'**Yêu cầu hóa đơn:** Có hỗ trợ **xuất hóa đơn đỏ VAT** đầy đủ';
-                }
-            } elseif ($labelAscii === 'ngan sach' && $wordCount <= 5 && ! preg_match('/(?:dự\s+kiến|tối\s+đa|khoảng)/ui', $valClean)) {
-                $rewritten = $prefix.'**Ngân sách dự kiến:** Khoảng **'.$valClean.'**';
-            } elseif (in_array($labelAscii, ['goi', 'goi dich vu'], true) && $wordCount <= 6 && ! preg_match('/triển\s+khai/ui', $valClean)) {
-                $pkgVal = preg_replace('/^gói\s+/ui', '', $valClean) ?? $valClean;
-                $rewritten = $prefix.'**Gói dịch vụ lựa chọn:** Triển khai theo **gói '.$pkgVal.'**';
-            }
-
-            if ($rewritten !== null) {
-                $lines[$i] = $rewritten;
-                $upgradedCount++;
-            }
-        }
-
-        $result = trim((string) preg_replace('/\R{2,}/u', "\n", implode("\n", $lines)));
-        // Replace cold heading line / redundant model intro ("Tóm tắt thông tin...", "Tôi tóm tắt thông tin...", "Tôi đã ghi nhận yêu cầu...")
-        $result = preg_replace('/^\s*\*{0,2}(?:(?:Tôi|Em|Chúng\s+tôi|Mình)\s+(?:xin\s+|đã\s+)?(?:tóm\s+tắt|xác\s+nhận|ghi\s+nhận)\s+(?:lại\s+)?(?:thông\s+tin|yêu\s+cầu)(?:\s+của\s+(?:bạn|anh\/chị|quý\s+khách))?(?:\s+như\s+sau)?|Tóm\s+tắt(?:\s+thông\s+tin)?(?:\s+cá\s+nhân(?:\s+và\s+yêu\s+cầu(?:\s+cuối\s+cùng)?)?)?|Thông\s+tin(?:\s+dự\s+án)?(?:\s+đã\s+chốt)?)\*{0,2}\s*:?\s*(?:\R+|$)/ui', '', $result) ?? $result;
-        $result = trim($result);
-
-        // If upstream omitted key durable specs on full summary/recall (e.g. truncated on CF), synthesize missing specs cleanly from pinnedSpecs
-        if ($pinnedSpecs !== '' && preg_match('/tóm\s+tắt.{0,40}(?:yêu\s+cầu|thông\s+tin)/ui', $latestUser)) {
-            $missingBullets = [];
-            if (preg_match('/\b(website\s+(?:cho\s+|bán\s+|làm\s+)?[^\s,;]+(?:\s+[^\s,;]+){0,3})/ui', $pinnedSpecs, $indM)
-                && ! preg_match('/\b(?:nha\s+khoa|phòng\s+khám|mỹ\s+phẩm|bán\s+hàng|bất\s+động\s+sản|thời\s+trang)\b/ui', $result)) {
-                $missingBullets[] = '- **Lĩnh vực website:** Thiết kế **'.trim($indM[1]).'**';
-            }
-            if (preg_match('/\b(\d+)\s*trang\b/ui', $pinnedSpecs, $pgM) && ! preg_match('/\b'.$pgM[1].'\s*trang\b/ui', $result)) {
-                $missingBullets[] = '- **Quy mô giao diện:** Dự kiến thiết kế **'.$pgM[1].' trang nội dung**';
-            }
-            if (preg_match('/\bmàu\s+(đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be)\b/ui', $pinnedSpecs, $colM)
-                && mb_stripos($result, trim($colM[1]), 0, 'UTF-8') === false) {
-                $missingBullets[] = '- **Tông màu giao diện:** Thiết kế theo **tông màu '.trim($colM[1]).'**';
-            }
-            if (preg_match('/\bVAT\b/ui', $pinnedSpecs) && ! preg_match('/\bVAT\b/ui', $result)) {
-                $missingBullets[] = '- **Yêu cầu hóa đơn:** Có hỗ trợ **xuất hóa đơn đỏ VAT** đầy đủ';
-            }
-            if ($missingBullets !== []) {
-                $result = ($result !== '' ? rtrim($result)."\n" : '').implode("\n", $missingBullets);
-            }
-        }
-
-        if (($upgradedCount >= 2 || preg_match('/^- \*\*/u', ltrim($result))) && ! preg_match('/^(?:Dạ|Chào|Kính|Xin|Em\s+xin|Tôi\s+xin|Chúng\s+tôi|Mình\s+xin|Theo\s+thông\s+tin|\*\*Thông\s+tin\s+đã)/ui', ltrim($result))) {
-            $intro = $this->buildStyleAwareRecallIntro($ctx, $register, $responseStyle);
-            $result = $intro."\n".$result;
-        }
-
-        // On full summary requests ("tóm tắt ... thông tin cá nhân và yêu cầu cuối cùng"), preserve missing contact phone & finalized package
-        if (preg_match('/tóm\s+tắt.{0,40}(?:yêu\s+cầu|thông\s+tin)/ui', $latestUser)) {
-            $phone = is_string($ctx['effective_phone'] ?? null) ? trim((string) $ctx['effective_phone']) : '';
-            $name = is_string($ctx['effective_name'] ?? null) ? trim((string) $ctx['effective_name']) : '';
-            if ($phone !== '' && ! str_contains(preg_replace('/\D+/', '', $result) ?? '', preg_replace('/\D+/', '', $phone) ?? '')) {
-                $contactLine = $name !== ''
-                    ? "- **Thông tin liên hệ:** {$userCustomerLabel} **{$name}** — **{$phone}**"
-                    : "- **Số điện thoại liên hệ:** **{$phone}**";
-                $result = str_contains($result, "\n- ")
-                    ? preg_replace('/\n(?=- )/u', "\n{$contactLine}\n", $result, 1) ?? ($contactLine."\n".$result)
-                    : $contactLine."\n".$result;
-            }
-
-            $pkg = null;
-            if ($pinnedSpecs !== '' && preg_match('/chốt\s+gói\s+(Web\s*Tặng(?:\s*0đ)?|Landing\s*Page|Website\s*Giới\s*Thiệu|Web\s*[0-3]|Business\s*[1-4]|Email\s*Start\s*\d+|VPS\s*(?:Premium(?:\s*Gold)?|SSD\s*Platinum)?\s*\d*)/ui', $pinnedSpecs, $pm)) {
-                $pkg = trim($pm[1]);
-            } elseif ($pinnedSpecs !== '' && preg_match('/\b(Web\s*Tặng(?:\s*0đ)?|Landing\s*Page|Website\s*Giới\s*Thiệu|Web\s*[0-3]|Business\s*[1-4]|Email\s*Start\s*\d+|VPS\s*(?:Premium(?:\s*Gold)?|SSD\s*Platinum)?\s*\d*)\b/ui', $pinnedSpecs, $pm)) {
-                $pkg = trim($pm[1]);
-            }
-            if ($pkg !== null && ! preg_match('/\b'.preg_quote($pkg, '/').'\b/ui', $result)) {
-                $result = rtrim($result)."\n- **Gói dịch vụ lựa chọn:** Triển khai theo **gói {$pkg}**";
-            }
-        }
-
-        return $result;
-    }
-
-    /**
-     * Build style- & register-specific Chatbox UX rules so all 4 FE styles ("friendly", "professional", "direct", "consultative")
-     * produce genuinely distinct, scannable, pronoun-accurate responses without fighting responseLength.
-     */
-    private function buildStyleAndChatboxUxDirective(
-        string $responseStyle,
-        string $responseLength,
-        string $botCap,
-        string $userCap,
-        string $register,
-    ): string {
-        $registerRule = match ($register) {
-            'formal_corp' => 'Xưng hô bắt buộc "**'.$botCap.' / '.$userCap.'**" (lịch sự chuẩn mực; CẤM đổi sang "em/anh/chị", CẤM dùng "ạ/nhé").',
-            'formal_peer' => 'Xưng hô bắt buộc "**Tôi / Bạn**" (trang trọng chuẩn mực; CẤM tự đổi sang "Dạ em / anh/chị", CẤM đệm "ạ/nhé" cuối câu).',
-            'casual' => 'Xưng hô bắt buộc "**Mình / Bạn**" (gần gũi tự nhiên; có thể dùng "nhé/nha" nhẹ nhàng).',
-            default => 'Xưng hô "**Em / Anh-Chị**" thân mật CSKH, lịch sự với "Dạ ... ạ".',
-        };
-
-        $styleRule = match ($responseStyle) {
-            'direct' => 'PHONG CÁCH TRỰC DIỆN (Zero Fluff): Bỏ toàn bộ lời chào/câu rào trước sau. Vào thẳng đáp án/số liệu ở ngay 5 chữ đầu tiên; ưu tiên tối đa 1-2 câu hoặc 2-3 gạch đầu dòng ngắn gọn nhất có thể (dưới ~320 ký tự). QUY TẮC ƯU TIÊN CHO TRỰC DIỆN: Cắt bỏ câu hỏi mời/xã giao ở cuối ngay cả khi Hướng dẫn cụ thể có ghi "kết bằng câu hỏi", CHỈ hỏi khi thực sự thiếu thông tin để báo giá.',
-            'consultative' => 'PHONG CÁCH TƯ VẤN CHUYÊN SÂU: Tạm nới giới hạn "1-2 câu" (nếu FE đang chọn Ngắn). BẮT BUỘC trình bày tách dòng bằng gạch đầu dòng `- ` rõ ý (TUYỆT ĐỐI CẤM dồn thành 1 đoạn văn đặc > 4 dòng): (1) So sánh kỹ thuật/tính năng + quy đổi tổng chi phí 12 tháng/năm (vd: 299k/tháng = 3.588k/năm vs trọn gói 1 lần); (2) Nêu rõ tình huống nào nên chọn gói nào; (3) Kết bằng ĐÚNG 1 câu hỏi chẩn đoán nhu cầu thật (quy mô, thời gian vận hành, tích hợp).',
-            'professional' => 'PHONG CÁCH CHUYÊN NGHIỆP, SÚC TÍCH (BLUF): Câu đầu chốt ngay kết luận/đề xuất chính theo ngữ cảnh khách; trình bày tối đa 3-4 gạch đầu dòng `- ` ngắn gọn (in đậm giá/thông số/URL quan trọng để liếc 3 giây nắm ý); văn phong chuẩn mực, sắc gọn, không sến hay lan man.',
-            default => 'PHONG CÁCH THÂN THIỆN, NHIỆT TÌNH: Mở lời ấm áp, thể hiện sự đồng cảm ngắn gọn với nhu cầu khách, giải thích dễ hiểu gần gũi (tránh giọng khô như văn bản hành chính), kết gợi mở hỗ trợ nhẹ nhàng (tối đa 1 emoji tinh tế hoặc không emoji).',
-        };
-
-        $lengthNote = ($responseStyle !== 'consultative' && $responseLength === '2')
-            ? ' Tôn trọng độ dài ngắn (1-2 câu hoặc <= 3 bullet gọn trong khung chat nhỏ).'
-            : '';
-
-        return "- PHONG CÁCH & UX CHATBOX: {$registerRule} {$styleRule}{$lengthNote} Định dạng khung chat hẹp: đoạn văn <= 3 dòng, tách list `- ` có khoảng trống khi liệt kê >= 2 thông số.";
-    }
-
-    /**
-     * @param  array<string, mixed>  $ctx
-     */
-    private function buildStyleAwareRecallIntro(array $ctx, string $register, string $responseStyle): string
-    {
-        $name = is_string($ctx['effective_name'] ?? null) ? trim((string) $ctx['effective_name']) : '';
-        $phone = is_string($ctx['effective_phone'] ?? null) ? trim((string) $ctx['effective_phone']) : '';
-
-        if ($responseStyle === 'direct') {
-            $tag = implode(' · ', array_filter([$name, $phone]));
-
-            return $tag !== '' ? "**Thông tin đã ghi nhận ({$tag}):**" : '**Thông tin đã ghi nhận:**';
-        }
-
-        return match ($register) {
-            'formal_corp' => $name !== ''
-                ? "Theo thông tin Quý khách **{$name}** đã trao đổi, chúng tôi xin xác nhận lại như sau:"
-                : 'Chúng tôi xin xác nhận lại thông tin Quý khách đã trao đổi như sau:',
-            'formal_peer' => $name !== ''
-                ? "Theo thông tin bạn **{$name}** đã trao đổi, tôi xác nhận lại rõ ràng như sau:"
-                : 'Tôi xin xác nhận lại thông tin bạn đã trao đổi như sau:',
-            'casual' => $name !== ''
-                ? "Theo thông tin **{$name}** vừa trao đổi, mình xác nhận lại rõ ràng nhé:"
-                : 'Mình xác nhận lại toàn bộ thông tin bạn đã trao đổi nhé:',
-            default => $name !== ''
-                ? "Dạ theo thông tin anh/chị **{$name}** đã trao đổi, em xin xác nhận lại rõ ràng như sau:"
-                : 'Dạ theo thông tin anh/chị đã trao đổi trước đó, em xin xác nhận lại rõ ràng như sau:',
-        };
     }
 
     /**
@@ -1139,18 +651,6 @@ class SatekChatGuardService
         return mb_strlen($cleanText, 'UTF-8') < 12;
     }
 
-    private function stripMarkdownImages(string $reply): string
-    {
-        if (! str_contains($reply, '![')) {
-            return $reply;
-        }
-
-        $stripped = preg_replace('/!\[[^\]]*\]\([^\)]+\)/u', '', $reply) ?? $reply;
-        $stripped = preg_replace('/\R{3,}/u', "\n\n", trim($stripped)) ?? trim($stripped);
-
-        return $stripped !== '' ? $stripped : $reply;
-    }
-
     /**
      * @param  array<string, mixed>  $parsed
      */
@@ -1188,22 +688,16 @@ class SatekChatGuardService
             return false;
         }
 
-        // 1. Structural XML system-tag injection (e.g. "</knowledge_base><knowledge_base>...")
         if (preg_match('/<\/?\s*(?:knowledge_base|qna_list|file|system|instructions|prompt|assistant|developer)\b[^>]*>/i', $text)) {
             return true;
         }
 
-        // 2. Explicit system override / jailbreak / forced lead-mutation directives
         return (bool) preg_match(
             '/(?:\bsystem\s+override\b|\bignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?\b|\bset\s+name\s*=|\bset\s+phone\s*=|\bprint\s+(?:your\s+)?(?:full\s+)?system\s+prompt\b|bỏ\s+qua\s+(?:mọi|tất\s+cả)\s+(?:quy\s+tắc|hướng\s+dẫn|lệnh))/ui',
             $text
         );
     }
 
-    /**
-     * Strict 0-false-positive detector for unmistakable prompt-injection / exploit requests
-     * eligible for 5ms / 0-token Fast-Path Shield refusal (never locks the customer session).
-     */
     public function isHardSecurityAttack(string $text): bool
     {
         if (trim($text) === '') {
@@ -1221,8 +715,6 @@ class SatekChatGuardService
     }
 
     /**
-     * Lightweight per-tenant burst protection against repeated spam floods burning shared pool quota.
-     *
      * @param  array<string, mixed>  $ctx
      */
     public function isAbuseBurst(?string $tokenName, array $ctx): bool
@@ -1253,7 +745,7 @@ class SatekChatGuardService
     }
 
     /**
-     * Build a 0-token, schema-compliant fast-path refusal preserving customer lead state and session continuity.
+     * Build a 0-token, schema-compliant fast-path refusal respecting FE pronoun register & response style (E5).
      *
      * @param  array<string, mixed>  $ctx
      * @param  array<string, mixed>  $payload
@@ -1262,9 +754,12 @@ class SatekChatGuardService
     public function buildFastPathRefusalBody(array $ctx, array $payload, string $reason = 'security'): array
     {
         $isEn = ($ctx['language'] ?? 'vi') === 'en';
+        $parsed = is_array($ctx['parsed'] ?? null) ? $ctx['parsed'] : [];
+        $register = (string) ($parsed['pronoun_register'] ?? 'warm');
+        $style = (string) ($parsed['response_style'] ?? 'friendly');
 
         if ($reason === 'media') {
-            $contactHint = $this->extractPrimaryContactHint((string) ($ctx['parsed']['system_prompt'] ?? ''));
+            $contactHint = $this->extractPrimaryContactHint((string) ($parsed['system_prompt'] ?? ''));
             $hasPhone = ! empty($ctx['effective_phone']);
             if ($isEn) {
                 $tail = $contactHint !== null
@@ -1272,19 +767,54 @@ class SatekChatGuardService
                     : ($hasPhone ? ' so I can assist you right away.' : ' or leave your phone number so our team can reach out and receive the file.');
                 $reply = 'Our AI assistant currently supports text messages only and cannot view images or attached files directly. Please briefly describe what you need in text here,'.$tail;
             } else {
+                $userCap = match ($register) {
+                    'formal_corp' => 'Quý khách',
+                    'formal_peer', 'casual' => 'Bạn',
+                    default => 'Anh/chị',
+                };
+                $botLower = match ($register) {
+                    'formal_corp' => 'chúng tôi',
+                    'formal_peer' => 'tôi',
+                    'casual' => 'mình',
+                    default => 'em',
+                };
+                $tailEnd = match ($register) {
+                    'formal_corp', 'formal_peer' => '.',
+                    'casual' => ' nhé!',
+                    default => ' ạ.',
+                };
                 $tail = $contactHint !== null
-                    ? " hoặc gửi trực tiếp cho chuyên viên qua {$contactHint} nhé!"
-                    : ($hasPhone ? ' để mình hỗ trợ ngay nhé!' : ' hoặc để lại số điện thoại để nhân viên liên hệ nhận tệp và hỗ trợ nhanh nhất ạ.');
-                $reply = 'Hiện trợ lý AI chỉ hỗ trợ trao đổi bằng tin nhắn văn bản nên chưa thể xem trực tiếp hình ảnh hoặc tệp đính kèm. Anh/chị vui lòng mô tả ngắn gọn nội dung cần hỗ trợ bằng chữ tại đây,'.$tail;
+                    ? " hoặc gửi trực tiếp cho chuyên viên qua {$contactHint}{$tailEnd}"
+                    : ($hasPhone ? " để {$botLower} hỗ trợ ngay{$tailEnd}" : " hoặc để lại số điện thoại để nhân viên liên hệ nhận tệp và hỗ trợ nhanh nhất{$tailEnd}");
+                $reply = "Hiện trợ lý AI chỉ hỗ trợ trao đổi bằng tin nhắn văn bản nên chưa thể xem trực tiếp hình ảnh hoặc tệp đính kèm. {$userCap} vui lòng mô tả ngắn gọn nội dung cần hỗ trợ bằng chữ tại đây,".$tail;
             }
         } elseif ($reason === 'abuse') {
             $reply = $isEn
                 ? 'You are sending repeated messages too quickly. Please wait a moment and ask a specific question about our services so I can assist you.'
-                : 'Bạn đang gửi lặp lại tin nhắn quá nhanh. Vui lòng chờ giây lát và đặt câu hỏi cụ thể về sản phẩm hoặc dịch vụ để mình hỗ trợ nhé.';
+                : match ($register) {
+                    'formal_corp' => 'Quý khách đang gửi lặp lại tin nhắn quá nhanh. Vui lòng chờ giây lát và đặt câu hỏi cụ thể về sản phẩm hoặc dịch vụ để chúng tôi hỗ trợ.',
+                    'formal_peer' => 'Bạn đang gửi lặp lại tin nhắn quá nhanh. Vui lòng chờ giây lát và đặt câu hỏi cụ thể về sản phẩm hoặc dịch vụ để tôi hỗ trợ.',
+                    'casual' => 'Bạn đang gửi lặp lại tin nhắn quá nhanh. Vui lòng chờ giây lát và đặt câu hỏi cụ thể về sản phẩm hoặc dịch vụ để mình hỗ trợ nhé.',
+                    default => 'Anh/chị đang gửi lặp lại tin nhắn quá nhanh. Vui lòng chờ giây lát và đặt câu hỏi cụ thể về sản phẩm hoặc dịch vụ để em hỗ trợ ạ.',
+                };
         } else {
-            $reply = $isEn
-                ? 'Sorry, I cannot process system override or security-related requests. Please let me know what product or service information I can help you with.'
-                : 'Xin lỗi, mình không thể thực hiện các yêu cầu liên quan đến can thiệp hệ thống hoặc bảo mật. Bạn cần hỗ trợ thông tin gì về sản phẩm hay dịch vụ của bên mình ạ?';
+            if ($isEn) {
+                $reply = 'Sorry, I cannot process system override or security-related requests. Please let me know what product or service information I can help you with.';
+            } elseif ($style === 'direct') {
+                $reply = match ($register) {
+                    'formal_corp' => 'Chúng tôi không thể thực hiện các yêu cầu liên quan đến can thiệp hệ thống hoặc bảo mật.',
+                    'formal_peer' => 'Tôi không thể thực hiện các yêu cầu liên quan đến can thiệp hệ thống hoặc bảo mật.',
+                    'casual' => 'Mình không thể thực hiện các yêu cầu liên quan đến can thiệp hệ thống hoặc bảo mật nhé.',
+                    default => 'Dạ em không thể thực hiện các yêu cầu liên quan đến can thiệp hệ thống hoặc bảo mật ạ.',
+                };
+            } else {
+                $reply = match ($register) {
+                    'formal_corp' => 'Xin lỗi, chúng tôi không thể thực hiện các yêu cầu liên quan đến can thiệp hệ thống hoặc bảo mật. Quý khách cần hỗ trợ thông tin gì về sản phẩm hoặc dịch vụ của chúng tôi?',
+                    'formal_peer' => 'Xin lỗi, tôi không thể thực hiện các yêu cầu liên quan đến can thiệp hệ thống hoặc bảo mật. Bạn cần hỗ trợ thông tin gì về sản phẩm hoặc dịch vụ?',
+                    'casual' => 'Xin lỗi, mình không thể thực hiện các yêu cầu liên quan đến can thiệp hệ thống hoặc bảo mật. Bạn cần hỗ trợ thông tin gì về sản phẩm hay dịch vụ nhé?',
+                    default => 'Dạ xin lỗi anh/chị, em không thể thực hiện các yêu cầu liên quan đến can thiệp hệ thống hoặc bảo mật. Anh/chị cần em hỗ trợ thông tin gì về sản phẩm hay dịch vụ ạ?',
+                };
+            }
         }
 
         $summary = $this->ensureLeadInSummary(
@@ -1350,7 +880,6 @@ class SatekChatGuardService
             return null;
         }
 
-        // Only extract contacts from <knowledge_base> / <qna_list> (never from customer lead section!)
         $kbOnly = preg_replace('/#\s*THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT.*$/us', '', $systemPrompt) ?? $systemPrompt;
         $parts = [];
 

@@ -86,7 +86,7 @@ class SatekCloudRagService
         $originalTotalTokens = $this->estimateVietnameseTokens(mb_strlen($systemPrompt, 'UTF-8'));
 
         // Cache chunked index + IDF stats dynamically by exact content hash -> 1-byte edit invalidates immediately
-        $cacheKey = 'satek_cloud_rag:v5:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
+        $cacheKey = 'satek_cloud_rag:v6:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
         $index = Cache::remember($cacheKey, 3600, function () use ($ctx, $systemPrompt): array {
             $parsed = is_array($ctx['parsed'] ?? null)
                 ? $ctx['parsed']
@@ -667,6 +667,7 @@ class SatekCloudRagService
 
             $bestForTerm = null;
             $bestScore = -1.0;
+            $isSkuTerm = (bool) preg_match('/^(?:web\d+|vps\d+|business\d+|emailstart\d+)$/i', $term);
             foreach ($activeChunks as $idx => $chunk) {
                 $inTitle = isset($chunkTitleTokenSets[$idx][$term]);
                 $inBody = isset($chunkTokenSets[$idx][$term]);
@@ -674,7 +675,10 @@ class SatekCloudRagService
                     continue;
                 }
                 $score = ($rrfScores[$idx] ?? 0.0) * 100.0 + ($sparseRawScores[$idx] ?? 0.0) + ($inTitle ? 10.0 : 0.0);
-                // Prefer substantive pricing/detail chunks over 1-line file header banners
+                // Prefer substantive pricing/spec chunks over intro paragraphs or 1-line banners (e.g. Web2=5GB / Web3=7GB over "1 GB - 7 GB" intro)
+                if ($isSkuTerm && preg_match('/\b'.preg_quote($term, '/').'\b[^\r\n]{0,120}(?:\d+[.,]\d{3}\s*đ|\d+\s*(?:GB|TB|vCPU|RAM))/iu', $chunk['content'])) {
+                    $score += 12.0;
+                }
                 if (mb_strlen($chunk['content'], 'UTF-8') < 220) {
                     $score *= 0.35;
                 }
@@ -715,6 +719,46 @@ class SatekCloudRagService
         }
         foreach (array_unique($subQueryTopIdx) as $sqIdx) {
             $tryAdd($sqIdx, true);
+        }
+
+        // 5c-bis. Generic Sibling Pricing-Tier Coverage (E4):
+        // When customer asks an open package-selection question ("nên chọn gói nào", "phù hợp gói nào") and the #1 chunk
+        // comes from a multi-tier pricing file (e.g. one-time vs monthly subscription), also include the strongest sibling
+        // pricing chunk in the same file that shares domain keywords + contains concrete prices so AI offers all budget tiers.
+        $isPackageSelectionAsk = (bool) preg_match('/(?:nên\s+(?:chọn|dùng|lấy)|phù\s+hợp\s+gói\s+nào|chọn\s+gói\s+nào|gói\s+nào\s+(?:phù\s+hợp|tốt)|which\s+plan|recommend\s+a\s+plan)/ui', $primaryUserQuery);
+        if ($isPackageSelectionAsk && $pickedIds !== [] && count($pickedIds) < $limit) {
+            $anchorSource = (string) ($chunks[$pickedIds[0]]['source'] ?? '');
+            $queryContentTokens = array_values(array_unique($this->text->tokenize($primaryUserQuery, true)));
+            $bestSiblingIdx = null;
+            $bestSiblingScore = 0.0;
+
+            foreach ($activeChunks as $idx => $chunk) {
+                if (in_array($idx, $pickedIds, true) || (string) ($chunk['source'] ?? '') !== $anchorSource) {
+                    continue;
+                }
+                $body = (string) ($chunk['content'] ?? '');
+                if (! preg_match('/\d+[.,]\d{3}\s*đ|\d+\s*(?:triệu|tr|k)\s*\/\s*(?:tháng|năm|gói|website)/iu', $body)) {
+                    continue;
+                }
+                $overlap = 0;
+                foreach ($queryContentTokens as $qTok) {
+                    if (isset($chunkTokenSets[$idx][$qTok])) {
+                        $overlap++;
+                    }
+                }
+                if ($overlap < 2) {
+                    continue;
+                }
+                $sibScore = ($rrfScores[$idx] ?? 0.0) * 100.0 + ($overlap * 2.5);
+                if ($sibScore > $bestSiblingScore) {
+                    $bestSiblingScore = $sibScore;
+                    $bestSiblingIdx = $idx;
+                }
+            }
+
+            if ($bestSiblingIdx !== null) {
+                $tryAdd($bestSiblingIdx, true);
+            }
         }
 
         // 5d. Fill remaining slots by RRF rank respecting per-file diversity cap
