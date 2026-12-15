@@ -193,6 +193,7 @@ class SatekFastRouterService
                     if (! empty($ctx['effective_phone'])) {
                         $answer = $this->guard->stripContactAskCta($answer);
                     }
+                    $answer = $this->guard->enforceStyleAndRegisterPostGuard($answer, $ctx);
                     $answer .= $this->buildLeadAckSuffix($ctx);
 
                     return array_merge($pass, [
@@ -699,7 +700,7 @@ class SatekFastRouterService
         $displayUser = ! empty($ctx['effective_name']) ? (string) $ctx['effective_name'] : $userLow;
 
         return match ($style) {
-            'direct' => "Không có gì ạ. Khi nào cần thông tin thêm, {$userLow} cứ nhắn tại đây.",
+            'direct' => "Không có gì{$f['end_dot']} Khi nào cần thông tin thêm, {$userLow} cứ nhắn tại đây.",
             'professional' => "Cảm ơn {$displayUser} đã trao đổi. Nếu cần đối chiếu thêm thông số hoặc nhận báo giá từ **{$role}**, {$userLow} cứ nhắn lại để {$botLow} hỗ trợ.",
             'consultative' => "Cảm ơn {$displayUser}. Khi {$userLow} cần phân tích sâu hơn về phương án kỹ thuật, chi phí vận hành hoặc lộ trình triển khai, cứ nhắn lại cho {$botLow}{$f['end_dot']}",
             default => "Cảm ơn {$displayUser} đã liên hệ! Nếu {$userLow} còn bất kỳ thắc mắc nào cần **{$role}** hỗ trợ thêm, cứ nhắn lại cho {$botLow} bất cứ lúc nào{$f['end_soft']}",

@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\Cache;
 class SatekChatGuardService
 {
     /** Bump whenever chunking/RAG/cache logic changes so stale FAQ cache rows auto-invalidate without manual truncate */
-    private const KB_HASH_ALGO_VERSION = 'v5';
+    private const KB_HASH_ALGO_VERSION = 'v6';
 
     public function __construct(
         private readonly SatekPromptParser $parser,
@@ -249,6 +249,13 @@ class SatekChatGuardService
         $withoutBait = $this->stripCliffhangerBait($reply);
         if ($withoutBait !== $reply) {
             $reply = $withoutBait;
+            $decoded['reply'] = $reply;
+            $changed = true;
+        }
+
+        $styleGuarded = $this->enforceStyleAndRegisterPostGuard($reply, $ctx);
+        if ($styleGuarded !== $reply) {
+            $reply = $styleGuarded;
             $decoded['reply'] = $reply;
             $changed = true;
         }
@@ -579,6 +586,68 @@ class SatekChatGuardService
         }
 
         return $candidate;
+    }
+
+    /**
+     * Deterministic end-to-end polish for response style & addressing register:
+     * - Under `direct` style, strips trailing filler/sales bait questions & redundant greeting preambles on substantive answers.
+     * - Under `formal_peer` ("Tôi / Bạn") and `formal_corp` ("Chúng tôi / Quý khách"), strips mismatched casual particles ("Dạ", "ạ", "nhé", "bên em").
+     *
+     * @param  array<string, mixed>  $ctx
+     */
+    public function enforceStyleAndRegisterPostGuard(string $reply, array $ctx): string
+    {
+        if (($ctx['language'] ?? 'vi') === 'en') {
+            return $reply;
+        }
+
+        $parsed = is_array($ctx['parsed'] ?? null) ? $ctx['parsed'] : [];
+        $register = (string) ($parsed['pronoun_register'] ?? 'warm');
+        $style = (string) ($parsed['response_style'] ?? 'friendly');
+        $candidate = trim($reply);
+
+        if ($candidate === '') {
+            return $candidate;
+        }
+
+        // 1. Formal register hygiene (Tôi/Bạn & Chúng tôi/Quý khách never use "Dạ", "bên em", or trailing "ạ/nhé/nha")
+        if (in_array($register, ['formal_peer', 'formal_corp'], true)) {
+            $botReplacement = $register === 'formal_corp' ? 'chúng tôi' : 'tôi';
+            $strippedDa = preg_replace('/^Dạ[,\s]+/ui', '', $candidate);
+            if (is_string($strippedDa) && trim($strippedDa) !== '') {
+                $firstChar = mb_substr($strippedDa, 0, 1, 'UTF-8');
+                $candidate = mb_strtoupper($firstChar, 'UTF-8').mb_substr($strippedDa, 1, null, 'UTF-8');
+            }
+            $candidate = (string) preg_replace('/\bbên\s+em\b/ui', 'chúng tôi', $candidate);
+            $candidate = (string) preg_replace('/\bem\s+(xin|sẽ|đã|có\s+thể)\b/ui', $botReplacement.' $1', $candidate);
+            $candidate = (string) preg_replace('/\s+(?:nhé\s+ạ|ạ|nhé|nha)([.!?\s]*)$/um', '$1', $candidate);
+        }
+
+        // 2. Direct style (Ngắn gọn, trực diện): strip trailing social/sales filler questions & redundant greeting lead-in on substantive answers
+        if ($style === 'direct' && mb_strlen($candidate, 'UTF-8') >= 75) {
+            $directGreetingLead = preg_replace(
+                '/^(?:\*{0,2}(?:Chào|Xin\s+chào|Kính\s+chào)\s+[^.!?\r\n]{1,30}[.!?,]\*{0,2}\s*(?:Cảm\s+ơn\s+[^.!?\r\n]{1,40}[.!?]\s*)?)/ui',
+                '',
+                $candidate
+            );
+            if (is_string($directGreetingLead) && mb_strlen(trim($directGreetingLead), 'UTF-8') >= 45) {
+                $candidate = trim($directGreetingLead);
+            }
+
+            $directClosingPatterns = [
+                '/\R*(?:Bạn|Anh\/chị|Anh\s+chị|Quý\s+khách)\s+(?:có\s+)?(?:muốn|cần)\s+(?:nhận\s+báo\s+giá|xem\s+mẫu|tư\s+vấn\s+thêm|hỗ\s+trợ\s+thêm|tìm\s+hiểu\s+thêm|biết\s+thêm|đăng\s+ký)[^?\r\n]{0,80}\?\s*$/ui',
+                '/\R*Nếu\s+(?:bạn|anh\/chị|quý\s+khách)\s+(?:cần|muốn)\s+(?:hỗ\s+trợ\s+thêm|tư\s+vấn\s+thêm|thay\s+đổi|biết\s+thêm)[^.!?\r\n]{0,90}[.!?]\s*$/ui',
+                '/\R*(?:Cần\s+hỗ\s+trợ\s+thêm|Nếu\s+cần\s+thêm\s+thông\s+tin)[^.!?\r\n]{0,60}[.!?]\s*$/ui',
+            ];
+            foreach ($directClosingPatterns as $pattern) {
+                $trimmedClose = preg_replace($pattern, '', $candidate);
+                if (is_string($trimmedClose) && mb_strlen(trim($trimmedClose), 'UTF-8') >= 45) {
+                    $candidate = trim($trimmedClose);
+                }
+            }
+        }
+
+        return trim($candidate) !== '' ? trim($candidate) : trim($reply);
     }
 
     private function isContactAskCtaBlock(string $block): bool
@@ -970,7 +1039,7 @@ class SatekChatGuardService
         };
 
         $styleRule = match ($responseStyle) {
-            'direct' => 'PHONG CÁCH TRỰC DIỆN (Zero Fluff): Bỏ toàn bộ lời chào/câu rào trước sau. Vào thẳng đáp án/số liệu ở ngay 5 chữ đầu tiên; ưu tiên tối đa 1-2 câu hoặc 2-3 gạch đầu dòng ngắn gọn nhất có thể (dưới ~320 ký tự); KHÔNG hỏi xã giao ở cuối trừ khi thiếu thông tin bắt buộc.',
+            'direct' => 'PHONG CÁCH TRỰC DIỆN (Zero Fluff): Bỏ toàn bộ lời chào/câu rào trước sau. Vào thẳng đáp án/số liệu ở ngay 5 chữ đầu tiên; ưu tiên tối đa 1-2 câu hoặc 2-3 gạch đầu dòng ngắn gọn nhất có thể (dưới ~320 ký tự). QUY TẮC ƯU TIÊN CHO TRỰC DIỆN: Cắt bỏ câu hỏi mời/xã giao ở cuối ngay cả khi Hướng dẫn cụ thể có ghi "kết bằng câu hỏi", CHỈ hỏi khi thực sự thiếu thông tin để báo giá.',
             'consultative' => 'PHONG CÁCH TƯ VẤN CHUYÊN SÂU: Tạm nới giới hạn "1-2 câu" (nếu FE đang chọn Ngắn). BẮT BUỘC trình bày tách dòng bằng gạch đầu dòng `- ` rõ ý (TUYỆT ĐỐI CẤM dồn thành 1 đoạn văn đặc > 4 dòng): (1) So sánh kỹ thuật/tính năng + quy đổi tổng chi phí 12 tháng/năm (vd: 299k/tháng = 3.588k/năm vs trọn gói 1 lần); (2) Nêu rõ tình huống nào nên chọn gói nào; (3) Kết bằng ĐÚNG 1 câu hỏi chẩn đoán nhu cầu thật (quy mô, thời gian vận hành, tích hợp).',
             'professional' => 'PHONG CÁCH CHUYÊN NGHIỆP, SÚC TÍCH (BLUF): Câu đầu chốt ngay kết luận/đề xuất chính theo ngữ cảnh khách; trình bày tối đa 3-4 gạch đầu dòng `- ` ngắn gọn (in đậm giá/thông số/URL quan trọng để liếc 3 giây nắm ý); văn phong chuẩn mực, sắc gọn, không sến hay lan man.',
             default => 'PHONG CÁCH THÂN THIỆN, NHIỆT TÌNH: Mở lời ấm áp, thể hiện sự đồng cảm ngắn gọn với nhu cầu khách, giải thích dễ hiểu gần gũi (tránh giọng khô như văn bản hành chính), kết gợi mở hỗ trợ nhẹ nhàng (tối đa 1 emoji tinh tế hoặc không emoji).',

@@ -1922,5 +1922,24 @@ EOT;
         $this->assertStringContainsString('tông màu xanh dương', $synthReply);
         $this->assertStringContainsString('gói Web2', $synthReply);
         $this->assertStringContainsString('VAT', $synthReply);
+
+        // 8. End-to-end direct + formal_peer post-guard strips casual "Dạ / bên em / ạ / nhé" and trailing sales questions
+        $directGuardCtx = $guard->analyze([
+            'messages' => [
+                ['role' => 'system', 'content' => $sim->buildSatekSystemPrompt([
+                    'tone' => 'direct',
+                    'pronoun' => 'Tôi/ Bạn (Trang Trọng, tiêu chuẩn)',
+                ])],
+                ['role' => 'user', 'content' => 'Giá gói Web2 bao nhiêu?'],
+            ],
+        ]);
+        $noisyDirect = "Dạ, chào bạn! Gói Web2 bên em giá **299.000đ/tháng**, không giới hạn trang, Hosting 5 GB nhé ạ.\n\nBạn muốn nhận báo giá chi tiết cho gói Web2 không?";
+        $cleanedDirect = $guard->enforceStyleAndRegisterPostGuard($noisyDirect, $directGuardCtx);
+        $this->assertStringNotContainsString('Dạ', $cleanedDirect);
+        $this->assertStringNotContainsString('bên em', $cleanedDirect);
+        $this->assertStringNotContainsString('nhé', $cleanedDirect);
+        $this->assertStringNotContainsString(' ạ', $cleanedDirect);
+        $this->assertStringNotContainsString('Bạn muốn nhận báo giá chi tiết', $cleanedDirect);
+        $this->assertStringContainsString('299.000đ/tháng', $cleanedDirect);
     }
 }
