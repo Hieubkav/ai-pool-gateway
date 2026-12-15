@@ -69,8 +69,22 @@ class SatekPromptParser
         $dialogueTone = $this->matchLineValue($systemPrompt, 'Cách xưng hô với khách hàng')
             ?: $this->matchLineValue($systemPrompt, 'Xưng hô')
             ?: $this->extractCustomDialogueTone($systemPrompt)
-            ?: 'Em - Anh/Chị';
+            ?: 'Em/ Anh-Chị (Thân mật, CSKH)';
         [$botPronoun, $userPronoun] = $this->resolvePronouns($dialogueTone);
+        $pronounRegister = $this->resolvePronounRegister($botPronoun, $userPronoun);
+
+        $styleRaw = $this->matchLineValue($systemPrompt, 'Phong cách trả lời')
+            ?: $this->matchBulletValue($systemPrompt, 'Phong cách phản hồi')
+            ?: $this->matchLineValue($systemPrompt, 'Phong cách phản hồi')
+            ?: $this->matchBulletValue($systemPrompt, 'Phong cách trả lời')
+            ?: '';
+        $responseStyle = $this->detectResponseStyle($styleRaw);
+
+        $lengthRaw = $this->matchLineValue($systemPrompt, 'Độ dài phản hồi mong muốn')
+            ?: $this->matchBulletValue($systemPrompt, 'Định dạng độ dài')
+            ?: $this->matchLineValue($systemPrompt, 'Định dạng độ dài')
+            ?: '';
+        $responseLength = $this->detectResponseLength($lengthRaw);
 
         $fallbackRaw = $this->extractSection($systemPrompt, 'HÀNH VI KHI KHÔNG TÌM THẤY DỮ LIỆU');
         $fallbackMode = $this->detectFallbackMode($fallbackRaw);
@@ -100,6 +114,9 @@ class SatekPromptParser
             'dialogue_tone' => $dialogueTone,
             'bot_pronoun' => $botPronoun,
             'user_pronoun' => $userPronoun,
+            'pronoun_register' => $pronounRegister,
+            'response_style' => $responseStyle,
+            'response_length' => $responseLength,
             'fallback_mode' => $fallbackMode,
             'fallback_raw' => $fallbackRaw,
             'instructions' => $instructions,
@@ -323,25 +340,96 @@ class SatekPromptParser
      */
     private function resolvePronouns(string $dialogueTone): array
     {
-        $lower = mb_strtolower(trim($dialogueTone), 'UTF-8');
+        $withoutParen = trim((string) preg_replace('/\([^)]*\)/u', '', $dialogueTone));
+        $lower = mb_strtolower($withoutParen, 'UTF-8');
 
         if (str_contains($lower, 'bạn - mình') || str_contains($lower, 'ban - minh')) {
             return ['mình', 'bạn'];
         }
-        if (str_contains($lower, 'em - anh') || str_contains($lower, 'em - quý khách')) {
-            return ['em', 'anh/chị'];
+        if (str_contains($lower, 'mình') && str_contains($lower, 'bạn')) {
+            return ['mình', 'bạn'];
         }
-        if (str_contains($lower, 'tôi - bạn')) {
+        if (str_contains($lower, 'chúng tôi') && (str_contains($lower, 'quý khách') || str_contains($lower, 'khách hàng'))) {
+            return ['chúng tôi', 'quý khách'];
+        }
+        if (str_contains($lower, 'tôi') && str_contains($lower, 'bạn')) {
             return ['tôi', 'bạn'];
         }
-        if (preg_match('/^([^-\/]+)\s*-\s*(.+)$/u', $dialogueTone, $m)) {
+        if (str_contains($lower, 'em') && (str_contains($lower, 'anh') || str_contains($lower, 'chị') || str_contains($lower, 'quý khách'))) {
+            return ['em', str_contains($lower, 'quý khách') ? 'quý khách' : 'anh/chị'];
+        }
+
+        // Split by slash first ("Tôi/ Bạn", "Em/ Anh-Chị"), otherwise hyphen ("Tôi - Bạn")
+        if (preg_match('/^([^\/]+)\/\s*(.+)$/u', $withoutParen, $sm)) {
+            $first = mb_strtolower(trim($sm[1]), 'UTF-8');
+            $second = mb_strtolower(trim($sm[2]), 'UTF-8');
+            if ($second === 'anh-chị' || $second === 'anh - chị') {
+                $second = 'anh/chị';
+            }
+
+            return [$first !== '' ? $first : 'em', $second !== '' ? $second : 'anh/chị'];
+        }
+
+        if (preg_match('/^([^-\/]+)\s*-\s*(.+)$/u', $withoutParen, $m)) {
             $first = mb_strtolower(trim($m[1]), 'UTF-8');
             $second = mb_strtolower(trim($m[2]), 'UTF-8');
 
-            return [$first !== '' ? $first : 'mình', $second !== '' ? $second : 'anh/chị'];
+            return [$first !== '' ? $first : 'em', $second !== '' ? $second : 'anh/chị'];
         }
 
         return ['em', 'anh/chị'];
+    }
+
+    private function resolvePronounRegister(string $botPronoun, string $userPronoun): string
+    {
+        if (str_contains($botPronoun, 'chúng tôi') || str_contains($userPronoun, 'quý khách')) {
+            return 'formal_corp';
+        }
+        if ($botPronoun === 'tôi') {
+            return 'formal_peer';
+        }
+        if ($botPronoun === 'mình') {
+            return 'casual';
+        }
+
+        return 'warm';
+    }
+
+    private function detectResponseStyle(string $raw): string
+    {
+        $low = mb_strtolower(trim($raw), 'UTF-8');
+        if ($low === '') {
+            return 'friendly';
+        }
+
+        if (str_contains($low, 'trực diện') || str_contains($low, 'đi thẳng') || str_contains($low, 'ngắn gọn') || str_contains($low, 'direct') || str_contains($low, 'problem-solving')) {
+            return 'direct';
+        }
+        if (str_contains($low, 'chuyên sâu') || str_contains($low, 'kỹ thuật') || str_contains($low, 'consultative') || str_contains($low, 'technical')) {
+            return 'consultative';
+        }
+        if (str_contains($low, 'chuyên nghiệp') || str_contains($low, 'súc tích') || str_contains($low, 'professional') || str_contains($low, 'accurate')) {
+            return 'professional';
+        }
+
+        return 'friendly';
+    }
+
+    private function detectResponseLength(string $raw): string
+    {
+        $low = mb_strtolower(trim($raw), 'UTF-8');
+        if ($low === '') {
+            return '4';
+        }
+
+        if (preg_match('/(?:1\s*-\s*2|ngắn|\bshort\b)/ui', $low)) {
+            return '2';
+        }
+        if (preg_match('/(?:5\s*-\s*6|chi\s+tiết|\bdetailed\b)/ui', $low)) {
+            return '6';
+        }
+
+        return '4';
     }
 
     private function matchLineValue(string $text, string $label): string

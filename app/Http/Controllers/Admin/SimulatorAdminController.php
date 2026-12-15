@@ -422,6 +422,7 @@ class SimulatorAdminController extends Controller
         $ruleLines[] = $guidance !== ''
             ? "- Hướng dẫn cụ thể: {$guidance}"
             : '- Hướng dẫn cụ thể: Tư vấn đúng tài liệu, không bịa giá hay thông tin chưa niêm yết.';
+        $ruleLines[] = '- Định dạng trình bày: Trình bày Markdown gọn rõ cho khung chat (in đậm từ khóa/số liệu/link, dùng danh sách "-" tách ý khi liệt kê từ 2 thông số trở lên).';
         $sections[] = implode("\n", $ruleLines);
 
         $sections[] = "# HÀNH VI KHI KHÔNG TÌM THẤY DỮ LIỆU\n- {$fallbackText}";

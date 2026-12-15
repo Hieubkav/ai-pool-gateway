@@ -1743,4 +1743,132 @@ EOT;
         $this->assertStringNotContainsString('song ngữ Đa ngôn ngữ', $stackedReply);
         $this->assertStringNotContainsString('Ngành phòng khám, đa ngôn ngữ Anh-Việt', (string) ($fixedStacked['summary'] ?? ''));
     }
+
+    public function test_four_styles_pronoun_registers_rag_multi_sku_and_cache_isolation(): void
+    {
+        $parser = app(\App\Services\Nlp\SatekPromptParser::class);
+        $guard = app(\App\Services\Satek\SatekChatGuardService::class);
+        $router = app(\App\Services\Satek\SatekFastRouterService::class);
+        $rag = app(\App\Services\Satek\SatekCloudRagService::class);
+        $sim = app(\App\Http\Controllers\Admin\SimulatorAdminController::class);
+
+        // 1. Parser handles slash pronouns + style + length from Simulator & CRM prompts
+        $proSys = $sim->buildSatekSystemPrompt([
+            'role' => 'Chuyên viên Satek',
+            'pronoun' => 'Tôi/ Bạn (Trang Trọng, tiêu chuẩn)',
+            'tone' => 'professional',
+            'responseLength' => '2',
+        ]);
+        $parsedPro = $parser->parse([['role' => 'system', 'content' => $proSys], ['role' => 'user', 'content' => 'Chào bạn']]);
+        $this->assertSame('tôi', $parsedPro['bot_pronoun']);
+        $this->assertSame('bạn', $parsedPro['user_pronoun']);
+        $this->assertSame('formal_peer', $parsedPro['pronoun_register']);
+        $this->assertSame('professional', $parsedPro['response_style']);
+        $this->assertSame('2', $parsedPro['response_length']);
+
+        // 2. FastRouter greeting & lead ack never leak "Dạ em... ạ" when FE sets "Tôi/ Bạn" + varies across 4 styles
+        $greetings = [];
+        foreach (['friendly', 'professional', 'direct', 'consultative'] as $tone) {
+            $sysTone = $sim->buildSatekSystemPrompt([
+                'role' => 'Chuyên viên Satek',
+                'pronoun' => 'Tôi/ Bạn (Trang Trọng, tiêu chuẩn)',
+                'tone' => $tone,
+                'responseLength' => '2',
+            ]);
+            $ctx = $guard->analyze([
+                'messages' => [
+                    ['role' => 'system', 'content' => $sysTone],
+                    ['role' => 'user', 'content' => 'Chào bạn'],
+                ],
+                'response_format' => $this->satekResponseFormat(),
+            ]);
+            $res = $router->evaluate(['response_format' => $this->satekResponseFormat()], $ctx);
+            $this->assertTrue($res['handled']);
+            $dec = json_decode((string) ($res['body']['choices'][0]['message']['content'] ?? ''), true);
+            $reply = (string) ($dec['reply'] ?? '');
+            $greetings[$tone] = $reply;
+            $this->assertStringNotContainsString('Em là', $reply);
+            $this->assertStringNotContainsString('anh/chị', $reply);
+        }
+        $this->assertSame(4, count(array_unique($greetings)));
+
+        // 3. Knowledge hash isolates FAQ cache by style & response length
+        $directCtx = $guard->analyze([
+            'messages' => [
+                ['role' => 'system', 'content' => $sim->buildSatekSystemPrompt(['tone' => 'direct', 'responseLength' => '2'])],
+                ['role' => 'user', 'content' => 'Giá?'],
+            ],
+        ]);
+        $consultCtx = $guard->analyze([
+            'messages' => [
+                ['role' => 'system', 'content' => $sim->buildSatekSystemPrompt(['tone' => 'consultative', 'responseLength' => '6'])],
+                ['role' => 'user', 'content' => 'Giá?'],
+            ],
+        ]);
+        $this->assertNotSame($directCtx['kb_hash'], $consultCtx['kb_hash']);
+
+        // 4. Hybrid RAG keeps BOTH Web2 (Group B) and Website Giới Thiệu (Group A) chunks on comparison queries
+        $chunkA = "## 2. BẢNG GIÁ CHI TIẾT - NHÓM A: THIẾT KẾ WEBSITE TRỌN GÓI\n"
+            ."3. Gói Website Giới Thiệu (Đa trang): Giá 7.900.000đ / website. "
+            .str_repeat("Thiết kế theo yêu cầu, chỉnh sửa 5 lần, chatlive, tặng domain + hosting 1 năm. ", 18);
+        $chunkB = "## 3. BẢNG GIÁ CHI TIẾT - NHÓM B: THUÊ WEBSITE THEO THÁNG\n"
+            ."3. Gói Web2: 299.000đ / tháng, không giới hạn trang, Hosting 5 GB, chatbot 1 tháng. "
+            .str_repeat("Hỗ trợ chatlive, nhập liệu 30 sản phẩm hoặc bài viết, chạy Hosting Satek. ", 18);
+        $filler = "## 9. ĐUÔI TÊN MIỀN\nChọn .vn hoặc .com cho công ty mới thành lập.";
+        $sysCompare = $sim->buildSatekSystemPrompt([
+            'tone' => 'consultative',
+            'pronoun' => 'Tôi/ Bạn (Trang Trọng, tiêu chuẩn)',
+            'kbFiles' => [
+                ['name' => 'pricing.txt', 'enabled' => true, 'content' => $chunkA."\n\n".$chunkB],
+                ['name' => 'domains.txt', 'enabled' => true, 'content' => str_repeat($filler."\n", 40)],
+            ],
+        ]);
+        config(['cloudflare.cloud_rag_min_tokens' => 500, 'cloudflare.rag_reranker_enabled' => false]);
+        $ragCtx = $guard->analyze([
+            'messages' => [
+                ['role' => 'system', 'content' => $sysCompare],
+                ['role' => 'user', 'content' => 'Nên chọn gói Web2 hay Website Giới Thiệu trọn gói cho công ty mới thành lập?'],
+            ],
+        ]);
+        $compressed = $rag->compressPayload([
+            'messages' => [
+                ['role' => 'system', 'content' => $sysCompare],
+                ['role' => 'user', 'content' => 'Nên chọn gói Web2 hay Website Giới Thiệu trọn gói cho công ty mới thành lập?'],
+            ],
+        ], $ragCtx);
+        $compressedSys = (string) ($compressed['payload']['messages'][0]['content'] ?? '');
+        $this->assertStringContainsString('Gói Website Giới Thiệu', $compressedSys);
+        $this->assertStringContainsString('Gói Web2: 299.000đ', $compressedSys);
+
+        // 5. Recall UX honors "Tôi/ Bạn" and "direct" intro without leaking "Dạ em... anh/chị"
+        $directRecallCtx = $guard->analyze([
+            'messages' => [
+                ['role' => 'system', 'content' => $sim->buildSatekSystemPrompt([
+                    'tone' => 'direct',
+                    'pronoun' => 'Tôi/ Bạn (Trang Trọng, tiêu chuẩn)',
+                    'knownName' => 'Minh',
+                    'knownPhone' => '0938556677',
+                    'previousSummary' => '[KH: Minh - 0938556677] website phòng khám, 12 trang, Web2, VAT',
+                ])],
+                ['role' => 'user', 'content' => 'Tóm tắt giúp mình thông tin cá nhân và yêu cầu nhé.'],
+            ],
+        ]);
+        $recallBody = [
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'name' => 'Minh',
+                        'phone' => '0938556677',
+                        'summary' => '[KH: Minh - 0938556677] Web2',
+                        'reply' => "- **Tên:** Minh\n- **Số điện thoại:** 0938556677\n- **Số trang:** 12",
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ];
+        $fixedDirect = json_decode((string) ($guard->postProcessResponseBody($recallBody, $directRecallCtx)['choices'][0]['message']['content'] ?? ''), true);
+        $directReply = (string) ($fixedDirect['reply'] ?? '');
+        $this->assertStringContainsString('**Thông tin đã ghi nhận (Minh · 0938556677):**', $directReply);
+        $this->assertStringContainsString('Bạn **Minh**', $directReply);
+        $this->assertStringNotContainsString('em xin xác nhận', mb_strtolower($directReply, 'UTF-8'));
+    }
 }

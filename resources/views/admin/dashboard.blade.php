@@ -1342,10 +1342,16 @@
             padding: 10px 14px;
             border-radius: 12px;
             font-size: 14px;
-            line-height: 1.5;
-            white-space: pre-wrap;
+            line-height: 1.55;
             word-break: break-word;
         }
+        .sim-bubble.is-raw { white-space: pre-wrap; }
+        .sim-bubble p { margin: 0 0 6px; }
+        .sim-bubble p:last-child { margin-bottom: 0; }
+        .sim-bubble ul { margin: 4px 0 6px; padding-left: 18px; }
+        .sim-bubble ul:last-child { margin-bottom: 0; }
+        .sim-bubble li { margin: 2px 0; }
+        .sim-bubble a { color: var(--primary-700); text-decoration: underline; font-weight: 500; }
         .sim-bubble-wrap.is-user .sim-bubble {
             background: var(--primary-500);
             color: #ffffff;
@@ -2847,6 +2853,42 @@
             box.innerHTML = '<div class="sim-empty-chat">Chọn câu mẫu phía trên hoặc gõ tin nhắn bên dưới để test trực tiếp Pipeline thật với Kho kiến thức &amp; cấu hình FE bên trái.</div>';
         }
 
+        function simRenderMarkdownSafe(raw) {
+            var esc = String(raw || '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+
+            var lines = esc.split(/\r?\n/);
+            var html = [];
+            var inList = false;
+
+            function inlineFmt(str) {
+                return str
+                    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+                    .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
+                    .replace(/(https?:\/\/[^\s&lt;&quot;)\]]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
+            }
+
+            for (var i = 0; i < lines.length; i++) {
+                var line = lines[i].trim();
+                if (!line) {
+                    if (inList) { html.push('</ul>'); inList = false; }
+                    continue;
+                }
+                if (/^(?:-|•|\*)\s+/.test(line)) {
+                    if (!inList) { html.push('<ul>'); inList = true; }
+                    html.push('<li>' + inlineFmt(line.replace(/^(?:-|•|\*)\s+/, '')) + '</li>');
+                } else {
+                    if (inList) { html.push('</ul>'); inList = false; }
+                    html.push('<p>' + inlineFmt(line) + '</p>');
+                }
+            }
+            if (inList) html.push('</ul>');
+            return html.join('');
+        }
+
         function simAppendBubble(role, text, meta) {
             var box = document.getElementById('sim-messages');
             var empty = box.querySelector('.sim-empty-chat');
@@ -2856,13 +2898,26 @@
             wrap.className = 'sim-bubble-wrap ' + (role === 'user' ? 'is-user' : (role === 'error' ? 'is-bot is-err' : 'is-bot'));
 
             var bubble = document.createElement('div');
-            bubble.className = 'sim-bubble';
-            bubble.textContent = text;
+            if (role === 'bot' && text !== 'Đang chạy qua Gateway Pipeline...') {
+                bubble.className = 'sim-bubble';
+                bubble.innerHTML = simRenderMarkdownSafe(text);
+            } else {
+                bubble.className = 'sim-bubble is-raw';
+                bubble.textContent = text;
+            }
             wrap.appendChild(bubble);
 
             if (meta) {
                 var metaRow = document.createElement('div');
                 metaRow.className = 'sim-meta num';
+
+                if (meta._styleTag) {
+                    var st = document.createElement('span');
+                    st.className = 'pill pill-neutral';
+                    st.style.fontSize = '11px';
+                    st.textContent = meta._styleTag;
+                    metaRow.appendChild(st);
+                }
 
                 if (meta.key_name) {
                     var k = document.createElement('span');
@@ -2986,6 +3041,7 @@
                     }
                     simHistory.push({ role: 'assistant', content: data.reply || data.raw_content });
                     simUpdateMemoryBar();
+                    data._styleTag = (cfgPayload.tone || 'friendly') + ' · ' + String(cfgPayload.pronoun || '').split('(')[0].trim();
                     simAppendBubble('bot', data.reply || '(Trống)', data);
                 }
             } catch (err) {

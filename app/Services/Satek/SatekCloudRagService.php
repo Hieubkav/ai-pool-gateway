@@ -460,6 +460,19 @@ class SatekCloudRagService
             $rareTerms = $this->extractRareQueryTerms($query, $idf, $vocab, max((int) $index['doc_count'], 1));
         }
         $mustCoverTerms = array_values(array_unique(array_merge($titleOwnerTerms, $rareTerms)));
+        // Put explicit alphanumeric SKU/plan codes (web2, vps1, business2...) ahead of generic query words so comparisons never drop one SKU
+        if (preg_match_all('/\b(?:web\s*\d+|vps\s*\d+|business\s*\d+|email\s*start\s*\d+)\b/ui', $primaryUserQuery.' '.$query, $skuMatches)) {
+            $skuTokens = [];
+            foreach ($skuMatches[0] as $sku) {
+                $normSku = strtolower((string) preg_replace('/\s+/', '', $sku));
+                if ($normSku !== '') {
+                    $skuTokens[] = $normSku;
+                }
+            }
+            if ($skuTokens !== []) {
+                $mustCoverTerms = array_values(array_unique(array_merge($skuTokens, $mustCoverTerms)));
+            }
+        }
         $isMultiTopic = count($subQueries) >= 2 || count($mustCoverTerms) >= 2;
         $queryPercents = $this->extractQueryPercents($query);
 
@@ -620,7 +633,8 @@ class SatekCloudRagService
             if ($pickedIds !== [] && ($usedChars + $chunkLen) > $maxChars && ! $force) {
                 return false;
             }
-            if ($pickedIds !== [] && ($usedChars + $chunkLen) > (int) ($maxChars * 1.20)) {
+            $hardMaxChars = (int) ($maxChars * ($force ? 1.55 : 1.20));
+            if ($pickedIds !== [] && ($usedChars + $chunkLen) > $hardMaxChars) {
                 return false;
             }
             $pickedIds[] = $idx;

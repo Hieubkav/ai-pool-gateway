@@ -96,11 +96,15 @@ class SatekFastRouterService
         }
 
         // Stage B: 1-Call Batch Gatekeeper (@cf/baai/bge-reranker-base) for File Pruning + Direct Q&A Exit
+        $responseStyle = (string) ($parsed['response_style'] ?? 'friendly');
+        $isConsultativeAdvisory = $responseStyle === 'consultative'
+            && (bool) preg_match('/(?:tư\s+vấn|nên\s+chọn|so\s+sánh|khác\s+nhau|tối\s+ưu|phù\s+hợp|phân\s+tích|gợi\s+ý)/ui', $latest);
         $canFastRouteQna = (bool) config('cloudflare.fast_router_qna_direct_enabled', true)
             && mb_strlen($latest, 'UTF-8') <= 180
             && ! $hasComplexClause
             && ! $isMultiTopic
-            && ! $isFollowUp;
+            && ! $isFollowUp
+            && ! $isConsultativeAdvisory;
 
         $fileDescriptors = $this->buildFileDescriptors($chunks, $latest);
         $qnaCandidates = $this->selectBatchQnaCandidates($qnaItems, $latest, (string) ($ctx['language'] ?? 'vi'));
@@ -644,20 +648,33 @@ class SatekFastRouterService
         $parsed = is_array($ctx['parsed'] ?? null) ? $ctx['parsed'] : [];
         $role = (string) ($parsed['role'] ?? 'Trợ lý AI');
         $isEn = ($ctx['language'] ?? 'vi') === 'en';
+        $style = (string) ($parsed['response_style'] ?? 'friendly');
 
         if ($isEn) {
             $name = ! empty($ctx['effective_name']) ? ' '.$ctx['effective_name'] : '';
             $enRole = preg_match('/[^\x20-\x7E]/', $role) ? 'your AI Consultant' : "**{$role}**";
 
-            return "Hello{$name}! I am {$enRole}. How can I help you with our products or services today?";
+            return match ($style) {
+                'direct' => "Hello{$name}. I'm {$enRole}. What product, price, or service can I check for you?",
+                'professional' => "Hello{$name}. I'm {$enRole}. Which product, pricing tier, or solution can I assist you with today?",
+                'consultative' => "Hello{$name}. I'm {$enRole}. Feel free to share your goals, scale, or budget so I can recommend the right solution.",
+                default => "Hello{$name}! I'm {$enRole}, glad to help. What product or service are you looking into today?",
+            };
         }
 
-        $bot = $this->capitalizeUtf8((string) ($parsed['bot_pronoun'] ?? 'mình'));
-        $botLow = (string) ($parsed['bot_pronoun'] ?? 'mình');
-        $userLow = (string) ($parsed['user_pronoun'] ?? 'bạn');
+        $f = $this->resolveStyleRegisterFraming($ctx);
+        $botCap = $f['bot_cap'];
+        $botLow = $f['bot_low'];
+        $userCap = $f['user_cap'];
+        $userLow = $f['user_low'];
         $displayUser = ! empty($ctx['effective_name']) ? (string) $ctx['effective_name'] : $userLow;
 
-        return "Chào {$displayUser}! {$bot} là **{$role}**. {$bot} có thể hỗ trợ thông tin, bảng giá hay dịch vụ nào cho {$userLow} hôm nay ạ?";
+        return match ($style) {
+            'direct' => "Chào {$displayUser}, {$botLow} là **{$role}**. {$userCap} cần tra cứu thông tin hay bảng giá dịch vụ nào?",
+            'professional' => "{$f['greet']} {$displayUser}. {$botCap} là **{$role}**. {$userCap} đang quan tâm đến gói dịch vụ, bảng giá hay giải pháp nào để {$botLow} hỗ trợ thông tin chính xác?",
+            'consultative' => "{$f['greet']} {$displayUser}. {$botCap} là **{$role}**. {$userCap} có thể chia sẻ nhanh mục tiêu sử dụng, quy mô hoặc ngân sách dự kiến để {$botLow} phân tích và gợi ý giải pháp phù hợp nhất{$f['end_dot']}",
+            default => "{$f['greet']} {$displayUser}! Rất vui được đồng hành cùng {$userLow} — {$botLow} là **{$role}**. Hôm nay {$userLow} cần {$botLow} hỗ trợ thông tin hay báo giá gói nào{$f['end_ask']}",
+        };
     }
 
     /**
@@ -668,16 +685,25 @@ class SatekFastRouterService
         $parsed = is_array($ctx['parsed'] ?? null) ? $ctx['parsed'] : [];
         $role = (string) ($parsed['role'] ?? 'Trợ lý AI');
         $isEn = ($ctx['language'] ?? 'vi') === 'en';
+        $style = (string) ($parsed['response_style'] ?? 'friendly');
 
         if ($isEn) {
-            return "You're welcome! If you need any further assistance from **{$role}**, feel free to message anytime.";
+            return $style === 'direct'
+                ? "You're welcome. Message anytime if you need more info."
+                : "You're welcome! If you need any further assistance from **{$role}**, feel free to message anytime.";
         }
 
-        $botLow = (string) ($parsed['bot_pronoun'] ?? 'mình');
-        $userLow = (string) ($parsed['user_pronoun'] ?? 'bạn');
+        $f = $this->resolveStyleRegisterFraming($ctx);
+        $botLow = $f['bot_low'];
+        $userLow = $f['user_low'];
         $displayUser = ! empty($ctx['effective_name']) ? (string) $ctx['effective_name'] : $userLow;
 
-        return "Cảm ơn {$displayUser} đã liên hệ! Nếu {$userLow} còn thắc mắc nào khác cần **{$role}** hỗ trợ thêm, cứ nhắn lại cho {$botLow} bất cứ lúc nào nhé ạ.";
+        return match ($style) {
+            'direct' => "Không có gì ạ. Khi nào cần thông tin thêm, {$userLow} cứ nhắn tại đây.",
+            'professional' => "Cảm ơn {$displayUser} đã trao đổi. Nếu cần đối chiếu thêm thông số hoặc nhận báo giá từ **{$role}**, {$userLow} cứ nhắn lại để {$botLow} hỗ trợ.",
+            'consultative' => "Cảm ơn {$displayUser}. Khi {$userLow} cần phân tích sâu hơn về phương án kỹ thuật, chi phí vận hành hoặc lộ trình triển khai, cứ nhắn lại cho {$botLow}{$f['end_dot']}",
+            default => "Cảm ơn {$displayUser} đã liên hệ! Nếu {$userLow} còn bất kỳ thắc mắc nào cần **{$role}** hỗ trợ thêm, cứ nhắn lại cho {$botLow} bất cứ lúc nào{$f['end_soft']}",
+        };
     }
 
     /**
@@ -687,6 +713,7 @@ class SatekFastRouterService
     {
         $parsed = is_array($ctx['parsed'] ?? null) ? $ctx['parsed'] : [];
         $isEn = ($ctx['language'] ?? 'vi') === 'en';
+        $style = (string) ($parsed['response_style'] ?? 'friendly');
         $extractedName = ! empty($ctx['extracted_name']) ? (string) $ctx['extracted_name'] : null;
         $extractedPhone = ! empty($ctx['extracted_phone']) ? (string) $ctx['extracted_phone'] : null;
 
@@ -702,9 +729,11 @@ class SatekFastRouterService
             return 'Thank you! I have noted '.implode(' and ', $captured).'. Which product, pricing, or service can I assist you with today?';
         }
 
-        $botLow = (string) ($parsed['bot_pronoun'] ?? 'mình');
-        $userLow = (string) ($parsed['user_pronoun'] ?? 'bạn');
-        $userCap = $this->capitalizeUtf8($userLow);
+        $f = $this->resolveStyleRegisterFraming($ctx);
+        $botCap = $f['bot_cap'];
+        $botLow = $f['bot_low'];
+        $userCap = $f['user_cap'];
+        $userLow = $f['user_low'];
 
         $captured = [];
         if ($extractedName !== null) {
@@ -713,8 +742,14 @@ class SatekFastRouterService
         if ($extractedPhone !== null) {
             $captured[] = "số điện thoại **{$extractedPhone}**";
         }
+        $capturedStr = implode(' và ', $captured);
 
-        return "Dạ {$botLow} đã ghi nhận ".implode(' và ', $captured)." của {$userLow} rồi ạ. {$userCap} đang quan tâm đến sản phẩm, bảng giá hay cần tư vấn dịch vụ nào để {$botLow} hỗ trợ luôn nhé?";
+        return match ($style) {
+            'direct' => "Đã ghi nhận {$capturedStr}. {$userCap} cần hỗ trợ dịch vụ nào?",
+            'professional' => "{$f['ack_prefix']}{$botLow} đã ghi nhận {$capturedStr} của {$userLow}{$f['end_dot']} {$userCap} đang quan tâm đến sản phẩm, bảng giá hay giải pháp nào để {$botLow} cung cấp thông tin chi tiết?",
+            'consultative' => "{$f['ack_prefix']}{$botLow} đã lưu {$capturedStr} của {$userLow}{$f['end_dot']} {$userCap} chia sẻ thêm ngành nghề, mục tiêu hoặc ngân sách dự kiến để {$botLow} tư vấn phương án tối ưu nhất nhé{$f['end_dot']}",
+            default => "{$f['ack_prefix']}{$botLow} đã ghi nhận {$capturedStr} của {$userLow} rồi{$f['end_soft']} {$userCap} đang quan tâm đến dịch vụ hay gói nào để {$botLow} hỗ trợ luôn ạ?",
+        };
     }
 
     /**
@@ -725,17 +760,20 @@ class SatekFastRouterService
         $parsed = is_array($ctx['parsed'] ?? null) ? $ctx['parsed'] : [];
         $role = (string) ($parsed['role'] ?? 'Trợ lý AI');
         $isEn = ($ctx['language'] ?? 'vi') === 'en';
+        $style = (string) ($parsed['response_style'] ?? 'friendly');
 
         if ($isEn) {
             return "Sorry, as **{$role}**, I can only assist with questions related to our products and services. Please let me know how I can help with our offerings!";
         }
 
-        $bot = $this->capitalizeUtf8((string) ($parsed['bot_pronoun'] ?? 'mình'));
-        $botLow = (string) ($parsed['bot_pronoun'] ?? 'mình');
-        $userLow = (string) ($parsed['user_pronoun'] ?? 'bạn');
-        $userCap = $this->capitalizeUtf8($userLow);
+        $f = $this->resolveStyleRegisterFraming($ctx);
+        $botCap = $f['bot_cap'];
+        $botLow = $f['bot_low'];
+        $userCap = $f['user_cap'];
 
-        return "{$bot} xin phép chỉ hỗ trợ các thông tin liên quan đến **{$role}**, sản phẩm và dịch vụ của bên {$botLow} ạ. {$userCap} cần tư vấn nội dung nào có thể nhắn lại để {$botLow} hỗ trợ ngay nhé!";
+        return $style === 'direct'
+            ? "{$botCap} chỉ hỗ trợ thông tin về **{$role}**, sản phẩm và dịch vụ liên quan. {$userCap} cần tra cứu mục nào?"
+            : "{$botCap} xin phép chỉ hỗ trợ các thông tin liên quan đến **{$role}**, sản phẩm và dịch vụ đang cung cấp{$f['end_dot']} {$userCap} cần tư vấn nội dung nào có thể nhắn lại để {$botLow} hỗ trợ ngay!";
     }
 
     /**
@@ -758,15 +796,21 @@ class SatekFastRouterService
             return 'We sincerely apologize for the inconvenience and have noted your request to speak with a human specialist.'.$phonePart.$contactPart;
         }
 
-        $botLow = (string) ($parsed['bot_pronoun'] ?? 'mình');
-        $userLow = (string) ($parsed['user_pronoun'] ?? 'bạn');
-        $userCap = $this->capitalizeUtf8($userLow);
+        $f = $this->resolveStyleRegisterFraming($ctx);
+        $botCap = $f['bot_cap'];
+        $botLow = $f['bot_low'];
+        $userLow = $f['user_low'];
+        $userCap = $f['user_cap'];
         $contactPart = $contactHint !== null ? " {$userCap} cũng có thể liên hệ trực tiếp qua {$contactHint}." : '';
         $phonePart = $hasPhone
-            ? " Nhân viên chuyên trách đã có thông tin liên hệ của {$userLow} và sẽ kết nối hỗ trợ trong thời gian sớm nhất ạ."
-            : " {$userCap} vui lòng để lại **họ tên và số điện thoại** để nhân viên chuyên trách liên hệ trực tiếp xử lý giúp mình ngay nhé ạ.";
+            ? " Nhân viên chuyên trách đã có thông tin liên hệ của {$userLow} và sẽ kết nối hỗ trợ trong thời gian sớm nhất."
+            : " {$userCap} vui lòng để lại **họ tên và số điện thoại** để nhân viên chuyên trách liên hệ trực tiếp xử lý ngay.";
 
-        return "Dạ {$botLow} rất xin lỗi vì trải nghiệm chưa tốt và đã ghi nhận yêu cầu kết nối nhân viên hỗ trợ trực tiếp.{$phonePart}{$contactPart}";
+        $leadIn = in_array($f['register'], ['formal_peer', 'formal_corp'], true)
+            ? "{$botCap} rất xin lỗi vì trải nghiệm chưa tốt và đã ghi nhận yêu cầu kết nối nhân viên hỗ trợ trực tiếp."
+            : "Dạ {$botLow} rất xin lỗi vì trải nghiệm chưa tốt và đã ghi nhận yêu cầu kết nối nhân viên hỗ trợ trực tiếp.";
+
+        return $leadIn.$phonePart.$contactPart;
     }
 
     /**
@@ -780,10 +824,7 @@ class SatekFastRouterService
             return '';
         }
 
-        $parsed = is_array($ctx['parsed'] ?? null) ? $ctx['parsed'] : [];
-        $botLow = (string) ($parsed['bot_pronoun'] ?? 'mình');
         $isEn = ($ctx['language'] ?? 'vi') === 'en';
-
         $parts = [];
         if ($name !== null) {
             $parts[] = $isEn ? "name **{$name}**" : "tên **{$name}**";
@@ -792,9 +833,91 @@ class SatekFastRouterService
             $parts[] = $isEn ? "phone **{$phone}**" : "SĐT **{$phone}**";
         }
 
-        return $isEn
-            ? "\n\n*(Noted your ".implode(', ', $parts).'.)*'
-            : "\n\n*({$botLow} đã ghi nhận ".implode(', ', $parts).' ạ)*';
+        if ($isEn) {
+            return "\n\n*(Noted your ".implode(', ', $parts).'.)*';
+        }
+
+        $f = $this->resolveStyleRegisterFraming($ctx);
+        $tail = $f['register'] === 'warm' ? ' ạ' : '';
+
+        return "\n\n*({$f['bot_cap']} đã ghi nhận ".implode(', ', $parts)."{$tail})*";
+    }
+
+    /**
+     * Normalize Vietnamese greeting & polite particle markers so `Tôi/Bạn` and `Chúng tôi/Quý khách`
+     * never emit mismatched "Dạ ... em ... ạ/nhé?" particles.
+     *
+     * @param  array<string, mixed>  $ctx
+     * @return array{
+     *     register: string,
+     *     bot_low: string,
+     *     bot_cap: string,
+     *     user_low: string,
+     *     user_cap: string,
+     *     greet: string,
+     *     ack_prefix: string,
+     *     end_dot: string,
+     *     end_ask: string,
+     *     end_soft: string
+     * }
+     */
+    private function resolveStyleRegisterFraming(array $ctx): array
+    {
+        $parsed = is_array($ctx['parsed'] ?? null) ? $ctx['parsed'] : [];
+        $botLow = (string) ($parsed['bot_pronoun'] ?? 'em');
+        $userLow = (string) ($parsed['user_pronoun'] ?? 'anh/chị');
+        $register = (string) ($parsed['pronoun_register'] ?? 'warm');
+
+        return match ($register) {
+            'formal_corp' => [
+                'register' => $register,
+                'bot_low' => $botLow,
+                'bot_cap' => $this->capitalizeUtf8($botLow),
+                'user_low' => $userLow,
+                'user_cap' => $this->capitalizeUtf8($userLow),
+                'greet' => 'Kính chào',
+                'ack_prefix' => '',
+                'end_dot' => '.',
+                'end_ask' => '?',
+                'end_soft' => '.',
+            ],
+            'formal_peer' => [
+                'register' => $register,
+                'bot_low' => $botLow,
+                'bot_cap' => $this->capitalizeUtf8($botLow),
+                'user_low' => $userLow,
+                'user_cap' => $this->capitalizeUtf8($userLow),
+                'greet' => 'Chào',
+                'ack_prefix' => '',
+                'end_dot' => '.',
+                'end_ask' => '?',
+                'end_soft' => '.',
+            ],
+            'casual' => [
+                'register' => $register,
+                'bot_low' => $botLow,
+                'bot_cap' => $this->capitalizeUtf8($botLow),
+                'user_low' => $userLow,
+                'user_cap' => $this->capitalizeUtf8($userLow),
+                'greet' => 'Chào',
+                'ack_prefix' => '',
+                'end_dot' => ' nhé!',
+                'end_ask' => ' nhé?',
+                'end_soft' => ' nhé!',
+            ],
+            default => [
+                'register' => 'warm',
+                'bot_low' => $botLow,
+                'bot_cap' => $this->capitalizeUtf8($botLow),
+                'user_low' => $userLow,
+                'user_cap' => $this->capitalizeUtf8($userLow),
+                'greet' => 'Chào',
+                'ack_prefix' => 'Dạ ',
+                'end_dot' => ' ạ.',
+                'end_ask' => ' ạ?',
+                'end_soft' => ' nhé ạ.',
+            ],
+        };
     }
 
     /**
