@@ -199,6 +199,19 @@ return [
 
     'faq_cache_max_rows' => (int) env('CF_AI_FAQ_CACHE_MAX_ROWS', 5000),
 
+    // Zero-cron Lazy DB Maintenance (runs in post-response defer behind a cache lock)
+    'auto_maintenance_enabled' => filter_var(env('CF_AI_AUTO_MAINTENANCE_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'maintenance_interval_seconds' => (int) env('CF_AI_MAINTENANCE_INTERVAL_SECONDS', 21600),
+
+    'embedding_ttl_days' => (int) env('CF_AI_EMBEDDING_TTL_DAYS', 30),
+
+    'embedding_max_rows' => (int) env('CF_AI_EMBEDDING_MAX_ROWS', 10000),
+
+    'request_log_ttl_days' => (int) env('CF_AI_REQUEST_LOG_TTL_DAYS', 30),
+
+    'request_log_max_rows' => (int) env('CF_AI_REQUEST_LOG_MAX_ROWS', 15000),
+
     'log_requests' => filter_var(env('CF_AI_LOG_REQUESTS', true), FILTER_VALIDATE_BOOL),
 
     'log_content' => filter_var(env('CF_AI_LOG_CONTENT', true), FILTER_VALIDATE_BOOL),

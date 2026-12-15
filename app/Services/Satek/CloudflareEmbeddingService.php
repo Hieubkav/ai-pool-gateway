@@ -53,13 +53,27 @@ class CloudflareEmbeddingService
             $existing = AiChunkEmbedding::query()
                 ->where('model', $model)
                 ->whereIn('chunk_hash', $uniqueHashes)
-                ->get(['chunk_hash', 'vector_b64']);
+                ->get(['chunk_hash', 'vector_b64', 'last_used_at']);
+
+            $touchCutoff = now()->subHours(6);
+            $hashesToTouch = [];
 
             foreach ($existing as $row) {
                 $vec = AiChunkEmbedding::decodeVector((string) $row->vector_b64);
                 if ($vec !== []) {
                     $vectorsByHash[$row->chunk_hash] = $vec;
+                    if ($row->last_used_at === null || $row->last_used_at->lt($touchCutoff)) {
+                        $hashesToTouch[] = $row->chunk_hash;
+                    }
                 }
+            }
+
+            // Batched, throttled LRU touch (at most once per 6h per active chunk) so live KB vectors are never pruned
+            if ($hashesToTouch !== []) {
+                AiChunkEmbedding::query()
+                    ->where('model', $model)
+                    ->whereIn('chunk_hash', $hashesToTouch)
+                    ->update(['last_used_at' => now()]);
             }
         } catch (Throwable $e) {
             report($e);

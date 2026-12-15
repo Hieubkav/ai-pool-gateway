@@ -6,6 +6,10 @@ use App\Models\CfRequestLog;
 
 class GatewayLogger
 {
+    public function __construct(
+        private readonly ?GatewayMaintenanceService $maintenance = null,
+    ) {}
+
     /**
      * Persist gateway log asynchronously after the HTTP response is flushed.
      *
@@ -26,6 +30,7 @@ class GatewayLogger
         $widgetClient = $context->widgetClient;
         $tokenName = $context->tokenName;
         $requestMessages = $context->requestMessages;
+        $maintenance = $this->maintenance;
 
         $write = static function () use (
             $user,
@@ -40,6 +45,7 @@ class GatewayLogger
             $requestMessages,
             $responseText,
             $reasoningText,
+            $maintenance,
         ): void {
             CfRequestLog::recordGatewayCall(
                 user: $user,
@@ -56,6 +62,12 @@ class GatewayLogger
                 responseText: $responseText,
                 reasoningText: $reasoningText,
             );
+
+            try {
+                ($maintenance ?? app(GatewayMaintenanceService::class))->maybeRun();
+            } catch (\Throwable $e) {
+                report($e);
+            }
         };
 
         $this->defer($write);
