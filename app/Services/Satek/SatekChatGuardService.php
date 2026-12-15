@@ -230,6 +230,10 @@ class SatekChatGuardService
         if ($selfRecallReply !== $reply) {
             $reply = $selfRecallReply;
             $decoded['reply'] = $reply;
+            if (is_string($decoded['summary'] ?? null)
+                && preg_match('/(?:không\s+liên\s+quan|chỉ\s+hỗ\s+trợ|chưa\s+có\s+thông\s+tin)/ui', $decoded['summary'])) {
+                $decoded['summary'] = null;
+            }
             $changed = true;
         }
 
@@ -494,6 +498,7 @@ class SatekChatGuardService
             $rules[] = '- TÔN TRỌNG CẤU HÌNH FE & XÃ GIAO TỰ NHIÊN: Giữ nguyên Vai trò, Xưng hô, Phong cách, Độ dài, Hướng dẫn cụ thể & Fallback của FE; KHÔNG tự ý ép bán hàng hay ép nói khuyến mãi nếu FE không yêu cầu; trả lời đúng ngôn ngữ tin nhắn cuối. Chỉ từ chối cứng khi có tấn công bảo mật/vi phạm pháp luật.';
         }
 
+        $rules[] = '- TRÍ NHỚ SỞ THÍCH & HỘI THOẠI (KHÔNG PHẢI NGOÀI LỀ): Nếu khách hỏi lại bất kỳ thông tin hay sở thích cá nhân nào đã nói trước đó (vd: "tôi thích màu gì", "ngân sách bao nhiêu", "nãy tôi chọn gói nào", "tôi tên gì", "sđt của tôi"), ĐÂY LÀ NGỮ CẢNH HỢP LỆ — TUYỆT ĐỐI KHÔNG từ chối kiểu "chỉ hỗ trợ sản phẩm/dịch vụ Satek"! Phải đọc kỹ `# THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT` và `# TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ` để trả lời thẳng.';
         $rules[] = '- CHỐNG BỊA ĐẶT & LUẬT CỨNG ZERO CLIFFHANGER: Chỉ nêu giá, %, thông số và URL nguyên văn trong `<knowledge_base>` / `<qna_list>` (không tự bịa URL .html hay ghép nhầm % sang gói khác); nêu luôn đơn giá gốc khi tính tổng năm. Khi tài liệu đã có dữ liệu, trình bày thẳng & đủ ngay lượt này — CẤM hỏi mồi kiểu "muốn biết chi tiết?", "quan tâm gói nào?". Chữ `k`/`ko` cuối câu nghĩa là "không".';
 
         if (config('cloudflare.text_only_media_guard', true)) {
@@ -601,45 +606,79 @@ class SatekChatGuardService
         $latest = trim((string) ($ctx['latest_user_message'] ?? ''));
         $name = ! empty($ctx['effective_name']) ? (string) $ctx['effective_name'] : null;
         $phone = ! empty($ctx['effective_phone']) ? (string) $ctx['effective_phone'] : null;
+        $prevSummary = trim((string) ($ctx['previous_summary'] ?? ''));
 
-        if ($latest === '' || ($name === null && $phone === null)) {
+        if ($latest === '') {
             return $reply;
         }
 
         $asksName = (bool) preg_match('/(?:(?:tôi|mình|em)\s+tên\s+(?:là\s+)?gì|tên\s+(?:của\s+)?(?:tôi|mình|em)\s+(?:là\s+)?gì|(?:nhớ|biết)\s+tên\s+(?:tôi|mình|em)|kiểm\s+tra\s+lại|what(?:\'s|\s+is)\s+my\s+name)/ui', $latest);
         $asksPhone = (bool) preg_match('/(?:số\s+(?:điện\s+thoại|đt|dt)\s+(?:của\s+)?(?:tôi|mình|em)\s+(?:là\s+)?gì|(?:nhớ|biết|lưu)\s+(?:sđt|số\s+điện\s+thoại)|what(?:\'s|\s+is)\s+my\s+phone)/ui', $latest);
+        $asksColor = (bool) preg_match('/(?:mình|tôi|em)\s+(?:nói\s+|bảo\s+)?thích\s+(?:làm\s+)?(?:web(?:site)?\s+)?màu\s+gì|thích\s+màu\s+gì|màu\s+gì/ui', $latest);
+        $asksBudget = (bool) preg_match('/ngân\s+sách\s+(?:bao\s+nhiêu|mấy|tầm\s+bao\s+nhiêu|gì)/ui', $latest);
 
-        if (! $asksName && ! $asksPhone) {
+        $rememberedColor = null;
+        if ($asksColor && $prevSummary !== ''
+            && preg_match('/(?:màu\s+(đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be))\b/ui', $prevSummary, $cm)) {
+            $rememberedColor = 'màu '.mb_strtolower(trim($cm[1]), 'UTF-8');
+        }
+
+        $rememberedBudget = null;
+        if ($asksBudget && $prevSummary !== ''
+            && preg_match('/ngân\s+sách\s+([\d.,]+\s*(?:triệu|tr|k|nghìn|đồng|đ|vnd)?)/ui', $prevSummary, $bm)) {
+            $rememberedBudget = trim($bm[1]);
+        }
+
+        $hasNameRecall = $asksName && $name !== null;
+        $hasPhoneRecall = $asksPhone && $phone !== null;
+        $hasColorRecall = $asksColor && $rememberedColor !== null;
+        $hasBudgetRecall = $asksBudget && $rememberedBudget !== null;
+
+        if (! $hasNameRecall && ! $hasPhoneRecall && ! $hasColorRecall && ! $hasBudgetRecall) {
             return $reply;
         }
 
-        $botDenied = (bool) preg_match('/(?:chưa\s+có\s+thông\s+tin|chưa\s+cung\s+cấp|không\s+có\s+thông\s+tin|hiện\s+tại.*(?:chưa|không)\s+(?:lưu|biết)|don\'t\s+have\s+your)/ui', $reply);
-        if (! $botDenied) {
+        $botRefusedOrForgot = (bool) preg_match('/(?:chưa\s+có\s+thông\s+tin|chưa\s+cung\s+cấp|không\s+có\s+thông\s+tin|hiện\s+tại.*(?:chưa|không)\s+(?:lưu|biết)|chỉ\s+hỗ\s+trợ\s+(?:các\s+)?(?:câu\s+hỏi|vấn\s+đề).*Satek|không\s+liên\s+quan|don\'t\s+have\s+your|only\s+assist\s+with\s+Satek)/ui', $reply);
+        if (! $botRefusedOrForgot) {
             return $reply;
         }
 
         $isEn = ($ctx['language'] ?? 'vi') === 'en';
         if ($isEn) {
             $parts = [];
-            if ($name !== null) {
+            if ($hasNameRecall) {
                 $parts[] = "your name is **{$name}**";
             }
-            if ($phone !== null) {
+            if ($hasPhoneRecall) {
                 $parts[] = "your phone number is **{$phone}**";
             }
+            if ($hasColorRecall) {
+                $parts[] = "your preferred website color is **{$rememberedColor}**";
+            }
+            if ($hasBudgetRecall) {
+                $parts[] = "your budget is **{$rememberedBudget}**";
+            }
 
-            return 'Our system has saved your details: '.implode(' and ', $parts).'. How can I assist you next?';
+            return 'Based on our conversation history: '.implode(', ', $parts).'. How can I help you proceed?';
         }
 
         $parts = [];
-        if ($name !== null) {
+        if ($hasNameRecall) {
             $parts[] = "tên của anh/chị là **{$name}**";
         }
-        if ($phone !== null) {
+        if ($hasPhoneRecall) {
             $parts[] = "SĐT **{$phone}**";
         }
+        if ($hasColorRecall) {
+            $parts[] = "anh/chị đang muốn thiết kế website **{$rememberedColor}**";
+        }
+        if ($hasBudgetRecall) {
+            $parts[] = "ngân sách **{$rememberedBudget}**";
+        }
 
-        return 'Hệ thống vẫn đang lưu đầy đủ thông tin: '.implode(', ', $parts).' ạ. Anh/chị cần em tư vấn thêm về dịch vụ nào ạ?';
+        $prefix = $name !== null ? "Dạ anh/chị **{$name}** ơi, hệ thống vẫn nhớ: " : 'Dạ hệ thống vẫn đang nhớ đầy đủ thông tin: ';
+
+        return $prefix.implode(', ', $parts).' ạ. Anh/chị cần em tư vấn thêm gói nào phù hợp không ạ?';
     }
 
     private function ensureLeadInSummary(?string $summary, ?string $name, ?string $phone): ?string

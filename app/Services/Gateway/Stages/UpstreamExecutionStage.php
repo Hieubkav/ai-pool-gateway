@@ -131,15 +131,20 @@ class UpstreamExecutionStage
             $keyModel = $this->client->resolveModelForKey($key, $targetModel !== '' ? $targetModel : ($context->payload['model'] ?? null));
             $startedAt = hrtime(true);
 
-            // Enforce remaining SLA budget on retries/escalations so cumulative wait stays inside Satek CRM's 30s client timeout
+            // Enforce remaining SLA budget so cumulative wait stays inside Satek CRM's 30s client timeout.
+            // If Cloudflare is attempt #0 and another backup key (e.g. fast Groq) still waits in line, cap CF at 15s so failover has time to finish!
             $timeoutOverride = null;
-            if ($context->isSatek() && ($idx > 0 || $isEscalation)) {
+            if ($context->isSatek()) {
                 $elapsedSec = (int) floor((hrtime(true) - $pipelineStartedAt) / 1_000_000_000);
                 $remainingBudget = 24 - $elapsedSec;
                 if ($idx > 0 && $remainingBudget < 6) {
                     break;
                 }
-                $timeoutOverride = max(8, min($configuredTimeout, $remainingBudget));
+                if ($idx > 0 || $isEscalation) {
+                    $timeoutOverride = max(8, min($configuredTimeout, $remainingBudget));
+                } elseif (! $key->isGroq() && $candidates->count() > 1) {
+                    $timeoutOverride = min($configuredTimeout, 15);
+                }
             }
 
             try {
@@ -297,6 +302,10 @@ class UpstreamExecutionStage
             return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'security'];
         }
 
+        if ($latest !== '' && $this->isMemoryRecallQuery($latest)) {
+            return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'memory-recall'];
+        }
+
         if ($latest !== '' && ($this->countDistinctProductDomains($latest) >= 2 || count($this->cloudRag->decomposeQuery($latest)) >= 3)) {
             return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'multi-topic'];
         }
@@ -345,6 +354,18 @@ class UpstreamExecutionStage
         }
 
         return $hits;
+    }
+
+    /**
+     * Identify conversational memory-recall questions ("tôi thích màu gì?", "tên gì?", "ngân sách nhiêu?")
+     * so System-2 reads long rolling summaries carefully rather than letting 20B reject them as off-topic.
+     */
+    private function isMemoryRecallQuery(string $query): bool
+    {
+        return (bool) preg_match(
+            '/(?:(?:tôi|mình|em|anh|chị)\s+(?:đã\s+|vừa\s+|nãy\s+|lúc\s+nãy\s+|hôm\s+trước\s+)?(?:thích|nói|chọn|hỏi|cần|tên|muốn|dùng|để\s+lại)\s+(?:màu|cái|gói|nhiêu|gì|sao|bao\s+nhiêu|đâu)|(?:màu|ngân\s+sách|tên|sđt|số\s+điện\s+thoại)\s+(?:của\s+)?(?:tôi|mình|em)\s+(?:là\s+)?(?:gì|bao\s+nhiêu)|(?:nhắc\s+lại|kiểm\s+tra\s+lại)\b|what\s+(?:color|colour|budget|did\s+i|is\s+my\s+(?:name|phone|favorite)))/ui',
+            $query
+        );
     }
 
     /**

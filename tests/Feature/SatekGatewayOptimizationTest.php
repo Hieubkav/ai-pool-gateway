@@ -686,8 +686,8 @@ EOT;
         $this->assertStringContainsString('xanh dương', $summary);
         $this->assertStringContainsString('8 triệu', $summary);
 
-        // 2. Turn 12 with global reasoning_effort='medium' routes to System-1 (20b, effort='low'),
-        // preserves Turn-1 anchored preferences, and rejects company hotline 0909888777 as customer phone!
+        // 2. Single-topic turn with global reasoning_effort='medium' still routes to System-1 (20b, effort='low'),
+        // preserves Turn-1 anchored preferences in summary, and rejects company hotline 0909888777 as customer phone!
         $kb = "<file name=\"satek.txt\">\nHotline kỹ thuật: 0909888777. Business 1 Hosting NVMe giá 69.000đ/tháng. Website giới thiệu 7.900.000đ.\n</file>";
         $res1 = $this->postJson('/api/v1/chat/completions', [
             'model' => 'default',
@@ -695,7 +695,7 @@ EOT;
             'response_format' => $this->satekResponseFormat(),
             'messages' => [
                 ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(name: 'An', summary: $summary, kbContent: $kb)],
-                ['role' => 'user', 'content' => 'Chào shop, nhắc lại màu web với ngân sách giúp mình nhé?'],
+                ['role' => 'user', 'content' => 'Gói Business 1 Hosting NVMe giá bao nhiêu?'],
             ],
         ])->assertOk();
 
@@ -1070,5 +1070,64 @@ EOT;
             'https://api.groq.com/openai/v1/chat/completions',
             'https://api.groq.com/openai/v1/chat/completions',
         ], $sentUrls->values()->all());
+    }
+
+    public function test_short_memory_recall_routes_to_system2_and_repairs_preference_refusal(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.env_keys' => [
+                ['provider' => 'groq', 'name' => 'GROQ1', 'account_id' => 'groq', 'api_token' => 'gsk-test-recall-pref'],
+            ],
+            'cloudflare.adaptive_model_routing_enabled' => true,
+        ]);
+
+        Http::fake([
+            'https://api.groq.com/openai/v1/chat/completions' => Http::response([
+                'id' => 'chatcmpl-recall-color',
+                'object' => 'chat.completion',
+                'created' => time(),
+                'model' => 'openai/gpt-oss-120b',
+                'choices' => [[
+                    'index' => 0,
+                    'message' => [
+                        'role' => 'assistant',
+                        'content' => json_encode([
+                            'name' => null,
+                            'phone' => null,
+                            'summary' => 'Nam (0938472615) hỏi màu cá nhân, không liên quan đến dịch vụ Satek.',
+                            'reply' => 'Xin lỗi anh/chị Nam, tôi chỉ hỗ trợ các câu hỏi liên quan đến sản phẩm và dịch vụ của Satek.',
+                        ], JSON_UNESCAPED_UNICODE),
+                    ],
+                    'finish_reason' => 'stop',
+                ]],
+                'usage' => ['prompt_tokens' => 420, 'completion_tokens' => 50, 'total_tokens' => 470],
+            ], 200),
+            '*/ai/run/@cf/baai/bge-reranker-base' => Http::response(['result' => ['response' => []], 'success' => true], 200),
+        ]);
+
+        $longSummary = 'Nam (0938472615) đã hỏi về website màu đỏ, thời gian kích hoạt .com.vn, SSL, địa chỉ Cần Thơ | Khách đã hỏi thêm 50 chủ đề khác.';
+        $kb = "<file name=\"web.txt\">\nWebsite trọn gói đổi màu theo thương hiệu.\n</file>";
+        $res = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekResponseFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(phone: '0938472615', name: 'Nam', summary: $longSummary, kbContent: $kb)],
+                ['role' => 'user', 'content' => 'tôi thích màu gì'],
+            ],
+        ])->assertOk();
+
+        $decoded = json_decode((string) $res->json('choices.0.message.content'), true);
+        $reply = (string) ($decoded['reply'] ?? '');
+        $this->assertStringContainsString('màu đỏ', $reply);
+        $this->assertStringContainsString('Nam', $reply);
+        $this->assertStringNotContainsString('chỉ hỗ trợ các câu hỏi liên quan', $reply);
+        $this->assertStringContainsString('màu đỏ', (string) ($decoded['summary'] ?? ''));
+
+        $recorded = Http::recorded();
+        $this->assertSame('openai/gpt-oss-120b', $recorded[0][0]->data()['model']);
+        $sentSys = (string) ($recorded[0][0]->data()['messages'][0]['content'] ?? '');
+        $this->assertStringContainsString('TRÍ NHỚ SỞ THÍCH & HỘI THOẠI', $sentSys);
     }
 }
