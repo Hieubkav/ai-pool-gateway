@@ -2533,6 +2533,7 @@ EOT;
 
         // 2. Clean Vietnamese, ALL-CAPS acronyms, tenant KB vocabulary, pure English, and URLs/emails incur 0 LLM calls
         $this->assertFalse($text->hasSuspectedVietnameseTypo('bạn có bán những gì?'));
+        $this->assertFalse($text->hasSuspectedVietnameseTypo('Gói Website Giới Thiệu trọn gói giá bao nhiêu?'));
         $this->assertFalse($text->hasSuspectedVietnameseTypo('Cho tôi hỏi bảng giá thiết kế website trọn gói.'));
         $this->assertFalse($text->hasSuspectedVietnameseTypo('Bạn có bán phần mềm GFI không?'));
         $this->assertFalse($text->hasSuspectedVietnameseTypo('bạn có bán những gfi', ['gfi', 'mail', 'security']));

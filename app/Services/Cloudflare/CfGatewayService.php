@@ -15,6 +15,8 @@ use App\Services\Satek\SatekChatGuardService;
 
 class CfGatewayService
 {
+    private readonly QueryNormalizationStage $queryNormalizationStage;
+
     public function __construct(
         private readonly CloudflareAiClient $client,
         private readonly SatekChatGuardService $satekGuard,
@@ -23,8 +25,10 @@ class CfGatewayService
         private readonly AbuseBurstStage $abuseBurstStage,
         private readonly FastRouterStage $fastRouterStage,
         private readonly UpstreamExecutionStage $upstreamStage,
-        private readonly ?QueryNormalizationStage $queryNormalizationStage = null,
-    ) {}
+        ?QueryNormalizationStage $queryNormalizationStage = null,
+    ) {
+        $this->queryNormalizationStage = $queryNormalizationStage ?? app(QueryNormalizationStage::class);
+    }
 
     /**
      * Execute a chat completion request through the ordered Gateway pipeline.
@@ -49,7 +53,7 @@ class CfGatewayService
 
         $stages = [
             $this->securityAndMediaStage,
-            ...($this->queryNormalizationStage !== null ? [$this->queryNormalizationStage] : []),
+            $this->queryNormalizationStage,
             $this->faqCacheStage,
             $this->abuseBurstStage,
             $this->fastRouterStage,

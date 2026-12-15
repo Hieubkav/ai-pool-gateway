@@ -493,6 +493,7 @@ class VietnameseTextHelper
         'basic', 'business', 'enterprise', 'unlimited', 'sla', 'uptime', 'vat', 'tax', 'info',
         'check', 'click', 'bot', 'ai', 'fanpage', 'page', 'group', 'brand', 'design', 'webmail',
         'implant', 'zirconia', 'cercon', 'veneer', 'invisalign', 'clinic', 'studio', 'showroom',
+        'sdt', 'dt', 'mst', 'cccd', 'cmnd', 'gpkd', 'vnd', 'usd', 'cty', 'bds', 'sp', 'dv', 'kh', 'lh', 'dn', 'bn', 'tv', 'bh', 'km',
     ];
 
     /**
@@ -511,17 +512,26 @@ class VietnameseTextHelper
             return false;
         }
 
-        // Skip pure English messages (no Vietnamese diacritics and high English-only word ratio)
+        // Skip pure English sentences & simple greetings/thanks (must have Vietnamese diacritics or clear Vietnamese structure cue)
         $hasViDiacritics = preg_match('/[ăâđêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]/iu', $trimmed) === 1;
         if (! $hasViDiacritics) {
-            $englishMarkers = preg_match_all('/\b(?:what|where|when|which|how|does|your|with|from|about|please|would|could|should|have|this|that|price|pricing|refund|policy|warranty|package|service|compare|monthly|support|contact)\b/i', $trimmed);
+            $englishMarkers = preg_match_all('/\b(?:i|we|you|my|our|your|the|is|are|was|were|do|does|did|can|could|would|should|will|want|need|build|make|get|buy|have|has|had|this|that|these|those|what|where|when|which|who|why|how|with|from|about|for|and|or|to|of|in|on|please|hello|hi|hey|thanks|thank|price|pricing|refund|policy|warranty|package|service|compare|monthly|support|contact)\b/i', $trimmed);
             if ($englishMarkers >= 2) {
+                return false;
+            }
+            $viCue = preg_match('/\b(?:ban|toi|minh|anh|chi|em|ben|khong|ko|gi|nao|nhung|gia|ban|thue|goi|dich|vu|cho|bao|nhieu|lam|chay|co|duoc|hoi|xem|gui|may|the|sao|nha|chinh|hoan|tien|tra|gop|cam|on|chao)\b/i', $trimmed) === 1;
+            if (! $viCue) {
                 return false;
             }
         }
 
+        // Skip short pure greeting / thank-you messages so FastRouter handles them with 0 HTTP calls
+        if (preg_match('/^\s*(?:xin\s+ch[aà]o|ch[aà]o(?:\s+(?:b[aạ]n|shop|ad|anh|ch[iị]|em|bot))?|hello|hi|hey|alo|c[aả]m\s+[oơ]n(?:\s+(?:b[aạ]n|shop|ad|anh|ch[iị]|em|nhi[eề]u|nha|nh[eé]))?|thanks?(?:\s+you)?|tks|ok(?:e|ey)?)\s*[!?.]*\s*$/ui', $trimmed) === 1) {
+            return false;
+        }
+
         $protectedSet = array_flip(array_map('strtolower', $protectedVocab));
-        $loanwordSet = array_flip(self::COMMON_LOANWORD_WHITELIST);
+        $loanwordSet = array_flip(array_merge(self::COMMON_LOANWORD_WHITELIST, ['ad', 'thanks', 'thank', 'hello', 'bye', 'tks']));
 
         // Strip URLs & email addresses completely before phonotactic inspection
         $cleanForScan = preg_replace('/https?:\/\/\S+|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i', ' ', $trimmed) ?? $trimmed;
@@ -568,8 +578,10 @@ class VietnameseTextHelper
                 return true;
             }
 
-            // 4. Impossible vowel-cluster transposition (e.g. "nhiue", "tiuen") — valid Vietnamese triphthongs are only: ieu, yeu, uoi, uai, uay, oai, oay, uya, oeo, uou, iua
-            if (preg_match('/[aeiouy]{3,}/', $ascii, $vm) === 1) {
+            // 4. Impossible vowel-cluster transposition (e.g. "nhiue", "tiuen")
+            // Strip Vietnamese digraph onsets "gi" / "qu" first (e.g. "gioi" -> "oi", "quyen" -> "yen", "giau" -> "au") so valid words never false-trigger!
+            $vowelScan = preg_replace('/^(?:gi|qu)(?=[aeiouy])/', '', $ascii) ?? $ascii;
+            if (preg_match('/[aeiouy]{3,}/', $vowelScan, $vm) === 1) {
                 $cluster = $vm[0];
                 $validTriphthongs = ['ieu', 'yeu', 'uoi', 'uai', 'uay', 'oai', 'oay', 'uya', 'oeo', 'uou', 'iua', 'oao', 'uiu'];
                 if (! in_array($cluster, $validTriphthongs, true)) {

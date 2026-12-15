@@ -72,7 +72,8 @@ class SatekQueryNormalizerService
             ];
         }
 
-        $cacheKey = 'satek_query_norm:v1:'.hash('sha256', mb_strtolower($raw, 'UTF-8'));
+        $roleHint = trim((string) ($ctx['parsed']['role'] ?? ''));
+        $cacheKey = 'satek_query_norm:v2:'.hash('sha256', mb_strtolower($roleHint.'||'.$raw, 'UTF-8'));
         try {
             $cached = Cache::get($cacheKey);
             if (is_array($cached) && is_string($cached['normalized'] ?? null)) {
@@ -91,6 +92,7 @@ class SatekQueryNormalizerService
         }
 
         $targetModel = (string) config('cloudflare.system1_model', '@cf/openai/gpt-oss-20b');
+        $roleContext = $roleHint !== '' ? " Ngữ cảnh CSKH: {$roleHint}." : '';
         $normPayload = [
             'model' => $targetModel,
             'temperature' => 0,
@@ -99,7 +101,7 @@ class SatekQueryNormalizerService
             'messages' => [
                 [
                     'role' => 'system',
-                    'content' => 'Bạn là bộ chuẩn hóa chính tả và lỗi gõ phím Telex tiếng Việt cho chatbot CSKH. Hãy sửa đúng lỗi gõ phím/chính tả trong câu của khách để rõ nghĩa tự nhiên nhất (VD: "gfi"->"gì", "khfoa"->"khoa", "gops"->"góp", "nhiue"->"nhiêu"). Giữ nguyên mọi tên riêng, số điện thoại, mã gói, đơn vị tiền tệ và thuật ngữ tiếng Anh hợp lệ. Nếu câu đã đúng nghĩa thì giữ nguyên. CHỈ xuất duy nhất 1 dòng là câu đã chuẩn hóa, tuyệt đối không giải thích hay thêm ngoặc kép.',
+                    'content' => 'Bạn là bộ chuẩn hóa chính tả và lỗi gõ phím Telex tiếng Việt cho chatbot CSKH.'.$roleContext.' Hãy sửa chính xác lỗi gõ phím/Telex tiếng Việt (nhớ quy tắc Telex: s=sắc, f=huyền, r=hỏi, x=ngã, j=nặng; VD: "gfi"->"gì", "hoanf tienf"->"hoàn tiền", "gois naof"->"gói nào", "khfoa"->"khoa", "gops"->"góp", "nhiue"->"nhiêu"). Giữ nguyên mọi tên riêng, số điện thoại, mã gói, đơn vị tiền tệ và thuật ngữ tiếng Anh hợp lệ. Nếu câu đã đúng nghĩa thì giữ nguyên. CHỈ xuất duy nhất 1 dòng là câu đã chuẩn hóa, tuyệt đối không giải thích hay thêm ngoặc kép.',
                 ],
                 [
                     'role' => 'user',
