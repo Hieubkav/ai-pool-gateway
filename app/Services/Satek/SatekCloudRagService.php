@@ -86,7 +86,7 @@ class SatekCloudRagService
         $originalTotalTokens = $this->estimateVietnameseTokens(mb_strlen($systemPrompt, 'UTF-8'));
 
         // Cache chunked index + IDF stats dynamically by exact content hash -> 1-byte edit invalidates immediately
-        $cacheKey = 'satek_cloud_rag:v10:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
+        $cacheKey = 'satek_cloud_rag:v11:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
         $index = Cache::remember($cacheKey, 3600, function () use ($ctx, $systemPrompt): array {
             $parsed = is_array($ctx['parsed'] ?? null)
                 ? $ctx['parsed']
@@ -757,13 +757,16 @@ class SatekCloudRagService
                 }
                 $score += ($coOccurHits * 3.0);
 
-                // Contiguous phrase (bigram) reward: distinguishes real phrases ("hoàn tiền", "bảo hành", "trả góp")
-                // from accidental split single-token collisions ("hoàn toàn" + "tiền ảo").
+                // Contiguous phrase (bigram) reward anchored to $term: distinguishes real phrases ("hoàn tiền", "bảo hành", "trả góp")
+                // from accidental split single-token collisions ("hoàn toàn" + "tiền ảo"), without letting boilerplate bigrams ("chính sách", "dịch vụ") hijack rank.
                 if ($queryBigrams !== []) {
                     $normChunk = ' '.$this->text->normalizeForSearch(($activeTitles[$idx] ?? '').' '.($chunk['content'] ?? '')).' ';
                     foreach ($queryBigrams as $bg) {
+                        if (! str_contains(' '.$bg.' ', ' '.$term.' ')) {
+                            continue;
+                        }
                         if (str_contains($normChunk, ' '.$bg.' ')) {
-                            $score += 10.0;
+                            $score += 15.0;
                         }
                     }
                 }
@@ -1124,8 +1127,13 @@ class SatekCloudRagService
             }
         }
 
-        // Ignore generic boilerplate title words (e.g. "dich", "vu", "bang", "gia", "satek", "01", "02")
-        $genericTitleNoise = ['dich', 'vu', 'bang', 'gia', 'tong', 'quan', 'chi', 'tiet', 'thong', 'tin', 'chinh', 'sach', 'quy', 'dinh', 'goi', 'vn', 'com', 'nhom', 'bao', 'nhieu', 'thue', 'mua', 'ban', 'sao', 'ben'];
+        // Ignore generic boilerplate heading words across all industries ("dich vu", "bang gia", "cam ket", "cau hoi", "huong dan", "quy dinh"...)
+        $genericTitleNoise = [
+            'dich', 'vu', 'bang', 'gia', 'tong', 'quan', 'chi', 'tiet', 'thong', 'tin',
+            'chinh', 'sach', 'quy', 'dinh', 'goi', 'vn', 'com', 'nhom', 'bao', 'nhieu',
+            'thue', 'mua', 'ban', 'sao', 'ben', 'cam', 'ket', 'chung', 'nhanh', 'ho',
+            'tro', 'huong', 'dan', 'cau', 'hoi', 'quan', 'trong', 'su', 'dung',
+        ];
         $tokens = $this->text->tokenize($query, true);
         $matched = [];
 
