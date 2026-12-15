@@ -312,13 +312,23 @@ class SatekPromptParser
                 continue;
             }
             if (preg_match('/^\[([^\]]{3,120})\]$/u', $trimmed, $bracket)) {
-                $flush();
                 $heading = trim($bracket[1]);
-                if (preg_match('/^\d+\./u', $heading)) {
+                $isNumberedSection = (bool) preg_match('/^\d+\./u', $heading);
+                $bufferedLen = mb_strlen(implode("\n", $buffer), 'UTF-8');
+
+                // Keep short embedded callout blocks (e.g. [QUY ĐỊNH...], [LƯU Ý...]) inside their parent numbered section
+                // so subsequent numbered items (1. Gói Web0... 4. Gói Web3...) are never orphaned from their section heading.
+                if (! $isNumberedSection && $currentMajorSection !== '' && $bufferedLen < 900) {
+                    $buffer[] = $line;
+
+                    continue;
+                }
+
+                $flush();
+                if ($isNumberedSection) {
                     $currentMajorSection = $heading;
                     $currentTitle = $heading;
                 } elseif ($currentMajorSection !== '' && ! str_contains($heading, $currentMajorSection)) {
-                    // Keep parent numbered section breadcrumb on unnumbered callouts so nested items stay searchable
                     $currentTitle = $currentMajorSection.' › '.$heading;
                 } else {
                     $currentTitle = $heading;

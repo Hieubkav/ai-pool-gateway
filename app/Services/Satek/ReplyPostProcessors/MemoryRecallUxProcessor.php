@@ -52,10 +52,11 @@ class MemoryRecallUxProcessor implements ReplyPostProcessorInterface
             $hasVat = (bool) preg_match('/(?<!không\s)(?<!bỏ\s)\bVAT\b/ui', $pinnedSpecs);
             $hasNoVat = (bool) preg_match('/(?:không(?:\s+cần|\s+xuất)?|bỏ)\s+(?:hóa\s+đơn\s+)?VAT\b/ui', $pinnedSpecs);
 
-            $replyMissedViOnly = $hasViOnly && ! preg_match('/(?:chỉ\s+(?:dùng\s+|làm\s+)?tiếng\s+việt|không\s+(?:còn\s+)?(?:yêu\s+cầu\s+|làm\s+)?đa\s+ngôn\s+ngữ|đã\s+bỏ\s+đa\s+ngôn\s+ngữ)/ui', $reply);
+            $replyMissedViOnly = $hasViOnly && ! preg_match('/(?:chỉ\s+(?:dùng\s+|làm\s+)?tiếng\s+việt|đã\s+bỏ\s+đa\s+ngôn\s+ngữ)/ui', $reply);
+            $replyAmbiguousNegatedVat = $hasViOnly && $hasVat && (bool) preg_match('/không\s+(?:yêu\s+cầu|cần)\s+đa\s+ngôn\s+ngữ\s+và\s+xuất\s+hóa\s+đơn\s+VAT/ui', $reply);
             $replyMissedVat = ($hasVat && ! preg_match('/\bVAT\b/ui', $reply)) || ($hasNoVat && ! preg_match('/không\s+(?:xuất|cần)\s+(?:hóa\s+đơn\s+)?VAT/ui', $reply));
 
-            if ($replyMissedViOnly || $replyMissedVat) {
+            if ($replyMissedViOnly || $replyAmbiguousNegatedVat || $replyMissedVat) {
                 return $this->buildLanguageVatRecallReply($ctx, $hasViOnly, $hasMultiLang, $hasVat, $hasNoVat);
             }
         }

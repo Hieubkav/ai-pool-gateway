@@ -97,7 +97,7 @@ class StyleAndRegisterProcessor implements ReplyPostProcessorInterface
      * strips trailing secondary `Lưu ý:` / CTA paragraphs while preserving the primary factual answer.
      * Returns null if even the core paragraph exceeds $maxChars so FastRouter can fall back to System-1 LLM.
      */
-    public function condenseDirectQnaAnswer(string $answer, int $maxChars = 380): ?string
+    public function condenseDirectQnaAnswer(string $answer, int $maxChars = 420): ?string
     {
         $trimmed = trim($answer);
         if (mb_strlen($trimmed, 'UTF-8') <= $maxChars) {
@@ -125,9 +125,13 @@ class StyleAndRegisterProcessor implements ReplyPostProcessorInterface
             return $condensed;
         }
 
-        // If still slightly above limit, try keeping just the primary paragraph when it carries substantive content
-        if (isset($paragraphs[0]) && mb_strlen($paragraphs[0], 'UTF-8') >= 50 && mb_strlen($paragraphs[0], 'UTF-8') <= $maxChars) {
-            return $paragraphs[0];
+        // Only keep the first paragraph alone if it is a complete standalone answer (never a heading ending in ':')
+        $first = $paragraphs[0] ?? '';
+        if ($first !== ''
+            && ! str_ends_with(rtrim($first), ':')
+            && mb_strlen($first, 'UTF-8') >= 100
+            && mb_strlen($first, 'UTF-8') <= $maxChars) {
+            return $first;
         }
 
         return null;

@@ -195,7 +195,7 @@ class SatekFastRouterService
                     }
                     // E6: Under `direct` style, condense verbose multi-paragraph Q&A answers or yield to LLM if core is still too long
                     if ($responseStyle === 'direct') {
-                        $condensed = $this->guard->condenseDirectQnaAnswer($answer, 380);
+                        $condensed = $this->guard->condenseDirectQnaAnswer($answer, 420);
                         if ($condensed === null) {
                             return $pass;
                         }

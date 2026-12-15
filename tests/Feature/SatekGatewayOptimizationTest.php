@@ -2099,6 +2099,13 @@ EOT;
         $this->assertStringContainsString('6 mẫu demo Landing Page', $condensedDirect);
         $this->assertStringNotContainsString('Lưu ý:', $condensedDirect);
 
+        // Heading-only paragraph ending in ':' must never be returned standalone when condensing Q&A for direct
+        $headingListQna = "Quy định hồ sơ và thời gian kích hoạt tên miền tại Satek:\n\n- Tên miền Quốc tế (.com, .net): Họ tên, Email, SĐT, Địa chỉ; kích hoạt ngay.\n- Tên miền .VN: Cần thêm Bản khai đăng ký + CCCD/CMND hoặc GPKD; kích hoạt 1–3 ngày làm việc.\n- Thời hạn: Tối thiểu 1 năm, tối đa 10 năm.\n\nLưu ý: Khung chat không hỗ trợ tải lên ảnh CCCD/GPKD; sau khi đăng ký hoặc khi cần tư vấn hồ sơ chi tiết, bạn vui lòng gửi qua Zalo OA hoặc Email info@satek.vn để chuyên viên hỗ trợ nhanh nhất.";
+        $condensedList = $guard->condenseDirectQnaAnswer($headingListQna, 420);
+        $this->assertNotNull($condensedList);
+        $this->assertStringContainsString('CCCD/CMND', $condensedList);
+        $this->assertStringNotContainsString('Lưu ý:', $condensedList);
+
         // E7 (C39/C48/C44): Unescape literal \n, split packed inline bullets, and pivot consultative bare contact-ask to diagnostic question
         $consultCtx = $guard->analyze([
             'messages' => [
