@@ -442,6 +442,14 @@ class LeadAndSummaryExtractor
         $prevSegments = $this->extractSummarySegments($prev, $name, $phone);
         $currBody = $this->cleanLeadAndNoiseFromModelSummary($curr, $name, $phone);
 
+        if ($this->isPureMemoryRecallMessage($latestUserMessage)) {
+            $prevUpdated = $this->applyInPlaceUpdatesToSegments($prevSegments, $currBody, $latestUserMessage, $phone);
+            $recallOnlyBody = $currBody === '' || (bool) preg_match('/^(?:hỏi\s+(?:lại|về)?\s*(?:sđt|số\s+(?:điện\s+thoại|đt)|tên|màu|ngân\s+sách|thông\s+tin)|xác\s+nhận\s+lại|user\s+asked\s+about)/ui', $currBody);
+            if ($recallOnlyBody) {
+                return $this->assembleSummaryString($leadHeader, $prevUpdated, $leadStyle, $name, $phone) ?? $prev;
+            }
+        }
+
         if ($currBody === '' && $this->isPureMemoryRecallMessage($latestUserMessage)) {
             return $this->assembleSummaryString($leadHeader, $prevSegments, $leadStyle, $name, $phone) ?? $prev;
         }
@@ -536,6 +544,7 @@ class LeadAndSummaryExtractor
             || preg_match('/^Trước đó không có thông tin/ui', $segment)
             || preg_match('/(?:không\s+có\s+thông\s+tin\s+về.{1,60}trong\s+cuộc\s+trò\s+chuyện\s+trước|hiện\s+(?:tôi\s+)?chưa\s+có\s+thông\s+tin)/ui', $segment)
             || preg_match('/(?:màu\s+sắc\s+cá\s+nhân|câu\s+hỏi).{0,30}không\s+liên\s+quan\s+đến\s+(?:sản\s+phẩm|dịch\s+vụ)/ui', $segment)
+            || preg_match('/(?:out\s+of\s+scope|unrelated\s+to\s+satek|personal\s+color\s+preference)/ui', $segment)
             || preg_match('/^(?:Alo+|Chào hỏi khách hàng|Cảm ơn \/ Kết thúc trao đổi|Ghi nhận thông tin liên hệ)$/ui', $segment)) {
             return true;
         }
@@ -704,7 +713,8 @@ class LeadAndSummaryExtractor
 
     private function cleanSegmentLeadBoilerplate(string $segment, ?string $name, ?string $phone): string
     {
-        $clean = trim((string) preg_replace('/^(?:Lịch sử|Trước đó|Nhu cầu mới nhất|Đã phản hồi|Hỏi(?:\s+mới)?|Ghi nhớ):\s*/ui', '', $segment));
+        $clean = ltrim(trim($segment), "-•* \t");
+        $clean = trim((string) preg_replace('/^(?:Lịch sử|Trước đó|Nhu cầu mới nhất|Đã phản hồi|Hỏi(?:\s+mới)?|Ghi nhớ):\s*/ui', '', $clean));
         if ($clean === '') {
             return '';
         }

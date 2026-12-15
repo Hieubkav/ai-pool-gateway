@@ -231,7 +231,7 @@ class SatekChatGuardService
             $reply = $selfRecallReply;
             $decoded['reply'] = $reply;
             if (is_string($decoded['summary'] ?? null)
-                && preg_match('/(?:không\s+liên\s+quan|chỉ\s+hỗ\s+trợ|chưa\s+có\s+thông\s+tin)/ui', $decoded['summary'])) {
+                && preg_match('/(?:không\s+liên\s+quan|chỉ\s+hỗ\s+trợ|chưa\s+có\s+thông\s+tin|out\s+of\s+scope|unrelated)/ui', $decoded['summary'])) {
                 $decoded['summary'] = null;
             }
             $changed = true;
