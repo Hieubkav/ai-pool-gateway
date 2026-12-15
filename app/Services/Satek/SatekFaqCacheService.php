@@ -398,7 +398,7 @@ class SatekFaqCacheService
     private function isRefusalOrNoInfoReply(string $replyClean): bool
     {
         return (bool) preg_match(
-            '/(?:chưa\s+có\s+dữ\s+liệu|không\s+có\s+thông\s+tin|chưa\s+có\s+thông\s+tin|không\s+công\s+khai|hiện\s+trợ\s+lý\s+ai\s+chưa\s+trả\s+lời|ngoài\s+phạm\s+vi\s+hỗ\s+trợ|xin\s+lỗi[^\r\n]{0,60}không\s+thể\s+hỗ\s+trợ|chưa\s+được\s+niêm\s+yết|không\s+có\s+gói|chưa\s+có\s+gói|không\s+cung\s+cấp\s+gói|không\s+tồn\s+tại\s+trong\s+danh\s+mục|không\s+nằm\s+trong\s+danh\s+mục|không\s+có\s+trong\s+bảng\s+giá|do\s+not\s+offer|not\s+available\s+in\s+our|no\s+information\s+available|currently\s+do\s+not\s+have|not\s+listed\s+in\s+our)/ui',
+            '/(?:chưa\s+có\s+dữ\s+liệu|không\s+có\s+thông\s+tin|chưa\s+có\s+thông\s+tin|không\s+công\s+khai|hiện\s+trợ\s+lý\s+ai\s+chưa\s+trả\s+lời|ngoài\s+phạm\s+vi\s+hỗ\s+trợ|xin\s+lỗi[^\r\n]{0,60}(?:không\s+thể\s+hỗ\s+trợ|chỉ\s+hỗ\s+trợ\s+(?:các\s+)?(?:sản\s+phẩm|dịch\s+vụ|câu\s+hỏi))|chưa\s+được\s+niêm\s+yết|không\s+có\s+gói|chưa\s+có\s+gói|không\s+cung\s+cấp\s+gói|không\s+tồn\s+tại\s+trong\s+danh\s+mục|không\s+nằm\s+trong\s+danh\s+mục|không\s+có\s+trong\s+bảng\s+giá|do\s+not\s+offer|not\s+available\s+in\s+our|no\s+information\s+available|currently\s+do\s+not\s+have|not\s+listed\s+in\s+our|only\s+(?:support|assist)\s+(?:with\s+)?questions\s+about)/ui',
             $replyClean
         );
     }

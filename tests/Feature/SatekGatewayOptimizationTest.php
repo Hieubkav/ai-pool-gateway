@@ -1558,4 +1558,82 @@ EOT;
         $cfCountBeforeGroq = count(array_filter(array_slice($urls, 0, $groqIdx), fn (string $u): bool => str_contains($u, '/v1/chat/completions') || str_contains($u, 'api.cloudflare.com/client')));
         $this->assertLessThanOrEqual(2, $cfCountBeforeGroq);
     }
+
+    public function test_recall_ux_humanizes_robotic_key_values_cleans_envi_and_blocks_refusal_faq_cache(): void
+    {
+        $extractor = app(\App\Services\Nlp\LeadAndSummaryExtractor::class);
+        $guard = app(\App\Services\Satek\SatekChatGuardService::class);
+        $faq = app(\App\Services\Satek\SatekFaqCacheService::class);
+
+        // 1. Dropping bilingual ("bỏ phần đa ngôn ngữ") also strips leftover "EN-VI" and updates package cleanly
+        $prev = '[KH: Thảo Nguyên - 0939112233] Web2, 8 trang, đa ngôn ngữ EN-VI, màu xanh lá, VAT | Chốt: Website Giới Thiệu trọn gói, ngân sách 8tr';
+        $merged = $extractor->mergeCumulativeSummary(
+            previousSummary: $prev,
+            modelSummary: 'Đổi sang website phòng khám nha khoa 12 trang, tông màu tím, ngân sách 15 triệu, chốt gói Web2, bỏ đa ngôn ngữ chỉ tiếng Việt, giữ VAT',
+            name: 'Thảo Nguyên',
+            phone: '0939112233',
+            latestUserMessage: 'Thôi mình đổi kế hoạch sang làm website phòng khám nha khoa nhé, chọn tông màu tím, nâng lên 12 trang, tăng ngân sách lên 15 triệu, chốt gói Web2, bỏ phần đa ngôn ngữ đi chỉ giữ xuất hóa đơn VAT thôi.',
+        );
+        $this->assertStringContainsString('12 trang', $merged);
+        $this->assertStringNotContainsString('EN-VI', $merged);
+        $this->assertStringContainsString('chỉ tiếng Việt', $merged);
+        $this->assertStringContainsString('Web2', $merged);
+        $this->assertStringNotContainsString('Website Giới Thiệu', $merged);
+
+        // 2. Deterministic UX normalizer upgrades robotic key-value bullets and preserves omitted finalized package
+        $ctx = $guard->analyze([
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(phone: '0939112233', name: 'Thảo Nguyên', summary: $merged, kbContent: 'Satek KB')],
+                ['role' => 'user', 'content' => 'Tóm tắt giúp mình toàn bộ thông tin cá nhân và yêu cầu cuối cùng mình đã chốt nãy giờ nhé.'],
+            ],
+        ]);
+        $roboticBody = [
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'name' => 'Thảo Nguyên',
+                        'phone' => '0939112233',
+                        'summary' => $merged,
+                        'reply' => "- **Tên:** Thảo Nguyên\n- **Số điện thoại:** 0939112233\n- **Ngành:** Phòng khám nha khoa\n- **Số trang:** 12\n- **Ngôn ngữ:** chỉ tiếng Việt\n- **Hoá đơn:** VAT\n- **Ngân sách:** 15 triệu\n- **Màu sắc:** tím",
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ];
+
+        $processed = $guard->postProcessResponseBody($roboticBody, $ctx);
+        $dec = json_decode((string) ($processed['choices'][0]['message']['content'] ?? ''), true);
+        $reply = (string) ($dec['reply'] ?? '');
+
+        $this->assertStringNotContainsString('**Số trang:** 12', $reply);
+        $this->assertStringNotContainsString('**Màu sắc:** tím', $reply);
+        $this->assertStringNotContainsString('****', $reply);
+        $this->assertStringContainsString('12 trang nội dung', $reply);
+        $this->assertStringContainsString('tông màu tím', $reply);
+        $this->assertStringContainsString('xuất hóa đơn đỏ VAT', $reply);
+        $this->assertStringContainsString('phòng khám nha khoa', mb_strtolower($reply, 'UTF-8'));
+        $this->assertStringContainsString('Web2', $reply);
+
+        // 3. FAQ cache never persists out-of-scope refusal messages mentioning unrelated session topics
+        $ctxFaq = $guard->analyze([
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(kbContent: 'Satek KB')],
+                ['role' => 'user', 'content' => 'Mẫu giao diện website bất động sản màu vàng bên bạn nhìn có đẹp không?'],
+            ],
+        ]);
+        $ctxFaq['expects_satek_json'] = true;
+        $refusalBody = [
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'name' => null,
+                        'phone' => null,
+                        'summary' => 'Hỏi mẫu giao diện',
+                        'reply' => 'Xin lỗi, hiện tại tôi chỉ hỗ trợ các sản phẩm và dịch vụ của Satek. Nếu anh/chị cần tư vấn về website bán mỹ phẩm, vui lòng cho biết nhé.',
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ];
+        $faq->storeFromResponseBody($ctxFaq, ['messages' => []], $refusalBody);
+        $this->assertSame(0, \App\Models\AiFaqCache::count());
+    }
 }

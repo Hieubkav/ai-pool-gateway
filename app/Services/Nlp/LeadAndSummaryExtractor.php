@@ -854,7 +854,7 @@ class LeadAndSummaryExtractor
             $newBudget = mb_strtolower(trim($nbm[1]), 'UTF-8');
         }
 
-        $industryBody = '\b(?:web(?:site)?|shop|ngành|lĩnh\s+vực)\s+(?:bán\s+|làm\s+|cho\s+)?(bán\s+hàng|giới\s+thiệu|thương\s+mại\s+điện\s+tử|tmđt|mỹ\s+phẩm|(?:phòng\s+khám\s+)?nha\s+khoa|phòng\s+khám|bất\s+động\s+sản|bđs|thời\s+trang|nội\s+thất|du\s+lịch|y\s+tế|thực\s+phẩm|xây\s+dựng|spa|thẩm\s+mỹ|nhà\s+hàng|f&b|giáo\s+dục)\b';
+        $industryBody = '\b(?:web(?:site)?|shop|ngành|lĩnh\s+vực)\s+(?:bán\s+|làm\s+|cho\s+)?(bán\s+hàng|thương\s+mại\s+điện\s+tử|tmđt|mỹ\s+phẩm|(?:phòng\s+khám\s+)?nha\s+khoa|phòng\s+khám|bất\s+động\s+sản|bđs|thời\s+trang|nội\s+thất|du\s+lịch|y\s+tế|thực\s+phẩm|xây\s+dựng|spa|thẩm\s+mỹ|nhà\s+hàng|f&b|giáo\s+dục)\b';
         $industryPattern = '/'.$industryBody.'/ui';
         $newIndustry = null;
         if ($latestUserMessage !== ''
@@ -865,7 +865,7 @@ class LeadAndSummaryExtractor
             $newIndustry = trim($cim[1]);
         }
 
-        $packageChoicePattern = '/(?:chọn|chốt|đổi\s+(?:sang|lên)|nâng\s+(?:lên|sang)|chuyển\s+(?:sang|qua)|lấy)\s+(?:gói\s+)?((?:Web\s*Tặng(?:\s*0đ)?|Landing\s*Page|Website\s*Giới\s*Thiệu|Web\s*[0-3]|Business\s*[1-4]|VPS\s*(?:Premium(?:\s*Gold)?|SSD\s*Platinum)?\s*\d*|Email\s*Start\s*\d*|Dedicated\s*Server))/ui';
+        $packageChoicePattern = '/(?:chọn|chốt|đổi\s+(?:sang|lên)|nâng\s+(?:lên|sang)|chuyển\s+(?:sang|qua)|lấy)\s*:?\s*(?:gói\s+)?((?:Web\s*Tặng(?:\s*0đ)?|Landing\s*Page|Website\s*Giới\s*Thiệu|Web\s*[0-3]|Business\s*[1-4]|VPS\s*(?:Premium(?:\s*Gold)?|SSD\s*Platinum)?\s*\d*|Email\s*Start\s*\d*|Dedicated\s*Server))/ui';
         $newPackage = null;
         if (preg_match($packageChoicePattern, $updateSignal, $npm)) {
             $newPackage = trim($npm[1]);
@@ -907,9 +907,14 @@ class LeadAndSummaryExtractor
 
             if ($isSpecSeg && $newPackage !== null) {
                 $next = (string) preg_replace('/(?:,\s*)?hỏi\s+nên\s+(?:chọn|chốt)\s+gói\s+[^;|]+/ui', '', $next);
-                if (preg_match($packageChoicePattern, $next, $opm)
-                    && mb_strtolower($opm[1], 'UTF-8') !== mb_strtolower($newPackage, 'UTF-8')) {
-                    $next = (string) preg_replace($packageChoicePattern, 'chốt gói '.$newPackage, $next);
+                $barePackagePattern = '/\b(?:Web\s*Tặng(?:\s*0đ)?|Landing\s*Page|Website\s*Giới\s*Thiệu|Web\s*[0-3]|Business\s*[1-4])(?:\s+trọn\s+gói)?\b/ui';
+                if (preg_match($packageChoicePattern, $next, $opm)) {
+                    if (mb_strtolower($opm[1], 'UTF-8') !== mb_strtolower($newPackage, 'UTF-8')) {
+                        $next = (string) preg_replace($packageChoicePattern, 'chốt gói '.$newPackage, $next);
+                    }
+                } elseif (preg_match($barePackagePattern, $next, $bpm)
+                    && mb_strtolower(trim($bpm[0]), 'UTF-8') !== mb_strtolower($newPackage, 'UTF-8')) {
+                    $next = (string) preg_replace($barePackagePattern, 'gói '.$newPackage, $next, 1);
                 }
             }
 
@@ -920,8 +925,8 @@ class LeadAndSummaryExtractor
             }
 
             if ($isSpecSeg && $dropMultiLang) {
-                $next = trim((string) preg_replace('/,?\s*(?:có\s+|hỗ\s+trợ\s+|web\s+)?đa\s+ngôn\s+ngữ(?:\s*(?:Anh[\s\-\x{2010}-\x{2015}]+Việt|Việt[\s\-\x{2010}-\x{2015}]+Anh))?/ui', '', $next));
-                $next = trim((string) preg_replace('/,?\s*(?:song\s+ngữ|Anh[\s\-\x{2010}-\x{2015}]+Việt|Việt[\s\-\x{2010}-\x{2015}]+Anh)/ui', '', $next));
+                $next = trim((string) preg_replace('/,?\s*(?:có\s+|hỗ\s+trợ\s+|web\s+)?đa\s+ngôn\s+ngữ(?:\s*(?:EN[\s\-\x{2010}-\x{2015}]+VI|VI[\s\-\x{2010}-\x{2015}]+EN|Anh[\s\-\x{2010}-\x{2015}]+Việt|Việt[\s\-\x{2010}-\x{2015}]+Anh))?/ui', '', $next));
+                $next = trim((string) preg_replace('/,?\s*(?:song\s+ngữ|bilingual|EN[\s\-\x{2010}-\x{2015}]+VI|VI[\s\-\x{2010}-\x{2015}]+EN|Anh[\s\-\x{2010}-\x{2015}]+Việt|Việt[\s\-\x{2010}-\x{2015}]+Anh)/ui', '', $next));
                 if (! preg_match('/chỉ\s+tiếng\s+Việt/ui', $next)) {
                     $next .= ', chỉ tiếng Việt';
                 }
@@ -1030,10 +1035,11 @@ class LeadAndSummaryExtractor
             return true;
         }
 
+        $canonicalUnit = static fn (string $s): string => preg_replace('/(\d)\s*tr\b/ui', '$1 triệu', $s) ?? $s;
         $clauseForTokens = preg_replace('/^(?:(?:đã|vừa)\s+)?(?:đổi\s+(?:sang|thành|lên|qua)(?:\s+chọn|\s+làm)?|chuyển\s+(?:sang|qua)(?:\s+làm)?|nâng\s+(?:lên|sang)|tăng|giảm|giữ(?:\s+nguyên)?|cập\s+nhật(?:\s+lại)?|sửa(?:\s+lại)?|chọn\s+(?:tông|lại)?|muốn\s+làm)\s+/ui', '', trim($clause)) ?? $clause;
-        $clauseTokens = $this->text->tokenize($clauseForTokens, true);
+        $clauseTokens = $this->text->tokenize($canonicalUnit($clauseForTokens), true);
         if ($clauseTokens === []) {
-            $clauseTokens = $this->text->tokenize($clauseForTokens, false);
+            $clauseTokens = $this->text->tokenize($canonicalUnit($clauseForTokens), false);
         }
         if ($clauseTokens === []) {
             return true;
@@ -1052,7 +1058,7 @@ class LeadAndSummaryExtractor
             }
         }
 
-        $existingTokenSet = array_flip($this->text->tokenize($joinedExisting, false));
+        $existingTokenSet = array_flip($this->text->tokenize($canonicalUnit($joinedExisting), false));
         $globalMatched = 0;
         foreach ($clauseTokens as $tok) {
             if (isset($existingTokenSet[$tok])) {
@@ -1064,7 +1070,7 @@ class LeadAndSummaryExtractor
         }
 
         foreach ($existingSegments as $seg) {
-            $segTokenSet = array_flip($this->text->tokenize($seg, false));
+            $segTokenSet = array_flip($this->text->tokenize($canonicalUnit($seg), false));
             $segMatched = 0;
             foreach ($clauseTokens as $tok) {
                 if (isset($segTokenSet[$tok])) {
@@ -1079,7 +1085,7 @@ class LeadAndSummaryExtractor
         return false;
     }
 
-    private function isPureMemoryRecallMessage(string $message): bool
+    public function isPureMemoryRecallMessage(string $message): bool
     {
         $trimmed = trim($message);
         if ($trimmed === '') {
@@ -1087,7 +1093,7 @@ class LeadAndSummaryExtractor
         }
 
         return (bool) preg_match(
-            '/(?:(?:tôi|mình|em)\s+(?:đã\s+|vừa\s+|nãy\s+|lúc\s+nãy\s+)?(?:có\s+|đang\s+)?(?:tên(?!\s+miền)|sđt|số\s+(?:điện\s+thoại|đt|dt)|thích\s+màu|ngân\s+sách|bán\s+gì|làm\s+(?:web\s+)?ngành\s+gì|chốt\s+(?:gói|đổi)|cần\s+mấy\s+trang)|(?:màu\s+(?:website|gì)|ngành\s+gì|bao\s+nhiêu\s+trang).{0,24}(?:mình|tôi|em|chốt|đổi)|^(?:nhắc\s+lại|kiểm\s+tra\s+lại|tóm\s+tắt\s+(?:lại|giúp\s+(?:mình|tôi|em)))\b|what\s+(?:is\s+my\s+(?:name|phone|favorite)|color\s+did\s+i))/ui',
+            '/(?:(?:tôi|mình|em)\s+(?:đã\s+|vừa\s+|nãy\s+|lúc\s+nãy\s+)?(?:có\s+|đang\s+)?(?:tên(?!\s+miền)|sđt|số\s+(?:điện\s+thoại|đt|dt)|thích\s+màu|ngân\s+sách|bán\s+gì|làm\s+(?:web\s+)?ngành\s+gì|chốt\s+(?:gói|đổi)|cần\s+mấy\s+trang)|(?:màu\s+(?:website|web|gì)|ngành\s+gì|bao\s+nhiêu\s+trang).{0,28}(?:mình|tôi|em|chốt|đổi)|(?:nhắc\s+lại|kiểm\s+tra\s+lại|tóm\s+tắt(?:\s+lại|\s+giúp|\s+toàn\s+bộ)?)\s+(?:thông\s+tin|yêu\s+cầu|mình|tôi|em)|^(?:nhắc\s+lại|kiểm\s+tra\s+lại|tóm\s+tắt\s+(?:lại|giúp\s+(?:mình|tôi|em)))\b|what\s+(?:is\s+my\s+(?:name|phone|favorite)|color\s+did\s+i))/ui',
             $trimmed
         );
     }
