@@ -1452,6 +1452,48 @@ EOT;
         $this->assertStringContainsString('chỉ tiếng Việt', $afterCancel);
         $this->assertStringContainsString('màu tím', $afterCancel);
 
+        // Industry switch also replaces "Web bán hàng" -> "website phòng khám nha khoa" cleanly
+        $afterSwitchFromBanHang = (string) $lead->mergeCumulativeSummary(
+            previousSummary: '[KH: Thảo Nguyên - 0939112233] Web bán hàng, 8 trang, màu xanh lá, đa ngôn ngữ Anh‑Việt, yêu cầu VAT',
+            modelSummary: 'Đổi sang website phòng khám nha khoa 12 trang, tông màu tím, chốt Web2.',
+            name: 'Thảo Nguyên',
+            phone: '0939112233',
+            latestUserMessage: 'Thôi mình đổi kế hoạch sang làm website phòng khám nha khoa nhé, chọn tông màu tím, nâng lên 12 trang, bỏ phần đa ngôn ngữ đi.',
+        );
+        $this->assertStringContainsString('phòng khám nha khoa', $afterSwitchFromBanHang);
+        $this->assertStringNotContainsString('Web bán hàng', $afterSwitchFromBanHang);
+        $this->assertStringContainsString('chỉ tiếng Việt', $afterSwitchFromBanHang);
+
+        // Pinned-spec override directive + strict FAQ-cache exclusion on personalized state questions (T47, T48, T50)
+        $guard = app(\App\Services\Satek\SatekChatGuardService::class);
+        $faq = app(\App\Services\Satek\SatekFaqCacheService::class);
+        foreach ([
+            'Màu website hiện tại mình chốt đổi sang màu gì rồi nhỉ?',
+            'Web mình chốt làm cho ngành gì, bao nhiêu trang và còn cần đa ngôn ngữ hay VAT không?',
+            'Tóm tắt giúp mình toàn bộ thông tin cá nhân và yêu cầu cuối cùng mình đã chốt nãy giờ nhé.',
+        ] as $recallQ) {
+            $qCtx = $guard->analyze([
+                'messages' => [
+                    ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(phone: '0939112233', name: 'Thảo Nguyên', summary: $afterSwitchFromBanHang, kbContent: 'Satek KB')],
+                    ['role' => 'user', 'content' => $recallQ],
+                ],
+            ]);
+            $this->assertFalse($faq->isCacheableQuestion($qCtx, ['messages' => []]), "FAQ cache must reject recall question: {$recallQ}");
+        }
+        $overrideCtx = $guard->analyze([
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(phone: '0939112233', name: 'Thảo Nguyên', summary: $afterSwitchFromBanHang, kbContent: 'Satek KB')],
+                ['role' => 'user', 'content' => 'Nãy mình chốt màu gì?'],
+            ],
+        ]);
+        $pre = $guard->preProcessPayload([
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(phone: '0939112233', name: 'Thảo Nguyên', summary: $afterSwitchFromBanHang, kbContent: 'Satek KB')],
+                ['role' => 'user', 'content' => 'Nãy mình chốt màu gì?'],
+            ],
+        ], $overrideCtx);
+        $this->assertStringContainsString('THÔNG SỐ DỰ ÁN KHÁCH ĐÃ CHỐT TRONG HỒ SƠ', (string) ($pre['messages'][0]['content'] ?? ''));
+
         // 5. Pure lead correction ("gọi mình tên đầy đủ là Thảo Nguyên nhé") hits 0ms FastRouter ack without echoing Turn 17
         $kb = "<file name=\"web.txt\">\nSatek không bàn giao source code gói trọn gói.\nGói Web2: 299.000đ/tháng.\nGói Web3: 499.000đ/tháng.\n</file>";
         $resLead = $this->postJson('/api/v1/chat/completions', [

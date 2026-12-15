@@ -817,7 +817,7 @@ class LeadAndSummaryExtractor
         }
 
         return (bool) preg_match(
-            '/(?:thích\s+(?:web(?:site)?\s+)?màu|tông\s+màu|màu\s+(?:đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu|biển|navy|coban))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be)|ngân\s+sách\s+[\d.,]+|(?:web(?:site)?|shop)\s+(?:bán\s+|cho\s+|về\s+)?(?:mỹ\s+phẩm|nha\s+khoa|bất\s+động\s+sản|bđs|thời\s+trang|nội\s+thất|du\s+lịch|y\s+tế|phòng\s+khám|thực\s+phẩm|xây\s+dựng|spa|thẩm\s+mỹ|nhà\s+hàng|f&b|giáo\s+dục)|(?:chọn|chốt|đổi\s+sang|nâng\s+lên)\s+(?:gói\s+)?(?:Web\s*Tặng|Landing\s*Page|Website\s*Giới\s*Thiệu|Web\s*[0-3]|Business\s*[1-4]|VPS|Email\s*Start)|\d+\s*(?:trang|nhân\s+viên|tài\s+khoản|user)|(?:xuất|không(?:\s+cần)?)\s+(?:hóa\s+đơn\s+)?VAT|đa\s+ngôn\s+ngữ)/ui',
+            '/(?:thích\s+(?:web(?:site)?\s+)?màu|tông\s+màu|màu\s+(?:đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu|biển|navy|coban))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be)|ngân\s+sách\s+[\d.,]+|(?:web(?:site)?|shop)\s+(?:bán\s+|cho\s+|về\s+)?(?:mỹ\s+phẩm|nha\s+khoa|bất\s+động\s+sản|bđs|thời\s+trang|nội\s+thất|du\s+lịch|y\s+tế|phòng\s+khám|thực\s+phẩm|xây\s+dựng|spa|thẩm\s+mỹ|nhà\s+hàng|f&b|giáo\s+dục|bán\s+hàng|giới\s+thiệu|tmđt|thương\s+mại\s+điện\s+tử)|(?:chọn|chốt|đổi\s+sang|nâng\s+lên)\s+(?:gói\s+)?(?:Web\s*Tặng|Landing\s*Page|Website\s*Giới\s*Thiệu|Web\s*[0-3]|Business\s*[1-4]|VPS|Email\s*Start)|\d+\s*(?:trang|nhân\s+viên|tài\s+khoản|user)|(?:xuất|không(?:\s+cần)?)\s+(?:hóa\s+đơn\s+)?VAT|đa\s+ngôn\s+ngữ|chỉ\s+tiếng\s+Việt)/ui',
             $text
         );
     }
@@ -854,7 +854,7 @@ class LeadAndSummaryExtractor
             $newBudget = mb_strtolower(trim($nbm[1]), 'UTF-8');
         }
 
-        $industryBody = '\b(?:web(?:site)?|shop|ngành|lĩnh\s+vực)\s+(?:bán\s+|làm\s+)?(mỹ\s+phẩm|nha\s+khoa|bất\s+động\s+sản|bđs|thời\s+trang|nội\s+thất|du\s+lịch|y\s+tế|phòng\s+khám|thực\s+phẩm|xây\s+dựng|spa|thẩm\s+mỹ|nhà\s+hàng|f&b|giáo\s+dục)\b';
+        $industryBody = '\b(?:web(?:site)?|shop|ngành|lĩnh\s+vực)\s+(?:bán\s+|làm\s+|cho\s+)?(bán\s+hàng|giới\s+thiệu|thương\s+mại\s+điện\s+tử|tmđt|mỹ\s+phẩm|(?:phòng\s+khám\s+)?nha\s+khoa|phòng\s+khám|bất\s+động\s+sản|bđs|thời\s+trang|nội\s+thất|du\s+lịch|y\s+tế|thực\s+phẩm|xây\s+dựng|spa|thẩm\s+mỹ|nhà\s+hàng|f&b|giáo\s+dục)\b';
         $industryPattern = '/'.$industryBody.'/ui';
         $newIndustry = null;
         if ($latestUserMessage !== ''
@@ -1087,9 +1087,26 @@ class LeadAndSummaryExtractor
         }
 
         return (bool) preg_match(
-            '/(?:(?:tôi|mình|em)\s+(?:đã\s+|vừa\s+|nãy\s+|lúc\s+nãy\s+)?(?:có\s+|đang\s+)?(?:tên(?!\s+miền)|sđt|số\s+(?:điện\s+thoại|đt|dt)|thích\s+màu|ngân\s+sách|bán\s+gì|làm\s+(?:web\s+)?ngành\s+gì|chốt\s+gói\s+(?:gì|nào)|cần\s+mấy\s+trang)\s*(?:là\s+)?(?:gì|nào|(?:bao\s+)?nhiêu|mấy)?|^(?:nhắc\s+lại|kiểm\s+tra\s+lại|tóm\s+tắt\s+lại\s+những\s+gì)\b|what\s+(?:is\s+my\s+(?:name|phone|favorite)|color\s+did\s+i))/ui',
+            '/(?:(?:tôi|mình|em)\s+(?:đã\s+|vừa\s+|nãy\s+|lúc\s+nãy\s+)?(?:có\s+|đang\s+)?(?:tên(?!\s+miền)|sđt|số\s+(?:điện\s+thoại|đt|dt)|thích\s+màu|ngân\s+sách|bán\s+gì|làm\s+(?:web\s+)?ngành\s+gì|chốt\s+(?:gói|đổi)|cần\s+mấy\s+trang)|(?:màu\s+(?:website|gì)|ngành\s+gì|bao\s+nhiêu\s+trang).{0,24}(?:mình|tôi|em|chốt|đổi)|^(?:nhắc\s+lại|kiểm\s+tra\s+lại|tóm\s+tắt\s+(?:lại|giúp\s+(?:mình|tôi|em)))\b|what\s+(?:is\s+my\s+(?:name|phone|favorite)|color\s+did\s+i))/ui',
             $trimmed
         );
+    }
+
+    /**
+     * Extract concise pinned project specs (segment 0) from previous summary so directive can override template-browsing chatter.
+     */
+    public function extractPinnedSpecsLine(?string $previousSummary): ?string
+    {
+        if ($previousSummary === null || trim($previousSummary) === '') {
+            return null;
+        }
+
+        $segments = $this->extractSummarySegments($previousSummary);
+        if ($segments === [] || ! $this->isDurableSpecClause($segments[0])) {
+            return null;
+        }
+
+        return $this->truncateCleanly($segments[0], 220);
     }
 
     public function isValidPersonName(?string $candidate): bool

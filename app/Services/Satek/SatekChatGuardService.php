@@ -486,6 +486,11 @@ class SatekChatGuardService
             $rules[] = "- KHÁCH HÀNG ĐÃ CUNG CẤP SỐ ĐIỆN THOẠI: \"{$phone}\". TUYỆT ĐỐI KHÔNG xin lại SĐT/Email; nếu khách hỏi lại hoặc nhắc SĐT, xác nhận chính xác \"{$phone}\" (ưu tiên cao hơn tóm tắt/lịch sử cũ).";
         }
 
+        $pinnedSpecs = $this->lead->extractPinnedSpecsLine($ctx['previous_summary'] ?? null);
+        if ($pinnedSpecs !== null) {
+            $rules[] = "- THÔNG SỐ DỰ ÁN KHÁCH ĐÃ CHỐT TRONG HỒ SƠ: \"{$pinnedSpecs}\". Khi khách hỏi lại sở thích/yêu cầu/màu/ngành/ngôn ngữ/ngân sách/gói đã chốt, BẮT BUỘC ưu tiên đọc hồ sơ này CAO HƠN các mẫu giao diện tham khảo trong lịch sử chat gần đây.";
+        }
+
         if (($ctx['language'] ?? 'vi') === 'en') {
             $rules[] = '- NGÔN NGỮ BẮT BUỘC: BẮT BUỘC trả lời 100% bằng tiếng Anh (CRITICAL ENGLISH ONLY: Output JSON `reply` and `summary` strictly in natural ENGLISH ONLY; translate KB facts cleanly, NEVER output Vietnamese sentences).';
         }
