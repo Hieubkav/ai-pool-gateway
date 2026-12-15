@@ -2639,5 +2639,66 @@ EOT;
         $this->assertStringStartsWith('Chào bạn, rất vui được hỗ trợ bạn!', $warmed);
         $this->assertStringContainsString('Bạn cần tôi giải thích kỹ hơn', $warmed);
         $this->assertStringNotContainsString('nhé', $warmed);
+
+        // 7. OutputQualityGuard catches deflection ("Bạn đang quan tâm đến dịch vụ nào? Ví dụ:..."), false abstention, and missed URL across domains
+        $oqGuard = app(\App\Services\Satek\SatekOutputQualityGuardService::class);
+        $makeBody = static fn (string $replyText): array => [
+            'choices' => [['message' => ['content' => json_encode(['reply' => $replyText, 'name' => null, 'phone' => null, 'summary' => ''], JSON_UNESCAPED_UNICODE)]]],
+        ];
+
+        // 7a. Deflection question on "bạn có bán gì" (exact screenshot bug) -> FLAGGED
+        $deflectCtx = $guard->analyze([
+            'messages' => [
+                ['role' => 'system', 'content' => $friendlySys],
+                ['role' => 'user', 'content' => 'bạn có bán gì'],
+            ],
+        ]);
+        $deflectAudit = $oqGuard->auditResponseBody(
+            $makeBody('Bạn đang quan tâm đến dịch vụ nào? Ví dụ: niềng răng, bọc sứ, tẩy trắng... Hãy cho tôi biết thêm chi tiết để tôi tư vấn chính xác!'),
+            $deflectCtx,
+            $friendlySys
+        );
+        $this->assertFalse($deflectAudit['ok']);
+        $this->assertContains('deflection_question', $deflectAudit['defects']);
+
+        // Proper structured bullet answer on "bạn có bán gì" -> PASSES with 0 overhead
+        $goodCatalogAudit = $oqGuard->auditResponseBody(
+            $makeBody("Chào bạn, Nha khoa SmileCare cung cấp:\n- **Niềng răng mắc cài & Invisalign**\n- **Bọc răng sứ Zirconia**\nBạn cần tôi tư vấn kỹ hơn dịch vụ nào cứ cho tôi biết!"),
+            $deflectCtx,
+            $friendlySys
+        );
+        $this->assertTrue($goodCatalogAudit['ok']);
+
+        // 7b. False abstention when KB literally contains "hoàn tiền 30 ngày" -> FLAGGED
+        $kbWithRefund = "<knowledge_base>\n<file name=\"infra.txt\">Cam kết hoàn tiền 30 ngày cho dịch vụ VPS/Hosting.</file>\n</knowledge_base>";
+        $refundCtx = $guard->analyze([
+            'messages' => [
+                ['role' => 'system', 'content' => $kbWithRefund],
+                ['role' => 'user', 'content' => 'Chính sách hoàn tiền VPS áp dụng mấy ngày?'],
+            ],
+        ]);
+        $falseAbstAudit = $oqGuard->auditResponseBody(
+            $makeBody('Hiện tại chúng tôi chưa công bố chi tiết chính sách hoàn tiền cho dịch vụ VPS.'),
+            $refundCtx,
+            $kbWithRefund
+        );
+        $this->assertFalse($falseAbstAudit['ok']);
+        $this->assertContains('false_abstention', $falseAbstAudit['defects']);
+
+        // 7c. Missed requested URL when user asks for link and KB contains https:// -> FLAGGED
+        $kbWithUrl = "<knowledge_base>\n<file name=\"ads.txt\">Dịch vụ Google Ads chi tiết tại https://example.vn/google-ads</file>\n</knowledge_base>";
+        $urlCtx = $guard->analyze([
+            'messages' => [
+                ['role' => 'system', 'content' => $kbWithUrl],
+                ['role' => 'user', 'content' => 'có chạy google ads không, gửi link xem thử'],
+            ],
+        ]);
+        $missedUrlAudit = $oqGuard->auditResponseBody(
+            $makeBody('Có, chúng tôi hỗ trợ chạy Google Ads. Bạn vui lòng để lại SĐT để nhận báo giá nhé.'),
+            $urlCtx,
+            $kbWithUrl
+        );
+        $this->assertFalse($missedUrlAudit['ok']);
+        $this->assertContains('missed_requested_url', $missedUrlAudit['defects']);
     }
 }

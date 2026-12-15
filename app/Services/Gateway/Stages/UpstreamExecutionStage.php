@@ -11,12 +11,15 @@ use App\Services\Satek\SatekChatGuardService;
 use App\Services\Satek\SatekCloudRagService;
 use App\Services\Satek\SatekFaqCacheService;
 use App\Services\Satek\SatekHallucinationGuardService;
+use App\Services\Satek\SatekOutputQualityGuardService;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Str;
 use Throwable;
 
 class UpstreamExecutionStage
 {
+    private readonly SatekOutputQualityGuardService $outputQualityGuard;
+
     public function __construct(
         private readonly CfKeyPoolService $pool,
         private readonly CloudflareAiClient $client,
@@ -25,7 +28,10 @@ class UpstreamExecutionStage
         private readonly SatekFaqCacheService $faqCache,
         private readonly SatekHallucinationGuardService $hallucinationGuard,
         private readonly GatewayLogger $logger,
-    ) {}
+        ?SatekOutputQualityGuardService $outputQualityGuard = null,
+    ) {
+        $this->outputQualityGuard = $outputQualityGuard ?? app(SatekOutputQualityGuardService::class);
+    }
 
     /**
      * @return array{ok: bool, status: int, data: array<string, mixed>, key_name?: string}
@@ -478,6 +484,61 @@ class UpstreamExecutionStage
                     } elseif (! empty($audit['language_mismatch'])) {
                         $hallucinationNote = '[LanguageGuard repair attempted]';
                     }
+                }
+            }
+        }
+
+        // Output Quality Auto-Repair Gate (anti-deflection, anti-cliffhanger, false-abstention & missed-URL self-healing)
+        if ($hallucinationNote === null) {
+            $selectedSysPrompt = is_string($context->upstreamPayload['messages'][0]['content'] ?? null)
+                ? (string) $context->upstreamPayload['messages'][0]['content']
+                : '';
+            $qualityAudit = $this->outputQualityGuard->auditResponseBody($body, $context->satekCtx, $selectedSysPrompt);
+
+            if (! $qualityAudit['ok']) {
+                $system1Model = (string) config('cloudflare.system1_model', '@cf/openai/gpt-oss-20b');
+                $system2Model = (string) config('cloudflare.default_model', '@cf/openai/gpt-oss-120b');
+                $qRepairModel = $routing['tier'] === 'system1' ? $system2Model : $system1Model;
+                $qRepairLabel = $routing['tier'] === 'system1' ? 'escalated System-2' : 'System-1';
+
+                $qPayload = $context->upstreamPayload;
+                $qMessages = is_array($qPayload['messages'] ?? null) ? $qPayload['messages'] : [];
+                $origContent = is_string($body['choices'][0]['message']['content'] ?? null)
+                    ? (string) $body['choices'][0]['message']['content']
+                    : '';
+                if ($origContent !== '') {
+                    $qMessages[] = ['role' => 'assistant', 'content' => $origContent];
+                }
+                $qMessages[] = ['role' => 'user', 'content' => $qualityAudit['directive']];
+                $qPayload['messages'] = $qMessages;
+                $qPayload['model'] = $qRepairModel;
+                $qPayload['reasoning_effort'] = 'low';
+
+                // Prefer fast Groq key for minimal self-healing latency
+                $qCandidates = $this->pool->pickCandidates(4, $qPayload, $qRepairModel);
+                $qKey = $qCandidates->sortByDesc(static fn (PoolKey $k): int => $k->isGroq() ? 1 : 0)->first() ?? $key;
+                $qKeyModel = $this->client->resolveModelForKey($qKey, $qRepairModel);
+
+                try {
+                    $qRes = $this->client->chatCompletions($qKey, $qPayload);
+                    if ($qRes->successful()) {
+                        $qBody = $qRes->json();
+                        if (is_array($qBody) && isset($qBody['choices'])) {
+                            $qUsage = is_array($qBody['usage'] ?? null) ? $qBody['usage'] : null;
+                            $this->pool->recordProviderUsage($qKey, $qRes, $qUsage, $qKeyModel);
+
+                            // Only adopt rewritten reply if it passes HallucinationGuard cleanly
+                            $qHallucinationCheck = $this->hallucinationGuard->isEnabled()
+                                ? $this->hallucinationGuard->auditResponseBody($qBody, $context->satekCtx)
+                                : ['ok' => true];
+                            if (! empty($qHallucinationCheck['ok'])) {
+                                $body = $qBody;
+                                $hallucinationNote = '[OutputQualityGuard auto-repaired: '.implode(', ', $qualityAudit['defects'])." · {$qRepairLabel}]";
+                            }
+                        }
+                    }
+                } catch (Throwable) {
+                    // Fail-open: keep original reply
                 }
             }
         }
