@@ -1247,5 +1247,52 @@ EOT;
         $this->assertStringContainsString('15 triệu', $updated);
         $this->assertStringNotContainsString('8 triệu', $updated);
         $this->assertStringContainsString('Business 2', $updated);
+
+        // 4. Recall refusal phrased as "không thể trả lời câu hỏi cá nhân" is also repaired and leaves summary unbloated
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+        config([
+            'cloudflare.env_keys' => [
+                ['provider' => 'groq', 'name' => 'GROQ1', 'account_id' => 'groq', 'api_token' => 'gsk-test-personal-refusal'],
+            ],
+            'cloudflare.adaptive_model_routing_enabled' => true,
+        ]);
+
+        Http::fake([
+            'https://api.groq.com/openai/v1/chat/completions' => Http::response([
+                'id' => 'chatcmpl-recall-personal-refusal',
+                'object' => 'chat.completion',
+                'created' => time(),
+                'model' => 'openai/gpt-oss-120b',
+                'choices' => [[
+                    'index' => 0,
+                    'message' => [
+                        'role' => 'assistant',
+                        'content' => json_encode([
+                            'name' => null,
+                            'phone' => null,
+                            'summary' => 'sở thích màu sắc (ngoài phạm vi hỗ trợ).',
+                            'reply' => 'Xin lỗi anh/chị, tôi không thể trả lời câu hỏi cá nhân này.',
+                        ], JSON_UNESCAPED_UNICODE),
+                    ],
+                    'finish_reason' => 'stop',
+                ]],
+                'usage' => ['prompt_tokens' => 410, 'completion_tokens' => 45, 'total_tokens' => 455],
+            ], 200),
+            '*/ai/run/@cf/baai/bge-reranker-base' => Http::response(['result' => ['response' => []], 'success' => true], 200),
+        ]);
+
+        $kb = "<file name=\"web.txt\">\nWebsite trọn gói đổi màu theo thương hiệu.\n</file>";
+        $resPersonal = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekResponseFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(phone: '0948066513', name: 'Nam', summary: $updated, kbContent: $kb)],
+                ['role' => 'user', 'content' => 'tôi thích màu gì'],
+            ],
+        ])->assertOk();
+
+        $decodedPersonal = json_decode((string) $resPersonal->json('choices.0.message.content'), true);
+        $this->assertStringContainsString('màu xanh dương', (string) ($decodedPersonal['reply'] ?? ''));
+        $this->assertSame($updated, (string) ($decodedPersonal['summary'] ?? ''));
     }
 }

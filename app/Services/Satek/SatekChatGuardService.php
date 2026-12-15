@@ -231,7 +231,7 @@ class SatekChatGuardService
             $reply = $selfRecallReply;
             $decoded['reply'] = $reply;
             if (is_string($decoded['summary'] ?? null)
-                && preg_match('/(?:không\s+liên\s+quan|chỉ\s+hỗ\s+trợ|chưa\s+có\s+thông\s+tin|out\s+of\s+scope|unrelated)/ui', $decoded['summary'])) {
+                && preg_match('/(?:không\s+liên\s+quan|chỉ\s+hỗ\s+trợ|chưa\s+có\s+thông\s+tin|out\s+of\s+scope|unrelated|ngoài\s+phạm\s+vi|câu\s+hỏi\s+cá\s+nhân|sở\s+thích\s+màu\s+sắc)/ui', $decoded['summary'])) {
                 $decoded['summary'] = null;
             }
             $changed = true;
@@ -638,7 +638,7 @@ class SatekChatGuardService
             return $reply;
         }
 
-        $botRefusedOrForgot = (bool) preg_match('/(?:chưa\s+có\s+thông\s+tin|chưa\s+cung\s+cấp|không\s+có\s+thông\s+tin|hiện\s+tại.*(?:chưa|không)\s+(?:lưu|biết)|chỉ\s+hỗ\s+trợ\s+(?:các\s+)?(?:câu\s+hỏi|vấn\s+đề).*Satek|không\s+liên\s+quan|don\'t\s+have\s+your|only\s+assist\s+with\s+Satek)/ui', $reply);
+        $botRefusedOrForgot = (bool) preg_match('/(?:chưa\s+có\s+thông\s+tin|chưa\s+cung\s+cấp|không\s+có\s+thông\s+tin|hiện\s+tại.*(?:chưa|không)\s+(?:lưu|biết)|không\s+thể\s+(?:trả\s+lời|hỗ\s+trợ|xác\s+nhận)|câu\s+hỏi\s+cá\s+nhân|ngoài\s+phạm\s+vi|chỉ\s+hỗ\s+trợ\s+(?:các\s+)?(?:câu\s+hỏi|vấn\s+đề).*Satek|không\s+liên\s+quan|don\'t\s+have\s+your|only\s+assist\s+with\s+Satek)/ui', $reply);
         if (! $botRefusedOrForgot) {
             return $reply;
         }

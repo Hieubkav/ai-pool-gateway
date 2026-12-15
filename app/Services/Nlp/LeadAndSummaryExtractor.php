@@ -444,7 +444,7 @@ class LeadAndSummaryExtractor
 
         if ($this->isPureMemoryRecallMessage($latestUserMessage)) {
             $prevUpdated = $this->applyInPlaceUpdatesToSegments($prevSegments, $currBody, $latestUserMessage, $phone);
-            $recallOnlyBody = $currBody === '' || (bool) preg_match('/^(?:hỏi\s+(?:lại|về)?\s*(?:sđt|số\s+(?:điện\s+thoại|đt)|tên|màu|ngân\s+sách|thông\s+tin)|xác\s+nhận\s+lại|user\s+asked\s+about)/ui', $currBody);
+            $recallOnlyBody = $currBody === '' || (bool) preg_match('/^(?:(?:hỏi|nhắc|kiểm\s+tra|xác\s+nhận)(?:\s+lại|\s+về)?\s*(?:sđt|số\s+(?:điện\s+thoại|đt)|tên|màu(?:\s+sắc)?|ngân\s+sách|thông\s+tin)|sở\s+thích\s+màu\s+sắc|câu\s+hỏi\s+cá\s+nhân|ngoài\s+phạm\s+vi|user\s+asked\s+about)/ui', $currBody);
             if ($recallOnlyBody) {
                 return $this->assembleSummaryString($leadHeader, $prevUpdated, $leadStyle, $name, $phone) ?? $prev;
             }
@@ -544,7 +544,7 @@ class LeadAndSummaryExtractor
             || preg_match('/^Trước đó không có thông tin/ui', $segment)
             || preg_match('/(?:không\s+có\s+thông\s+tin\s+về.{1,60}trong\s+cuộc\s+trò\s+chuyện\s+trước|hiện\s+(?:tôi\s+)?chưa\s+có\s+thông\s+tin)/ui', $segment)
             || preg_match('/(?:màu\s+sắc\s+cá\s+nhân|câu\s+hỏi).{0,30}không\s+liên\s+quan\s+đến\s+(?:sản\s+phẩm|dịch\s+vụ)/ui', $segment)
-            || preg_match('/(?:out\s+of\s+scope|unrelated\s+to\s+satek|personal\s+color\s+preference)/ui', $segment)
+            || preg_match('/(?:out\s+of\s+scope|unrelated\s+to\s+satek|personal\s+color\s+preference|ngoài\s+phạm\s+vi(?:\s+hỗ\s+trợ)?|câu\s+hỏi\s+cá\s+nhân)/ui', $segment)
             || preg_match('/^(?:Alo+|Chào hỏi khách hàng|Cảm ơn \/ Kết thúc trao đổi|Ghi nhận thông tin liên hệ)$/ui', $segment)) {
             return true;
         }
@@ -837,7 +837,7 @@ class LeadAndSummaryExtractor
             $alreadyAll = array_merge($existingSegments, $novel);
             $commaItems = preg_split('/\s*,\s*/u', $cand) ?: [];
 
-            if (count($commaItems) >= 3) {
+            if (count($commaItems) >= 2) {
                 $freshItems = [];
                 foreach ($commaItems as $item) {
                     $itemClean = $this->cleanSegmentLeadBoilerplate($item, $name, $phone);
@@ -891,9 +891,10 @@ class LeadAndSummaryExtractor
             return true;
         }
 
-        $clauseTokens = $this->text->tokenize($clause, true);
+        $clauseForTokens = preg_replace('/^(?:(?:đã|vừa)\s+)?(?:đổi\s+(?:sang|thành)(?:\s+chọn)?|chuyển\s+(?:sang|qua)|cập\s+nhật(?:\s+lại)?|sửa\s+lại|chọn\s+lại|muốn\s+làm)\s+/ui', '', trim($clause)) ?? $clause;
+        $clauseTokens = $this->text->tokenize($clauseForTokens, true);
         if ($clauseTokens === []) {
-            $clauseTokens = $this->text->tokenize($clause, false);
+            $clauseTokens = $this->text->tokenize($clauseForTokens, false);
         }
         if ($clauseTokens === []) {
             return true;
