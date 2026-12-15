@@ -658,7 +658,7 @@ class CfKeyPoolService
             $rows = CfRequestLog::query()
                 ->where('created_at', '>=', $utcStartLocal)
                 ->whereIn('cf_key_label', $keyNames)
-                ->selectRaw('cf_key_label, model, status_code, COUNT(*) as cnt, SUM(COALESCE(total_tokens, 0)) as sum_tokens, SUM(COALESCE(neurons, 0)) as sum_neurons')
+                ->selectRaw('cf_key_label, model, status_code, COUNT(*) as cnt, MAX(id) as max_id, SUM(COALESCE(total_tokens, 0)) as sum_tokens, SUM(COALESCE(neurons, 0)) as sum_neurons')
                 ->groupBy('cf_key_label', 'model', 'status_code')
                 ->get();
 
@@ -670,6 +670,8 @@ class CfKeyPoolService
             $groqBucketsByKey = [];
             $okCountByKey = [];
             $failCountByKey = [];
+            $maxOkIdByKey = [];
+            $maxOkIdByKeyBucket = [];
 
             foreach ($rows as $row) {
                 $label = (string) $row->cf_key_label;
@@ -679,11 +681,15 @@ class CfKeyPoolService
                 $poolKey = $keysByName[$label];
                 $status = (int) $row->status_code;
                 $cnt = (int) $row->cnt;
+                $maxId = (int) $row->max_id;
 
                 if ($status >= 200 && $status < 300) {
                     $okCountByKey[$label] = ($okCountByKey[$label] ?? 0) + $cnt;
+                    $maxOkIdByKey[$label] = max($maxOkIdByKey[$label] ?? 0, $maxId);
                     if ($poolKey->isGroq()) {
                         $bucket = $this->normalizeGroqModelBucket((string) $row->model);
+                        $kbKey = $label.'|'.$bucket;
+                        $maxOkIdByKeyBucket[$kbKey] = max($maxOkIdByKeyBucket[$kbKey] ?? 0, $maxId);
                         $groqBucketsByKey[$label][$bucket]['req'] = ($groqBucketsByKey[$label][$bucket]['req'] ?? 0) + $cnt;
                         $groqBucketsByKey[$label][$bucket]['tok'] = ($groqBucketsByKey[$label][$bucket]['tok'] ?? 0) + (int) $row->sum_tokens;
                     } else {
@@ -695,7 +701,6 @@ class CfKeyPoolService
             }
 
             $cfLimit = max((int) config('cloudflare.daily_neurons_per_key', 10000), 1);
-            $groqTokenLimit = max((int) config('cloudflare.groq_daily_tokens_per_key', 200000), 1);
 
             foreach ($cfNeuronsByKey as $label => $sumNeurons) {
                 $poolKey = $keysByName[$label];
@@ -711,6 +716,7 @@ class CfKeyPoolService
                 }
             }
 
+            // Hydrate Groq usage counters only; never hard-lock Groq until UTC midnight from DB sums because Groq uses rolling TPD windows
             foreach ($groqBucketsByKey as $label => $buckets) {
                 $poolKey = $keysByName[$label];
                 $fp = $poolKey->fingerprint();
@@ -728,20 +734,16 @@ class CfKeyPoolService
                     if ($stats['tok'] > $existingTok) {
                         $cache->put($tokKey, $stats['tok'], $nextUtcReset);
                     }
-
-                    if ($stats['tok'] >= $groqTokenLimit) {
-                        $cache->put($this->exhaustedCacheKey($fp, $bucket), 1, $nextUtcReset);
-                    }
                 }
             }
 
-            // Restore daily-exhaustion markers from explicit 429 provider messages logged today UTC
+            // Restore exhaustion/cooldown markers ONLY when the 429 is newer than the latest 200 OK on that key/bucket
             $exhaustedLogs = CfRequestLog::query()
                 ->where('created_at', '>=', $utcStartLocal)
                 ->whereIn('cf_key_label', $keyNames)
                 ->where('status_code', 429)
                 ->whereNotNull('error_message')
-                ->get(['cf_key_label', 'model', 'error_message', 'created_at']);
+                ->get(['id', 'cf_key_label', 'model', 'error_message', 'created_at']);
 
             $recentGroqCutoff = now()->subMinutes(15);
             foreach ($exhaustedLogs as $log) {
@@ -752,15 +754,20 @@ class CfKeyPoolService
                 $poolKey = $keysByName[$label];
                 $err = strtolower((string) $log->error_message);
                 $fp = $poolKey->fingerprint();
+                $logId = (int) $log->id;
 
-                if (! $poolKey->isGroq() && (str_contains($err, 'daily free allocation') || str_contains($err, '4006'))) {
+                if (! $poolKey->isGroq()
+                    && $logId > ($maxOkIdByKey[$label] ?? 0)
+                    && (str_contains($err, 'daily free allocation') || str_contains($err, '4006'))) {
                     $cache->put($this->exhaustedCacheKey($fp, ''), 1, $nextUtcReset);
                 } elseif ($poolKey->isGroq()
                     && $log->created_at !== null
                     && $log->created_at->gte($recentGroqCutoff)
                     && (str_contains($err, 'tokens per day') || str_contains($err, 'requests per day'))) {
                     $bucket = $this->normalizeGroqModelBucket((string) $log->model);
-                    $cache->put($this->cooldownCacheKey($fp, $bucket), 1, $now->addMinutes(10));
+                    if ($logId > ($maxOkIdByKeyBucket[$label.'|'.$bucket] ?? 0)) {
+                        $cache->put($this->cooldownCacheKey($fp, $bucket), 1, $now->addMinutes(10));
+                    }
                 }
             }
 

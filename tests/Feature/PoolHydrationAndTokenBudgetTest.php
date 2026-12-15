@@ -39,6 +39,15 @@ class PoolHydrationAndTokenBudgetTest extends TestCase
         config()->set('cloudflare.groq_daily_tokens_per_key', 200000);
         config()->set('cloudflare.groq_daily_requests_per_key', 1000);
 
+        // Earlier 429 on KEY1 followed by a newer 200 OK must keep KEY1 active!
+        CfRequestLog::query()->create([
+            'cf_key_label' => 'KEY1',
+            'model' => '@cf/openai/gpt-oss-20b',
+            'status_code' => 429,
+            'duration_ms' => 150,
+            'error_message' => 'AiError: you have used up your daily free allocation of 10,000 neurons',
+        ]);
+
         CfRequestLog::query()->create([
             'cf_key_label' => 'KEY1',
             'model' => '@cf/openai/gpt-oss-20b',
