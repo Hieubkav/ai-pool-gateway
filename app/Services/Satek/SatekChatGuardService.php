@@ -88,9 +88,13 @@ class SatekChatGuardService
         $isPromptInjection = $this->isPromptInjectionAttempt($latestUser);
         $isHardSecurityAttack = $this->isHardSecurityAttack($latestUser);
 
-        // E1: Exclude company hotline/KB numbers right at extraction time
+        // E1: Exclude company hotline/KB numbers right at extraction time; also reject tenant's own brand name as customer name
         $extractedPhone = $isPromptInjection ? null : $this->lead->extractPhone($latestUser, $systemPromptDigits);
-        $extractedName = $isPromptInjection ? null : $this->lead->extractName($latestUser);
+        $rawExtractedName = $isPromptInjection ? null : $this->lead->extractName($latestUser);
+        $brandNames = $this->extractTenantBrandNames($parsed);
+        $extractedName = ($rawExtractedName !== null && ! $this->isTenantBrandName($rawExtractedName, $brandNames))
+            ? $rawExtractedName
+            : null;
 
         $effectivePhone = $extractedPhone ?: $knownPhone;
         $effectiveName = $extractedName ?: $knownName;
@@ -329,13 +333,18 @@ class SatekChatGuardService
         if (array_key_exists('name', $decoded)) {
             $modelName = $this->normalizeOptionalString($decoded['name']);
             $extractedName = ! empty($ctx['extracted_name']) ? (string) $ctx['extracted_name'] : null;
-            $botRole = mb_strtolower(trim((string) ($ctx['parsed']['role'] ?? '')), 'UTF-8');
-            $isBotRoleEcho = $modelName !== null && $botRole !== '' && mb_strtolower($modelName, 'UTF-8') === $botRole;
+            $parsed = is_array($ctx['parsed'] ?? null) ? $ctx['parsed'] : [];
+            $botRole = mb_strtolower(trim((string) ($parsed['role'] ?? '')), 'UTF-8');
+            $brandNames = $this->extractTenantBrandNames($parsed);
+            $isBotRoleOrBrandEcho = $modelName !== null && (
+                ($botRole !== '' && mb_strtolower($modelName, 'UTF-8') === $botRole)
+                || $this->isTenantBrandName($modelName, $brandNames)
+            );
 
             if ($isPromptInjection && $modelName !== null) {
                 $decoded['name'] = null;
                 $changed = true;
-            } elseif ($isBotRoleEcho || ($modelName !== null && ! $this->lead->isValidPersonName($modelName))) {
+            } elseif ($isBotRoleOrBrandEcho || ($modelName !== null && ! $this->lead->isValidPersonName($modelName))) {
                 $decoded['name'] = $extractedName;
                 $changed = true;
             } elseif ($extractedName !== null && ($modelName === null || mb_stripos($modelName, $extractedName, 0, 'UTF-8') === false)) {
@@ -904,6 +913,56 @@ class SatekChatGuardService
             ' ',
             $text
         );
+    }
+
+    /**
+     * Dynamically extract tenant organization/brand names from FE `role` and KB company headers
+     * so no tenant's brand name is ever misclassified as a customer's personal name.
+     *
+     * @param  array<string, mixed>  $parsed
+     * @return list<string>
+     */
+    private function extractTenantBrandNames(array $parsed): array
+    {
+        $brands = [];
+        $role = trim((string) ($parsed['role'] ?? ''));
+        $kbOnly = preg_replace('/#\s*THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT.*$/us', '', (string) ($parsed['system_prompt'] ?? ''))
+            ?? (string) ($parsed['system_prompt'] ?? '');
+
+        if ($role !== '' && preg_match('/(?:tư\s+vấn|hỗ\s+trợ|bán\s+hàng|giải\s+pháp|nha\s+khoa|phòng\s+khám|công\s+ty|trợ\s+lý(?:\s+AI)?)\s+([A-ZÀ-Ỹ][A-Za-z0-9À-ỹ\-]{2,24}(?:\s+[A-ZÀ-Ỹ][A-Za-z0-9À-ỹ\-]{1,20})?)\s*$/u', $role, $m)) {
+            $brands[] = mb_strtolower(trim($m[1]), 'UTF-8');
+        }
+
+        if ($kbOnly !== '' && preg_match_all('/Công\s+ty\s+(?:TNHH|CP|Cổ\s+phần)\s+([A-ZÀ-Ỹ][A-Za-z0-9À-ỹ\-]{2,24})/u', $kbOnly, $cm)) {
+            foreach ($cm[1] as $cName) {
+                $brands[] = mb_strtolower(trim($cName), 'UTF-8');
+            }
+        }
+
+        if ($kbOnly !== '' && preg_match_all('/https?:\/\/(?:www\.)?([a-z0-9\-]{3,24})\.(?:vn|com|net|org|io)\b/i', $kbOnly, $dm)) {
+            foreach ($dm[1] as $dom) {
+                $domLower = strtolower(trim($dom));
+                if (! in_array($domLower, ['zalo', 'facebook', 'google', 'youtube', 'tiktok', 'instagram'], true)) {
+                    $brands[] = $domLower;
+                }
+            }
+        }
+
+        return array_values(array_unique(array_filter($brands, static fn (string $b): bool => mb_strlen($b, 'UTF-8') >= 3)));
+    }
+
+    /**
+     * @param  list<string>  $brandNames
+     */
+    private function isTenantBrandName(string $candidate, array $brandNames): bool
+    {
+        if ($brandNames === []) {
+            return false;
+        }
+
+        $lower = mb_strtolower(trim($candidate), 'UTF-8');
+
+        return in_array($lower, $brandNames, true);
     }
 
     private function normalizeOptionalString(mixed $value): ?string

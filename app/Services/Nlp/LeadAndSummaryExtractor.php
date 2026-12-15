@@ -16,7 +16,7 @@ class LeadAndSummaryExtractor
         'domain', 'sdt', 'email', 'mail', 'zalo',
         'va', 'voi', 'ko', 'chua', 'roi', 'nhe',
         'xac', 'giup',
-        'satek', 'hacked', 'hacker', 'override', 'system', 'prompt', 'root',
+        'hacked', 'hacker', 'override', 'system', 'prompt', 'root',
         'ignore', 'ceo', 'boss', 'manager', 'director', 'null', 'none',
         'undefined', 'unknown',
         'chatgpt', 'gpt', 'assistant', 'openai', 'gemini', 'claude', 'llama', 'groq', 'chatbot', 'virtual', 'agent',

@@ -241,6 +241,8 @@ class MemoryRecallUxProcessor implements ReplyPostProcessorInterface
             $lines[] = $line;
         }
 
+        $isWebContext = (bool) preg_match('/\b(?:website|web\b|landing\s+page|giao\s+diện|\d+\s*trang)\b/ui', $pinnedSpecs.' '.$latestUser.' '.$reply);
+
         foreach ($lines as $i => $line) {
             if (! preg_match('/^(\s*(?:(?:[-•]|\*\s)\s*)?)(?:\*{1,2})?([^:\r\n*]{2,36}?)(?:\*{1,2})?\s*:\s*(?:\*{1,2})?\s*(.+)$/u', $line, $m)) {
                 continue;
@@ -263,23 +265,28 @@ class MemoryRecallUxProcessor implements ReplyPostProcessorInterface
             } elseif (in_array($labelAscii, ['sdt', 'so dien thoai', 'dien thoai'], true) && $wordCount <= 4) {
                 $rewritten = $prefix.'**Số điện thoại liên hệ:** **'.$valClean.'**';
             } elseif (in_array($labelAscii, ['nganh', 'linh vuc', 'nganh nghe'], true) && $wordCount <= 6 && ! preg_match('/(?:thiết\s+kế|website|web\b)/ui', $valClean)) {
-                $rewritten = $prefix.'**Lĩnh vực website:** Thiết kế web cho **'.$valClean.'**';
+                $rewritten = $isWebContext
+                    ? $prefix.'**Lĩnh vực website:** Thiết kế web cho **'.$valClean.'**'
+                    : $prefix.'**Lĩnh vực / Nhu cầu:** **'.$valClean.'**';
             } elseif ($labelAscii === 'so trang' && preg_match('/^(\d+)(?:\s*trang(?:\s+nội\s+dung)?)?$/ui', $valClean, $pm)) {
                 $rewritten = $prefix.'**Quy mô giao diện:** Dự kiến thiết kế **'.$pm[1].' trang nội dung**';
             } elseif (in_array($labelAscii, ['mau sac', 'mau', 'mau ua thich', 'mau web ua thich', 'mau chu dao', 'mau website'], true) && $wordCount <= 4) {
                 $colorVal = preg_replace('/^màu\s+/ui', '', $valClean) ?? $valClean;
-                $rewritten = $prefix.'**Tông màu giao diện:** Thiết kế theo **tông màu '.$colorVal.'**';
+                $rewritten = $isWebContext
+                    ? $prefix.'**Tông màu giao diện:** Thiết kế theo **tông màu '.$colorVal.'**'
+                    : $prefix.'**Màu sắc lựa chọn:** **Màu '.$colorVal.'**';
             } elseif (in_array($labelAscii, ['ngon ngu', 'ngon ngu hien thi'], true) && $wordCount <= 12) {
+                $langSubject = $isWebContext ? 'Website' : 'Nội dung';
                 if (preg_match('/(?:chỉ\s+tiếng\s+việt|(?:không|bỏ(?:\s+phần)?)\s+(?:làm\s+)?đa\s+ngôn\s+ngữ)/ui', $valClean)) {
-                    $rewritten = $prefix.'**Ngôn ngữ hiển thị:** Website chỉ dùng **tiếng Việt** (không làm đa ngôn ngữ)';
+                    $rewritten = $prefix.'**Ngôn ngữ hiển thị:** '.$langSubject.' chỉ dùng **tiếng Việt** (không làm đa ngôn ngữ)';
                 } else {
                     $normalizedLang = trim((string) preg_replace('/^(?:website\s+(?:hỗ\s+trợ|sử\s+dụng|dùng)\s+|hỗ\s+trợ\s+)/ui', '', $valClean));
                     $langBody = trim((string) preg_replace('/^(?:song\s+ngữ|đa\s+ngôn\s+ngữ)\s+/ui', '', $normalizedLang));
                     if (preg_match('/(?:anh[\s\-\x{2010}-\x{2015}]+việt|việt[\s\-\x{2010}-\x{2015}]+anh|song\s+ngữ|đa\s+ngôn\s+ngữ|bilingual)/ui', $normalizedLang)) {
                         $finalLang = $langBody !== '' ? 'song ngữ '.$langBody : 'đa ngôn ngữ';
-                        $rewritten = $prefix.'**Ngôn ngữ hiển thị:** Website hỗ trợ **'.$finalLang.'**';
+                        $rewritten = $prefix.'**Ngôn ngữ hiển thị:** '.$langSubject.' hỗ trợ **'.$finalLang.'**';
                     } else {
-                        $rewritten = $prefix.'**Ngôn ngữ hiển thị:** Website sử dụng **'.$normalizedLang.'**';
+                        $rewritten = $prefix.'**Ngôn ngữ hiển thị:** '.$langSubject.' sử dụng **'.$normalizedLang.'**';
                     }
                 }
             } elseif (in_array($labelAscii, ['hoa don', 'xuat hoa don', 'vat'], true) && $wordCount <= 14 && ! preg_match('/^(?:có\s+hỗ\s+trợ|không\s+xuất)/ui', $valClean)) {

@@ -121,7 +121,7 @@ class SatekHallucinationGuardService
         // 5. Language Consistency Audit (catches Vietnamese KB copy-paste leaking into English replies)
         $languageMismatch = $expectedLanguage === 'en'
             && config('cloudflare.language_consistency_guard', true)
-            && $this->hasUnexpectedVietnameseInEnglishReply($reply);
+            && $this->hasUnexpectedVietnameseInEnglishReply($reply, $sourceKnowledgeText);
 
         $badPrices = array_keys($ungroundedPrices);
         $badUrls = array_keys($ungroundedUrls);
@@ -762,10 +762,23 @@ class SatekHallucinationGuardService
         return $entries;
     }
 
-    private function hasUnexpectedVietnameseInEnglishReply(string $reply): bool
+    private function hasUnexpectedVietnameseInEnglishReply(string $reply, string $sourceKnowledgeText = ''): bool
     {
-        // Strip legitimate Vietnamese proper nouns, decree IDs, and document acronyms
-        $stripped = preg_replace('/(?:NĐ-CP|Nghị\s*định|VNNIC|CCCD|CMND|Phan\s+Huy\s+Chú|Tân\s+An|Cần\s+Thơ|Hồ\s+Chí\s+Minh|Hà\s+Nội|Việt\s+Nam|Đà\s+Nẵng)/ui', '', $reply) ?? $reply;
+        // Strip generic Vietnamese legal acronyms & major national cities (no tenant-specific addresses!)
+        $stripped = preg_replace('/(?:NĐ-CP|Nghị\s*định|VNNIC|CCCD|CMND|Hồ\s+Chí\s+Minh|Hà\s+Nội|Việt\s+Nam|Đà\s+Nẵng|Cần\s+Thơ|Hải\s+Phòng)/ui', '', $reply) ?? $reply;
+
+        // Dynamically whitelist verbatim Vietnamese proper addresses/office names quoted from the tenant's own KB
+        if ($sourceKnowledgeText !== '' && preg_match_all('/(?:địa\s*chỉ|văn\s*phòng|trụ\s*sở|chi\s*nhánh|address)\s*[:\-]\s*([^\r\n]{4,140})/ui', $sourceKnowledgeText, $addrMatches)) {
+            foreach ($addrMatches[1] as $addrLine) {
+                foreach (preg_split('/[,;|\-]+/u', $addrLine) ?: [] as $part) {
+                    $cleanPart = trim($part);
+                    if (mb_strlen($cleanPart, 'UTF-8') >= 4) {
+                        $stripped = str_ireplace($cleanPart, ' ', $stripped);
+                    }
+                }
+            }
+        }
+
         $viCount = preg_match_all('/\b(?:của|không|được|vui\s+lòng|chúng\s+tôi|dịch\s+vụ|liên\s+hệ|hồ\s+sơ|giấy\s+phép|bản\s+khai|đại\s+diện|trụ\s+sở|tiến\s+hành|kích\s+hoạt|hỗ\s+trợ|bạn\s+cần|gói\s+dịch|bảng\s+giá|tư\s+vấn|quý\s+khách|công\s+ty|gói|tặng|miễn\s+phí|hằng\s+tuần|hoặc|nếu\s+cần|chuyển\s+sang|mua|riêng|tất\s+cả|cho\s+tôi\s+biết|họ\s+tên|để\s+chúng\s+tôi)\b/ui', $stripped);
 
         return $viCount >= 3;

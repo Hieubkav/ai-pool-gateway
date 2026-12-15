@@ -995,7 +995,7 @@ class SatekCloudRagService
         }
 
         // Ignore generic boilerplate title words (e.g. "dich", "vu", "bang", "gia", "satek", "01", "02")
-        $genericTitleNoise = ['dich', 'vu', 'bang', 'gia', 'tong', 'quan', 'chi', 'tiet', 'thong', 'tin', 'chinh', 'sach', 'quy', 'dinh', 'goi', 'satek', 'vn', 'com', 'nhom', 'bao', 'nhieu', 'thue', 'mua', 'ban', 'sao', 'ben'];
+        $genericTitleNoise = ['dich', 'vu', 'bang', 'gia', 'tong', 'quan', 'chi', 'tiet', 'thong', 'tin', 'chinh', 'sach', 'quy', 'dinh', 'goi', 'vn', 'com', 'nhom', 'bao', 'nhieu', 'thue', 'mua', 'ban', 'sao', 'ben'];
         $tokens = $this->text->tokenize($query, true);
         $matched = [];
 

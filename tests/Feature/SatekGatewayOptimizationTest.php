@@ -2160,5 +2160,47 @@ EOT;
         $this->assertStringContainsString('7.900.000 đồng', $c79Reply);
         $this->assertStringContainsString('1.188.000đ', $c79Reply);
         $this->assertStringNotContainsString("\u{202F}", $c79Reply);
+
+        // Multi-tenant zero-hardcode checks (Fashion boutique tenant: dynamic address whitelist, dynamic brand-name rejection, neutral recall labels)
+        $fashionKb = "Công ty TNHH NovaStyle | Địa chỉ: 88 Nguyễn Huệ, Phường Bến Nghé, Quận 1\nWebsite: https://novastyle.vn\n- Gói Mix1: 590.000đ / tháng.";
+        $enAddrAudit = $hal->auditReply(
+            'Our showroom is located at 88 Nguyễn Huệ, Phường Bến Nghé, Quận 1. Please visit us anytime.',
+            $fashionKb,
+            'en'
+        );
+        $this->assertTrue($enAddrAudit['ok']);
+
+        $fashionSys = $sim->buildSatekSystemPrompt([
+            'role' => 'Chuyên viên tư vấn NovaStyle',
+            'pronoun' => 'Tôi/ Bạn (Trang Trọng, tiêu chuẩn)',
+            'tone' => 'professional',
+            'knownName' => 'Lan Anh',
+            'knownPhone' => '0919888777',
+            'previousSummary' => '[KH: Lan Anh - 0919888777] ngành thời trang công sở, màu tím, ngân sách 5 triệu',
+            'kbFiles' => [['name' => 'catalog.txt', 'content' => $fashionKb]],
+        ]);
+        $brandEchoCtx = $guard->analyze([
+            'messages' => [
+                ['role' => 'system', 'content' => $fashionSys],
+                ['role' => 'user', 'content' => 'Tóm tắt giúp tôi yêu cầu đã chốt nhé.'],
+            ],
+        ]);
+        $fashionBody = [
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'name' => 'NovaStyle',
+                        'phone' => '0919888777',
+                        'summary' => 'tóm tắt',
+                        'reply' => "- Ngành: thời trang công sở\n- Màu sắc: tím",
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ];
+        $fashionOut = json_decode((string) ($guard->postProcessResponseBody($fashionBody, $brandEchoCtx)['choices'][0]['message']['content'] ?? ''), true);
+        $this->assertNull($fashionOut['name']);
+        $this->assertStringContainsString('**Lĩnh vực / Nhu cầu:** **thời trang công sở**', (string) ($fashionOut['reply'] ?? ''));
+        $this->assertStringContainsString('**Màu sắc lựa chọn:** **Màu tím**', (string) ($fashionOut['reply'] ?? ''));
+        $this->assertStringNotContainsString('giao diện', (string) ($fashionOut['reply'] ?? ''));
     }
 }

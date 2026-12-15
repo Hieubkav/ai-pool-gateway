@@ -128,7 +128,7 @@ class VietnameseNameEndToEndTest extends TestCase
             'Và', 'Với', 'Hiện', 'Hiệu', 'Đúng', 'Dùng', 'Nhận', 'Nhỉ', 'Nha', 'Nhà',
             'Anh', 'Chị', 'Em', 'Bạn', 'Tôi', 'Mình', 'Cô', 'Chú', 'Bác',
             'Không', 'Hoặc', 'Của', 'Số', 'Giá', 'Mới', 'Cũ', 'Gì', 'Sao', 'Nào',
-            'Website', 'Shop', 'Admin', 'Bot', 'Satek', 'Hacked', 'System', 'Override',
+            'Website', 'Shop', 'Admin', 'Bot', 'Hacked', 'System', 'Override',
             'Giám Đốc Satek', 'Chủ Tịch', 'Trưởng Phòng', 'Khách Hàng', 'Công Ty',
             'Điện Thoại', 'Tên Hiện Tại', 'Của Mình', 'Không Có', 'Xác Nhận',
         ];
