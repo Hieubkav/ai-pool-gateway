@@ -464,8 +464,8 @@ class LeadAndSummaryExtractor
 
         if ($this->isPureMemoryRecallMessage($latestUserMessage)) {
             $prevUpdated = $this->applyInPlaceUpdatesToSegments($prevSegments, $currBody, $latestUserMessage, $phone);
-            $recallOnlyBody = $currBody === '' || (bool) preg_match('/^(?:(?:hỏi|nhắc|kiểm\s+tra|xác\s+nhận)(?:\s+lại|\s+về)?\s*(?:sđt|số\s+(?:điện\s+thoại|đt)|tên|màu(?:\s+sắc)?|ngân\s+sách|thông\s+tin)|(?:tên|họ\s+tên|sđt|số\s+điện\s+thoại)\s*:|sở\s+thích\s+màu\s+sắc|câu\s+hỏi\s+cá\s+nhân|ngoài\s+phạm\s+vi|user\s+asked\s+about)/ui', $currBody);
-            if ($recallOnlyBody) {
+            $hasExplicitNewChange = (bool) preg_match('/(?:đổi\s+(?:sang|qua|thành)|thêm\s+(?:tính\s+năng|ngôn\s+ngữ)|bỏ\s+(?:phần|đa\s+ngôn\s+ngữ)|chốt\s+gói|nâng\s+lên|tăng\s+ngân\s+sách)/ui', $latestUserMessage);
+            if (! $hasExplicitNewChange) {
                 return $this->assembleSummaryString($leadHeader, $prevUpdated, $leadStyle, $name, $phone) ?? $prev;
             }
         }

@@ -402,8 +402,8 @@ class SatekChatGuardService
             ];
             foreach ($midPatterns as $midPattern) {
                 $stripped = preg_replace($midPattern, '', $candidate);
-                if (is_string($stripped) && trim($stripped) !== '') {
-                    $candidate = trim(preg_replace('/\s{2,}/u', ' ', $stripped) ?? $stripped);
+                if (is_string($stripped) && $stripped !== $candidate && trim($stripped) !== '') {
+                    $candidate = trim(preg_replace('/[ \t]{2,}/u', ' ', $stripped) ?? $stripped);
                 }
             }
         }
@@ -795,7 +795,7 @@ class SatekChatGuardService
             if (in_array($labelAscii, ['ten', 'ho ten', 'ten khach hang'], true) && $wordCount <= 5) {
                 $rewritten = $prefix.'**Thông tin khách hàng:** Anh/chị **'.$valClean.'**';
             } elseif (in_array($labelAscii, ['sdt', 'so dien thoai', 'dien thoai'], true) && $wordCount <= 4) {
-                $rewritten = $prefix.'**Số điện thoại liên hệ:** Số **'.$valClean.'**';
+                $rewritten = $prefix.'**Số điện thoại liên hệ:** **'.$valClean.'**';
             } elseif (in_array($labelAscii, ['nganh', 'linh vuc', 'nganh nghe'], true) && $wordCount <= 6 && ! preg_match('/(?:thiết\s+kế|website|web\b)/ui', $valClean)) {
                 $rewritten = $prefix.'**Lĩnh vực website:** Thiết kế web cho **'.$valClean.'**';
             } elseif ($labelAscii === 'so trang' && preg_match('/^(\d+)(?:\s*trang(?:\s+nội\s+dung)?)?$/ui', $valClean, $pm)) {
@@ -806,14 +806,15 @@ class SatekChatGuardService
             } elseif (in_array($labelAscii, ['ngon ngu', 'ngon ngu hien thi'], true) && $wordCount <= 12) {
                 if (preg_match('/(?:chỉ\s+tiếng\s+việt|(?:không|bỏ(?:\s+phần)?)\s+(?:làm\s+)?đa\s+ngôn\s+ngữ)/ui', $valClean)) {
                     $rewritten = $prefix.'**Ngôn ngữ hiển thị:** Website chỉ dùng **tiếng Việt** (không làm đa ngôn ngữ)';
-                } elseif (! preg_match('/(?:website|hiển\s+thị|hỗ\s+trợ)/ui', $valClean)) {
-                    if (preg_match('/(?:anh[\s\-–]+việt|việt[\s\-–]+anh|song\s+ngữ|đa\s+ngôn\s+ngữ)/ui', $valClean)) {
-                        $rewritten = $prefix.'**Ngôn ngữ hiển thị:** Website hỗ trợ **song ngữ '.$valClean.'**';
+                } else {
+                    $normalizedLang = trim((string) preg_replace('/^(?:website\s+(?:hỗ\s+trợ|sử\s+dụng|dùng)\s+|hỗ\s+trợ\s+)/ui', '', $valClean));
+                    $langBody = trim((string) preg_replace('/^(?:song\s+ngữ|đa\s+ngôn\s+ngữ)\s+/ui', '', $normalizedLang));
+                    if (preg_match('/(?:anh[\s\-\x{2010}-\x{2015}]+việt|việt[\s\-\x{2010}-\x{2015}]+anh|song\s+ngữ|đa\s+ngôn\s+ngữ|bilingual)/ui', $normalizedLang)) {
+                        $finalLang = $langBody !== '' ? 'song ngữ '.$langBody : 'đa ngôn ngữ';
+                        $rewritten = $prefix.'**Ngôn ngữ hiển thị:** Website hỗ trợ **'.$finalLang.'**';
                     } else {
-                        $rewritten = $prefix.'**Ngôn ngữ hiển thị:** Website sử dụng **'.$valClean.'**';
+                        $rewritten = $prefix.'**Ngôn ngữ hiển thị:** Website sử dụng **'.$normalizedLang.'**';
                     }
-                } elseif (preg_match('/song\s+ngữ.{0,20}\((?:không|chỉ).*đa\s+ngôn\s+ngữ\)/ui', $valClean)) {
-                    $rewritten = $prefix.'**Ngôn ngữ hiển thị:** Website chỉ dùng **tiếng Việt** (không làm đa ngôn ngữ)';
                 }
             } elseif (in_array($labelAscii, ['hoa don', 'xuat hoa don', 'vat'], true) && $wordCount <= 14 && ! preg_match('/^(?:có\s+hỗ\s+trợ|không\s+xuất)/ui', $valClean)) {
                 if (preg_match('/^(?:không|no)\b/ui', $valClean)) {
@@ -834,7 +835,10 @@ class SatekChatGuardService
             }
         }
 
-        $result = implode("\n", $lines);
+        $result = trim((string) preg_replace('/\R{2,}/u', "\n", implode("\n", $lines)));
+        // Replace cold heading line at top ("Tóm tắt thông tin...", "Thông tin dự án đã chốt:") so we never stack two intros
+        $result = preg_replace('/^\s*\*{0,2}(?:Tóm\s+tắt(?:\s+thông\s+tin)?(?:\s+cá\s+nhân(?:\s+và\s+yêu\s+cầu(?:\s+cuối\s+cùng)?)?)?|Thông\s+tin(?:\s+dự\s+án)?(?:\s+đã\s+chốt)?)\*{0,2}\s*:?\s*\R+/ui', '', $result) ?? $result;
+        $result = trim($result);
 
         if ($upgradedCount >= 2 && ! preg_match('/^(?:Dạ|Chào|Xin|Em\s+xin)/ui', ltrim($result))) {
             $name = $ctx['effective_name'] ?? null;
@@ -850,8 +854,8 @@ class SatekChatGuardService
             $name = is_string($ctx['effective_name'] ?? null) ? trim((string) $ctx['effective_name']) : '';
             if ($phone !== '' && ! str_contains(preg_replace('/\D+/', '', $result) ?? '', preg_replace('/\D+/', '', $phone) ?? '')) {
                 $contactLine = $name !== ''
-                    ? "- **Thông tin liên hệ:** Anh/chị **{$name}** — số điện thoại **{$phone}**"
-                    : "- **Số điện thoại liên hệ:** Số **{$phone}**";
+                    ? "- **Thông tin liên hệ:** Anh/chị **{$name}** — **{$phone}**"
+                    : "- **Số điện thoại liên hệ:** **{$phone}**";
                 $result = str_contains($result, "\n- ")
                     ? preg_replace('/\n(?=- )/u', "\n{$contactLine}\n", $result, 1) ?? ($contactLine."\n".$result)
                     : $contactLine."\n".$result;

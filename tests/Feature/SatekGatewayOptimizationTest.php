@@ -1720,5 +1720,27 @@ EOT;
         $negReply = (string) ($fixedNeg['reply'] ?? '');
         $this->assertStringContainsString('Website chỉ dùng **tiếng Việt** (không làm đa ngôn ngữ)', $negReply);
         $this->assertStringNotContainsString('song ngữ', mb_strtolower($negReply, 'UTF-8'));
+
+        // Live UX fixes: strip stacked cold headings, avoid "Số điện thoại: Số ...", avoid "song ngữ Đa ngôn ngữ", keep summary clean on recall
+        $stackedBody = [
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'name' => 'Thảo Nguyên',
+                        'phone' => '0971234567',
+                        'summary' => 'Ngành phòng khám, đa ngôn ngữ Anh-Việt',
+                        'reply' => "Thông tin dự án đã chốt:\n\n- **Số điện thoại:** 0971234567\n- **Ngôn ngữ:** Website hỗ trợ Đa ngôn ngữ Anh-Việt\n- **Số trang:** 12",
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ];
+        $fixedStacked = json_decode((string) ($guard->postProcessResponseBody($stackedBody, $ctxInline)['choices'][0]['message']['content'] ?? ''), true);
+        $stackedReply = (string) ($fixedStacked['reply'] ?? '');
+        $this->assertStringNotContainsString('Thông tin dự án đã chốt', $stackedReply);
+        $this->assertStringContainsString('**Số điện thoại liên hệ:** **0971234567**', $stackedReply);
+        $this->assertStringNotContainsString('Số 0971234567', $stackedReply);
+        $this->assertStringContainsString('Website hỗ trợ **song ngữ Anh-Việt**', $stackedReply);
+        $this->assertStringNotContainsString('song ngữ Đa ngôn ngữ', $stackedReply);
+        $this->assertStringNotContainsString('Ngành phòng khám, đa ngôn ngữ Anh-Việt', (string) ($fixedStacked['summary'] ?? ''));
     }
 }
