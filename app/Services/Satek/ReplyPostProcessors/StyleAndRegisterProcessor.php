@@ -94,6 +94,35 @@ class StyleAndRegisterProcessor implements ReplyPostProcessorInterface
             }
         }
 
+        // 4. Friendly style ("Thân thiện, nhiệt tình"): NEVER allow cold, headless/tailless bare bullet dumps.
+        //    Ensure a warm conversational opener before leading bullets and a friendly helpful closing after trailing bullets.
+        if ($style === 'friendly' && mb_strlen($candidate, 'UTF-8') >= 55) {
+            $isSecurityOrError = (bool) preg_match('/(?:bỏ\s+qua\s+quy\s+tắc|không\s+thể\s+tiết\s+lộ|không\s+thể\s+hỗ\s+trợ\s+yêu\s+cầu\s+này|hiện\s+trợ\s+lý\s+ai\s+chưa\s+trả\s+lời)/ui', $candidate);
+            if (! $isSecurityOrError) {
+                $nonEmptyLines = array_values(array_filter(
+                    array_map('trim', preg_split('/\R/u', $candidate) ?: [$candidate]),
+                    static fn (string $l): bool => $l !== ''
+                ));
+                $firstLine = $nonEmptyLines[0] ?? '';
+                $lastLine = $nonEmptyLines !== [] ? $nonEmptyLines[count($nonEmptyLines) - 1] : '';
+
+                // Headless cold bullet dump ("- **...**: ...") -> add warm register-accurate opener
+                $startsColdBullet = (bool) preg_match('/^(?:[-•*]|\d+\.)\s+/u', $firstLine);
+                if ($startsColdBullet) {
+                    $opener = $this->buildFriendlyOpener($register);
+                    $candidate = $opener."\n".$candidate;
+                }
+
+                // Tailless bare bullet ending -> add warm helpful invitation matching register
+                $endsColdBullet = (bool) preg_match('/^(?:[-•*]|\d+\.)\s+/u', $lastLine);
+                $hasWarmClosing = (bool) preg_match('/(?:cần\s+(?:tôi|em|mình|chúng\s+tôi)\s+(?:tư\s+vấn|hỗ\s+trợ|giải\s+thích)|cứ\s+(?:nhắn|cho\s+(?:tôi|em|mình)|hỏi)|rất\s+vui\s+được|vui\s+lòng\s+(?:cho|nhắn|liên\s+hệ)|\?\s*$)/ui', $lastLine);
+                if ($endsColdBullet && ! $hasWarmClosing) {
+                    $closer = $this->buildFriendlyCloser($register);
+                    $candidate = rtrim($candidate)."\n\n".$closer;
+                }
+            }
+        }
+
         return trim($candidate) !== '' ? trim($candidate) : trim($reply);
     }
 
@@ -149,6 +178,26 @@ class StyleAndRegisterProcessor implements ReplyPostProcessorInterface
             'formal_peer' => 'Bạn dự kiến quy mô sử dụng và thời gian vận hành ban đầu khoảng bao lâu để tôi tư vấn phương án tối ưu nhất?',
             'casual' => 'Bạn dự kiến quy mô sử dụng và thời gian chạy ban đầu khoảng bao lâu để mình gợi ý gói tối ưu nhất nhé?',
             default => 'Anh/chị dự kiến quy mô sử dụng và thời gian vận hành ban đầu khoảng bao lâu để em tư vấn gói tối ưu nhất ạ?',
+        };
+    }
+
+    private function buildFriendlyOpener(string $register): string
+    {
+        return match ($register) {
+            'formal_corp' => 'Kính chào Quý khách, rất hân hạnh được hỗ trợ Quý khách! Dưới đây là thông tin chi tiết để Quý khách tham khảo:',
+            'formal_peer' => 'Chào bạn, rất vui được hỗ trợ bạn! Dưới đây là thông tin chi tiết để bạn tham khảo:',
+            'casual' => 'Chào bạn nha, mình gửi bạn thông tin chi tiết để tham khảo nhé:',
+            default => 'Dạ chào anh/chị, em xin gửi thông tin chi tiết để anh/chị tham khảo ạ:',
+        };
+    }
+
+    private function buildFriendlyCloser(string $register): string
+    {
+        return match ($register) {
+            'formal_corp' => 'Nếu Quý khách cần tìm hiểu kỹ hơn hoặc cần hỗ trợ thêm thông tin nào, xin vui lòng cho chúng tôi biết.',
+            'formal_peer' => 'Bạn cần tôi giải thích kỹ hơn hoặc hỗ trợ thêm thông tin nào cứ cho tôi biết!',
+            'casual' => 'Bạn cần mình tư vấn kỹ hơn hay hỗ trợ thêm điểm nào cứ nhắn mình nhé!',
+            default => 'Anh/chị cần em tư vấn kỹ hơn hoặc hỗ trợ thêm điểm nào cứ nhắn em nhé ạ!',
         };
     }
 }

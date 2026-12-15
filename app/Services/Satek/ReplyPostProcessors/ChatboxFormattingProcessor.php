@@ -23,6 +23,7 @@ class ChatboxFormattingProcessor implements ReplyPostProcessorInterface
         }
 
         $candidate = $this->unescapeLiteralNewlines($candidate);
+        $candidate = $this->stripRoboticMetaParentheticals($candidate);
         $candidate = $this->normalizeUnicodeSpacesAndNumbers($candidate, $ctx);
         $candidate = $this->splitPackedInlineBullets($candidate);
 
@@ -39,6 +40,27 @@ class ChatboxFormattingProcessor implements ReplyPostProcessorInterface
         $stripped = preg_replace('/\R{3,}/u', "\n\n", trim($stripped)) ?? trim($stripped);
 
         return $stripped !== '' ? $stripped : $reply;
+    }
+
+    /**
+     * Remove leaked AI meta-references such as "(được liệt kê trong kho kiến thức)" or "(theo tài liệu nguồn)"
+     * so customer-facing replies sound like a natural human consultant across any industry.
+     */
+    private function stripRoboticMetaParentheticals(string $text): string
+    {
+        $cleaned = preg_replace(
+            '/\s*\((?:được\s+)?(?:liệt\s+kê|nêu|ghi|trình\s+bày|đề\s+cập|có\s+sẵn|tham\s+khảo)\s+(?:trong|ở|tại)\s+(?:kho\s+kiến\s+thức|tài\s+liệu(?:\s+nguồn)?|trang\s+web|hệ\s+thống|Q&A|bảng\s+giá)[^)\r\n]{0,40}\)/ui',
+            '',
+            $text
+        ) ?? $text;
+
+        $cleaned = preg_replace(
+            '/\s*\((?:theo|từ|xem\s+trong)\s+(?:kho\s+kiến\s+thức|tài\s+liệu(?:\s+nguồn)?|hệ\s+thống\s+KB|qna_list|knowledge_base)[^)\r\n]{0,30}\)/ui',
+            '',
+            $cleaned
+        ) ?? $cleaned;
+
+        return trim((string) preg_replace('/[ \t]+([.,;:!?])/u', '$1', $cleaned));
     }
 
     private function unescapeLiteralNewlines(string $text): string

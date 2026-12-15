@@ -2618,5 +2618,26 @@ EOT;
         $this->assertGreaterThan(0.0, $text->scoreDocument('tuition fee scholarship', 'Học phí khóa học có hỗ trợ học bổng 30%.', 'Học phí'));
         $this->assertGreaterThan(0.0, $text->scoreDocument('book a test drive for ev', 'Đăng ký lái thử xe điện tại showroom cuối tuần.', 'Lái thử'));
         $this->assertGreaterThan(0.0, $text->scoreDocument('hsd va mua sll o tphcm', 'Hạn sử dụng 24 tháng, giao số lượng lớn tại Hồ Chí Minh.', 'Chính sách'));
+
+        // 6. Friendly style warm head+tail guard & robotic meta-KB parenthetical stripping (multi-tenant: Web & Dental)
+        $formatter = app(\App\Services\Satek\ReplyPostProcessors\ChatboxFormattingProcessor::class);
+        $coldRobotDump = "- **Niềng răng mắc cài:** 28.000.000đ (được liệt kê trong kho kiến thức).\n- **Bọc răng sứ Zirconia:** 4.500.000đ/răng (được liệt kê trong trang web).";
+        $cleanedDump = $formatter->process($coldRobotDump, $ctx);
+        $this->assertStringNotContainsString('kho kiến thức', $cleanedDump);
+        $this->assertStringNotContainsString('trong trang web', $cleanedDump);
+
+        $friendlySys = "# VAI TRÒ\nTư vấn viên Nha khoa SmileCare\n# PHONG CÁCH GIAO TIẾP\n- Cách xưng hô: Tôi/ Bạn (Trang Trọng, tiêu chuẩn)\n- Phong cách trả lời: Thân thiện, nhiệt tình\n# KHO KIẾN THỨC NGUỒN\n<knowledge_base>\n<file name=\"dich_vu.txt\">Niềng răng và bọc răng sứ.</file>\n</knowledge_base>";
+        $friendlyCtx = $guard->analyze([
+            'model' => 'default',
+            'response_format' => $this->satekResponseFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $friendlySys],
+                ['role' => 'user', 'content' => 'có những dịch vụ gì thế'],
+            ],
+        ]);
+        $warmed = $guard->enforceStyleAndRegisterPostGuard($cleanedDump, $friendlyCtx);
+        $this->assertStringStartsWith('Chào bạn, rất vui được hỗ trợ bạn!', $warmed);
+        $this->assertStringContainsString('Bạn cần tôi giải thích kỹ hơn', $warmed);
+        $this->assertStringNotContainsString('nhé', $warmed);
     }
 }

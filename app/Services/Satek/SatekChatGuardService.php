@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\Cache;
 class SatekChatGuardService
 {
     /** Bump whenever chunking/RAG/cache logic changes so stale FAQ cache rows auto-invalidate without manual truncate */
-    private const KB_HASH_ALGO_VERSION = 'v15';
+    private const KB_HASH_ALGO_VERSION = 'v16';
 
     private readonly ChatboxFormattingProcessor $formattingProcessor;
 
@@ -537,10 +537,12 @@ class SatekChatGuardService
         }
         $rules[] = $recallRule;
 
-        $cliBaitNote = $responseStyle === 'consultative'
-            ? ' Khi tài liệu đã có dữ liệu, trình bày thẳng & đủ ngay lượt này — CẤM hỏi mồi sáo rỗng kiểu "muốn biết chi tiết?", nhưng ĐƯỢC PHÉP kết bằng 1 câu hỏi chẩn đoán nhu cầu thật (quy mô, thời gian vận hành, tính năng).'
-            : ' Khi tài liệu đã có dữ liệu, trình bày thẳng & đủ ngay lượt này — CẤM hỏi mồi kiểu "muốn biết chi tiết?", "quan tâm gói nào?".';
-        $rules[] = '- CHỐNG BỊA ĐẶT & LUẬT CỨNG ZERO CLIFFHANGER: Chỉ nêu giá, %, thông số và URL nguyên văn trong `<knowledge_base>` / `<qna_list>` (không tự bịa URL .html hay ghép nhầm % sang gói khác); nêu luôn đơn giá gốc khi tính tổng năm; dùng dấu chấm chuẩn VN cho tiền tệ (`7.900.000đ`, `299.000đ`); TUYỆT ĐỐI KHÔNG hỏi ngược khách mô tả sản phẩm của công ty.'.$cliBaitNote.' Chữ `k`/`ko` cuối câu nghĩa là "không".';
+        $cliBaitNote = match ($responseStyle) {
+            'consultative' => ' Khi tài liệu đã có dữ liệu, trình bày thẳng & đủ ngay lượt này — CẤM hỏi mồi sáo rỗng kiểu "muốn biết chi tiết?", nhưng ĐƯỢC PHÉP kết bằng 1 câu hỏi chẩn đoán nhu cầu thật (quy mô, thời gian vận hành, tính năng).',
+            'friendly' => ' Khi tài liệu đã có dữ liệu, trình bày đủ ngay lượt này — KHÔNG giấu thông tin để hỏi mồi, nhưng LUÔN giữ câu mở lời và câu kết hỗ trợ ấm áp, thân thiện.',
+            default => ' Khi tài liệu đã có dữ liệu, trình bày thẳng & đủ ngay lượt này — CẤM hỏi mồi kiểu "muốn biết chi tiết?", "quan tâm gói nào?".',
+        };
+        $rules[] = '- CHỐNG BỊA ĐẶT & LUẬT CỨNG ZERO CLIFFHANGER: Chỉ nêu giá, %, thông số và URL nguyên văn trong `<knowledge_base>` / `<qna_list>` (không tự bịa URL .html hay ghép nhầm % sang gói khác); nêu luôn đơn giá gốc khi tính tổng năm; dùng dấu chấm chuẩn VN cho tiền tệ (`7.900.000đ`, `299.000đ`); TUYỆT ĐỐI KHÔNG hỏi ngược khách mô tả sản phẩm của công ty và TUYỆT ĐỐI KHÔNG viết các câu máy móc lộ kho dữ liệu như "(được liệt kê trong kho kiến thức)" hay "(theo tài liệu nguồn)".'.$cliBaitNote.' Chữ `k`/`ko` cuối câu nghĩa là "không".';
 
         if (config('cloudflare.text_only_media_guard', true)) {
             $mediaRule = '- KÊNH CHAT CHỈ HỖ TRỢ VĂN BẢN (TEXT-ONLY): Không gửi/nhận ảnh hay tệp, không chèn `![...](...)`; mời khách mô tả bằng chữ hoặc liên hệ qua kênh có trong tài liệu.';
@@ -573,7 +575,7 @@ class SatekChatGuardService
             'direct' => 'PHONG CÁCH TRỰC DIỆN (Zero Fluff): Bỏ toàn bộ lời chào/câu rào trước sau. Vào thẳng đáp án/số liệu ở ngay 5 chữ đầu tiên; ưu tiên tối đa 1-2 câu hoặc 2-3 gạch đầu dòng ngắn gọn nhất có thể (dưới ~320 ký tự; nếu danh sách ưu đãi nhiều mục chỉ nêu tối đa 3-4 ý cốt lõi). QUY TẮC ƯU TIÊN CHO TRỰC DIỆN: Cắt bỏ câu hỏi mời/xã giao ở cuối ngay cả khi Hướng dẫn cụ thể có ghi "kết bằng câu hỏi", CHỈ hỏi khi thực sự thiếu thông tin để báo giá.',
             'consultative' => 'PHONG CÁCH TƯ VẤN CHUYÊN SÂU: Tạm nới giới hạn "1-2 câu" (nếu FE đang chọn Ngắn). BẮT BUỘC trình bày tách dòng bằng gạch đầu dòng `- ` riêng từng dòng (TUYỆT ĐỐI CẤM dồn nhiều `- **...**` trên cùng 1 dòng hay 1 đoạn văn đặc > 4 dòng): (1) So sánh kỹ thuật/tính năng + quy đổi tổng chi phí 12 tháng/năm (nhân đơn giá tháng × 12 so với gói trọn gói 1 lần nếu tài liệu có); (2) Nêu rõ tình huống nào nên chọn gói nào (gợi ý đủ các phân khúc ngân sách nếu tài liệu có); (3) ƯU TIÊN CAO NHẤT Ở CUỐI CÂU: Kết bằng ĐÚNG 1 câu hỏi chẩn đoán nhu cầu thật (quy mô, thời gian vận hành, tích hợp) — KHÔNG kết bằng lời xin Họ tên + SĐT ở lượt tư vấn đầu khi chưa chẩn đoán xong.',
             'professional' => 'PHONG CÁCH CHUYÊN NGHIỆP, SÚC TÍCH (BLUF): Câu đầu chốt ngay kết luận/đề xuất chính theo ngữ cảnh khách; trình bày tối đa 3-4 gạch đầu dòng `- ` ngắn gọn (in đậm giá/thông số/URL quan trọng để liếc 3 giây nắm ý); văn phong chuẩn mực, sắc gọn, không sến hay lan man.',
-            default => 'PHONG CÁCH THÂN THIỆN, NHIỆT TÌNH: Mở lời ấm áp, thể hiện sự đồng cảm ngắn gọn với nhu cầu khách, giải thích dễ hiểu gần gũi (tránh giọng khô như văn bản hành chính), kết gợi mở hỗ trợ nhẹ nhàng (tối đa 1 emoji tinh tế hoặc không emoji).',
+            default => 'PHONG CÁCH THÂN THIỆN, NHIỆT TÌNH: BẮT BUỘC có ĐẦU và ĐUÔI tự nhiên, ấm áp — TUYỆT ĐỐI CẤM mở đầu cộc lốc bằng gạch đầu dòng trần `- ` và CẤM kết cụt ngay sau dòng liệt kê cuối! Luôn gồm: (1) 1 câu mở lời thân thiện, gần gũi đúng xưng hô trước khi nêu danh sách, (2) nội dung chính rõ ràng dễ hiểu (không giọng khô cứng, không ghi "(được liệt kê trong kho kiến thức)"), và (3) 1 câu kết nhiệt tình gợi mở hỗ trợ thêm (tối đa 1 emoji tinh tế hoặc không emoji).',
         };
 
         $lengthNote = ($responseStyle !== 'consultative' && $responseLength === '2')
