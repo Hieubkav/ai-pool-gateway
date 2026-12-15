@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\Cache;
 class SatekChatGuardService
 {
     /** Bump whenever chunking/RAG/cache logic changes so stale FAQ cache rows auto-invalidate without manual truncate */
-    private const KB_HASH_ALGO_VERSION = 'v14';
+    private const KB_HASH_ALGO_VERSION = 'v15';
 
     private readonly ChatboxFormattingProcessor $formattingProcessor;
 

@@ -215,6 +215,7 @@ class VietnameseTextHelper
                 if (! str_contains($phrase, ' ')) {
                     $weights[$phrase] = max($weights[$phrase] ?? 0.0, 0.55);
                 } else {
+                    $weights[$phrase] = max($weights[$phrase] ?? 0.0, 0.75);
                     foreach (explode(' ', $phrase) as $sub) {
                         $weights[$sub] = max($weights[$sub] ?? 0.0, 0.4);
                     }
