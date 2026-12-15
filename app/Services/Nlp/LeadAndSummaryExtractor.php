@@ -926,6 +926,9 @@ class LeadAndSummaryExtractor
                     $next = trim($next, " \t\n\r\0\x0B,;:").', '.$newIndustry;
                     $appliedIndustryUpdate = true;
                 }
+                if (! str_contains(mb_strtolower($newIndustry, 'UTF-8'), 'mỹ phẩm')) {
+                    $next = (string) preg_replace('/(?:^|,\s*)(?:mỹ\s+phẩm|bất\s+động\s+sản|thời\s+trang|nội\s+thất|du\s+lịch|thực\s+phẩm|xây\s+dựng|giáo\s+dục)(?=\s*[,;]|$)/ui', '', $next);
+                }
             }
 
             if ($isSpecSeg && $newPackage !== null) {

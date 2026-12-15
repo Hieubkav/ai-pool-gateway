@@ -1702,5 +1702,23 @@ EOT;
         $this->assertStringContainsString('**Lĩnh vực website:** Thiết kế web cho **phòng khám nha khoa**', $inlineReply);
         $this->assertStringContainsString('**Quy mô giao diện:** Dự kiến thiết kế **12 trang nội dung**', $inlineReply);
         $this->assertStringContainsString('**Yêu cầu hóa đơn:** Có hỗ trợ **xuất hóa đơn đỏ VAT** đầy đủ', $inlineReply);
+
+        // Negated bilingual ("Tiếng Việt (không đa ngôn ngữ)") never misclassified as "song ngữ"
+        $negBody = [
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'name' => 'Thảo Nguyên',
+                        'phone' => '0939112233',
+                        'summary' => $merged,
+                        'reply' => "- **Số trang:** 12 trang nội dung\n- **Ngôn ngữ:** Tiếng Việt (không đa ngôn ngữ)",
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ];
+        $fixedNeg = json_decode((string) ($guard->postProcessResponseBody($negBody, $ctxInline)['choices'][0]['message']['content'] ?? ''), true);
+        $negReply = (string) ($fixedNeg['reply'] ?? '');
+        $this->assertStringContainsString('Website chỉ dùng **tiếng Việt** (không làm đa ngôn ngữ)', $negReply);
+        $this->assertStringNotContainsString('song ngữ', mb_strtolower($negReply, 'UTF-8'));
     }
 }

@@ -756,13 +756,13 @@ class SatekChatGuardService
         $upgradedCount = 0;
 
         // Pre-pass: explode single-line comma-separated robotic key-value dumps ("**Ngành**: X, **số trang**: 12, **VAT**: có.") onto distinct bullets
-        $inlineKeyPattern = '(?:Tên|Họ tên|Tên khách hàng|SĐT|Số điện thoại|Điện thoại|Ngành|Ngành nghề|Lĩnh vực|Số trang|Màu(?:\s+sắc|\s+ưa\s+thích|\s+chủ\s+đạo|\s+website)?|Ngôn ngữ|Hóa đơn|Hoá đơn|VAT|Ngân sách|Gói(?:\s+dịch\s+vụ)?)';
+        $inlineKeyPattern = '(?:Tên|Họ tên|Tên khách hàng|SĐT|Số điện thoại|Điện thoại|Ngành|Ngành nghề|Lĩnh vực|Số trang|Màu(?:\s+sắc|\s+ưa\s+thích|\s+web(?:\s+ưa\s+thích)?|\s+chủ\s+đạo|\s+website)?|Ngôn ngữ|Hóa đơn|Hoá đơn|VAT|Ngân sách|Gói(?:\s+dịch\s+vụ)?)';
         $preLines = preg_split('/\R/u', $reply) ?: [$reply];
         $explodedLines = [];
         foreach ($preLines as $preLine) {
             if (preg_match_all('/(?:\*{1,2})?'.$inlineKeyPattern.'(?:\*{1,2})?\s*:/ui', $preLine, $km) >= 2) {
                 $split = preg_replace(
-                    '/[,;]\s*(?=(?:\*{1,2})?'.$inlineKeyPattern.'(?:\*{1,2})?\s*:)/ui',
+                    '/[.,;]\s*(?=(?:\*{1,2})?'.$inlineKeyPattern.'(?:\*{1,2})?\s*:)/ui',
                     "\n- ",
                     $preLine
                 ) ?? $preLine;
@@ -798,18 +798,22 @@ class SatekChatGuardService
                 $rewritten = $prefix.'**Số điện thoại liên hệ:** Số **'.$valClean.'**';
             } elseif (in_array($labelAscii, ['nganh', 'linh vuc', 'nganh nghe'], true) && $wordCount <= 6 && ! preg_match('/(?:thiết\s+kế|website|web\b)/ui', $valClean)) {
                 $rewritten = $prefix.'**Lĩnh vực website:** Thiết kế web cho **'.$valClean.'**';
-            } elseif ($labelAscii === 'so trang' && preg_match('/^(\d+)(?:\s*trang)?$/ui', $valClean, $pm)) {
+            } elseif ($labelAscii === 'so trang' && preg_match('/^(\d+)(?:\s*trang(?:\s+nội\s+dung)?)?$/ui', $valClean, $pm)) {
                 $rewritten = $prefix.'**Quy mô giao diện:** Dự kiến thiết kế **'.$pm[1].' trang nội dung**';
-            } elseif (in_array($labelAscii, ['mau sac', 'mau', 'mau ua thich', 'mau chu dao', 'mau website'], true) && $wordCount <= 4) {
+            } elseif (in_array($labelAscii, ['mau sac', 'mau', 'mau ua thich', 'mau web ua thich', 'mau chu dao', 'mau website'], true) && $wordCount <= 4) {
                 $colorVal = preg_replace('/^màu\s+/ui', '', $valClean) ?? $valClean;
                 $rewritten = $prefix.'**Tông màu giao diện:** Thiết kế theo **tông màu '.$colorVal.'**';
-            } elseif ($labelAscii === 'ngon ngu' && $wordCount <= 6 && ! preg_match('/(?:website|hiển\s+thị|hỗ\s+trợ)/ui', $valClean)) {
-                if (preg_match('/chỉ\s+tiếng\s+việt/ui', $valClean)) {
-                    $rewritten = $prefix.'**Ngôn ngữ hiển thị:** Website chỉ dùng **tiếng Việt** (đã bỏ đa ngôn ngữ)';
-                } elseif (preg_match('/(?:anh[\s\-–]+việt|việt[\s\-–]+anh|song\s+ngữ|đa\s+ngôn\s+ngữ)/ui', $valClean)) {
-                    $rewritten = $prefix.'**Ngôn ngữ hiển thị:** Website hỗ trợ **song ngữ '.$valClean.'**';
-                } else {
-                    $rewritten = $prefix.'**Ngôn ngữ hiển thị:** Website sử dụng **'.$valClean.'**';
+            } elseif (in_array($labelAscii, ['ngon ngu', 'ngon ngu hien thi'], true) && $wordCount <= 12) {
+                if (preg_match('/(?:chỉ\s+tiếng\s+việt|(?:không|bỏ(?:\s+phần)?)\s+(?:làm\s+)?đa\s+ngôn\s+ngữ)/ui', $valClean)) {
+                    $rewritten = $prefix.'**Ngôn ngữ hiển thị:** Website chỉ dùng **tiếng Việt** (không làm đa ngôn ngữ)';
+                } elseif (! preg_match('/(?:website|hiển\s+thị|hỗ\s+trợ)/ui', $valClean)) {
+                    if (preg_match('/(?:anh[\s\-–]+việt|việt[\s\-–]+anh|song\s+ngữ|đa\s+ngôn\s+ngữ)/ui', $valClean)) {
+                        $rewritten = $prefix.'**Ngôn ngữ hiển thị:** Website hỗ trợ **song ngữ '.$valClean.'**';
+                    } else {
+                        $rewritten = $prefix.'**Ngôn ngữ hiển thị:** Website sử dụng **'.$valClean.'**';
+                    }
+                } elseif (preg_match('/song\s+ngữ.{0,20}\((?:không|chỉ).*đa\s+ngôn\s+ngữ\)/ui', $valClean)) {
+                    $rewritten = $prefix.'**Ngôn ngữ hiển thị:** Website chỉ dùng **tiếng Việt** (không làm đa ngôn ngữ)';
                 }
             } elseif (in_array($labelAscii, ['hoa don', 'xuat hoa don', 'vat'], true) && $wordCount <= 14 && ! preg_match('/^(?:có\s+hỗ\s+trợ|không\s+xuất)/ui', $valClean)) {
                 if (preg_match('/^(?:không|no)\b/ui', $valClean)) {
