@@ -586,7 +586,7 @@ class LeadAndSummaryExtractor
             || preg_match('/^Trước đó không có thông tin/ui', $segment)
             || preg_match('/(?:không\s+có\s+thông\s+tin\s+về.{1,60}trong\s+cuộc\s+trò\s+chuyện\s+trước|hiện\s+(?:tôi\s+)?chưa\s+có\s+thông\s+tin)/ui', $segment)
             || preg_match('/(?:màu\s+sắc\s+cá\s+nhân|câu\s+hỏi).{0,30}không\s+liên\s+quan\s+đến\s+(?:sản\s+phẩm|dịch\s+vụ)/ui', $segment)
-            || preg_match('/(?:out\s+of\s+scope|unrelated\s+to\s+satek|personal\s+color\s+preference|ngoài\s+phạm\s+vi(?:\s+hỗ\s+trợ)?|câu\s+hỏi\s+cá\s+nhân|off[\-\s]?topic|từ\s+chối\s+và\s+chuyển\s+hướng|chuyện\s+cười|thời\s+tiết|phở\s+bò|bún\s+chả|mèo\s+hay\s+chó)/ui', $segment)
+            || preg_match('/(?:out\s+of\s+scope|unrelated\s+to\s+[a-z0-9_\-\s]{2,24}|personal\s+color\s+preference|ngoài\s+phạm\s+vi(?:\s+hỗ\s+trợ)?|câu\s+hỏi\s+cá\s+nhân|off[\-\s]?topic|từ\s+chối\s+và\s+chuyển\s+hướng|chuyện\s+cười|thời\s+tiết|phở\s+bò|bún\s+chả|mèo\s+hay\s+chó)/ui', $segment)
             || preg_match('/^(?:Alo+|Chào hỏi khách hàng|Cảm ơn \/ Kết thúc trao đổi|Ghi nhận thông tin liên hệ)$/ui', $segment)) {
             return true;
         }
@@ -842,7 +842,7 @@ class LeadAndSummaryExtractor
         }
 
         return (bool) preg_match(
-            '/(?:thích\s+(?:web(?:site)?\s+)?màu|tông\s+màu|màu\s+(?:đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu|biển|navy|coban))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be)|ngân\s+sách\s+[\d.,]+|(?:web(?:site)?|shop)\s+(?:bán\s+|cho\s+|về\s+)?(?:mỹ\s+phẩm|nha\s+khoa|bất\s+động\s+sản|bđs|thời\s+trang|nội\s+thất|du\s+lịch|y\s+tế|phòng\s+khám|thực\s+phẩm|xây\s+dựng|spa|thẩm\s+mỹ|nhà\s+hàng|f&b|giáo\s+dục|bán\s+hàng|giới\s+thiệu|tmđt|thương\s+mại\s+điện\s+tử)|(?:chọn|chốt|đổi\s+sang|nâng\s+lên)\s+(?:gói\s+)?(?:Web\s*Tặng|Landing\s*Page|Website\s*Giới\s*Thiệu|Web\s*[0-3]|Business\s*[1-4]|VPS|Email\s*Start)|\d+\s*(?:trang|nhân\s+viên|tài\s+khoản|user)|(?:xuất|không(?:\s+cần)?)\s+(?:hóa\s+đơn\s+)?VAT|đa\s+ngôn\s+ngữ|chỉ\s+tiếng\s+Việt)/ui',
+            '/(?:thích\s+(?:web(?:site)?\s+)?màu|tông\s+màu|màu\s+(?:đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu|biển|navy|coban))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be)|ngân\s+sách\s+[\d.,]+|(?:web(?:site)?|shop|dự\s+án|ngành|lĩnh\s+vực)\s+(?:bán\s+|cho\s+|về\s+)?(?:mỹ\s+phẩm|nha\s+khoa|bất\s+động\s+sản|bđs|thời\s+trang|nội\s+thất|du\s+lịch|y\s+tế|phòng\s+khám|thực\s+phẩm|xây\s+dựng|spa|thẩm\s+mỹ|nhà\s+hàng|f&b|giáo\s+dục|bán\s+hàng|giới\s+thiệu|tmđt|thương\s+mại\s+điện\s+tử)|(?:chọn|chốt|đổi\s+(?:sang|lên)|nâng\s+(?:lên|sang))\s+(?:gói\s+[\p{L}\p{N}]{2,}|[A-Za-z]{2,12}\s*\d{1,3}\b)|\d+\s*(?:trang|nhân\s+viên|tài\s+khoản|user)|(?:xuất|không(?:\s+cần)?)\s+(?:hóa\s+đơn\s+)?VAT|đa\s+ngôn\s+ngữ|chỉ\s+tiếng\s+Việt)/ui',
             $text
         );
     }
@@ -890,12 +890,16 @@ class LeadAndSummaryExtractor
             $newIndustry = trim($cim[1]);
         }
 
-        $packageChoicePattern = '/(?:chọn|chốt|đổi\s+(?:sang|lên)|nâng\s+(?:lên|sang)|chuyển\s+(?:sang|qua)|lấy)\s*:?\s*(?:gói\s+)?((?:Web\s*Tặng(?:\s*0đ)?|Landing\s*Page|Website\s*Giới\s*Thiệu|Web\s*[0-3]|Business\s*[1-4]|VPS\s*(?:Premium(?:\s*Gold)?|SSD\s*Platinum)?\s*\d*|Email\s*Start\s*\d*|Dedicated\s*Server))/ui';
+        // Industry-agnostic package choice capture: matches any tenant package after "chốt/chọn/đổi sang gói <Name>" or alphanumeric SKU ("chốt Web2", "chọn Pro1")
+        $packageChoicePattern = '/(?:chọn|chốt|đổi\s+(?:sang|lên)|nâng\s+(?:lên|sang)|chuyển\s+(?:sang|qua)|lấy)\s*:?\s*(?:gói\s+([\p{L}\p{N}][\p{L}\p{N}\s\-\/]{1,34}?)|([A-Za-z]{2,12}\s*\d{1,3}))(?=\s*(?:[,.;|!?]|với\b|giá\b|cho\b|nhé\b|nha\b|ạ\b|đi\b|luôn\b|nhưng\b|thôi\b|vì\b|nhờ\b|$))/ui';
         $isPackageComparisonQuestion = $latestUserMessage !== ''
             && (bool) preg_match('/(?:nên\s+(?:chọn|dùng|lấy)|so\s+sánh|\bhay\b|\bhoặc\b).*\?/ui', $latestUserMessage);
         $newPackage = null;
         if (! $isPackageComparisonQuestion && preg_match($packageChoicePattern, $updateSignal, $npm)) {
-            $newPackage = trim($npm[1]);
+            $candidatePkg = trim(($npm[1] ?? '') !== '' ? $npm[1] : ($npm[2] ?? ''));
+            if ($candidatePkg !== '' && ! preg_match('/^(?:nào|gì|rẻ\s+nhất|tốt\s+nhất|phù\s+hợp|cơ\s+bản|nâng\s+cao)$/ui', $candidatePkg)) {
+                $newPackage = $candidatePkg;
+            }
         }
 
         $pagePattern = '/\b(\d+)\s*trang\b/ui';
@@ -938,22 +942,36 @@ class LeadAndSummaryExtractor
                     $next = trim($next, " \t\n\r\0\x0B,;:").', '.$newIndustry;
                     $appliedIndustryUpdate = true;
                 }
-                if (! str_contains(mb_strtolower($newIndustry, 'UTF-8'), 'mỹ phẩm')) {
-                    $next = (string) preg_replace('/(?:^|,\s*)(?:mỹ\s+phẩm|bất\s+động\s+sản|thời\s+trang|nội\s+thất|du\s+lịch|thực\s+phẩm|xây\s+dựng|giáo\s+dục)(?=\s*[,;]|$)/ui', '', $next);
+                $newIndustryLower = mb_strtolower($newIndustry, 'UTF-8');
+                foreach (['mỹ phẩm', 'bất động sản', 'thời trang', 'nội thất', 'du lịch', 'thực phẩm', 'xây dựng', 'giáo dục'] as $oldInd) {
+                    if (! str_contains($newIndustryLower, $oldInd)) {
+                        $next = (string) preg_replace('/(?:^|,\s*)'.preg_quote($oldInd, '/').'(?=\s*[,;]|$)/ui', '', $next);
+                    }
                 }
             }
 
             if ($isSpecSeg && $newPackage !== null) {
                 $next = (string) preg_replace('/(?:,\s*)?hỏi\s+nên\s+(?:chọn|chốt)\s+gói\s+[^;|]+/ui', '', $next);
-                $barePackagePattern = '/\b(?:Web\s*Tặng(?:\s*0đ)?|Landing\s*Page|Website\s*Giới\s*Thiệu|Web\s*[0-3]|Business\s*[1-4])(?:\s+trọn\s+gói)?\b/ui';
+                $bareSkuPattern = '/\b[A-Za-z]{2,12}\s*\d{1,3}(?:\s+trọn\s+gói)?\b/ui';
+                $colonPackagePattern = '/(?:chọn|chốt)\s*:\s*([^,;|\r\n]{2,36}?(?:\s+trọn\s+gói)?)(?=\s*[,;|]|$)/ui';
                 if (preg_match($packageChoicePattern, $next, $opm)) {
-                    if (mb_strtolower($opm[1], 'UTF-8') !== mb_strtolower($newPackage, 'UTF-8')) {
+                    $oldPkg = trim(($opm[1] ?? '') !== '' ? $opm[1] : ($opm[2] ?? ''));
+                    if (mb_strtolower($oldPkg, 'UTF-8') !== mb_strtolower($newPackage, 'UTF-8')) {
                         $next = (string) preg_replace($packageChoicePattern, 'chốt gói '.$newPackage, $next);
                     }
                     $appliedPackageUpdate = true;
-                } elseif (preg_match($barePackagePattern, $next, $bpm)) {
+                }
+                if (preg_match($colonPackagePattern, $next, $cpm)) {
+                    $oldColonPkg = trim($cpm[1]);
+                    if (mb_strtolower($oldColonPkg, 'UTF-8') !== mb_strtolower($newPackage, 'UTF-8')
+                        && ! preg_match('/^(?:ngành|màu|ngân\s+sách|\d+\s*trang)/ui', $oldColonPkg)) {
+                        $next = (string) preg_replace($colonPackagePattern, 'chốt gói '.$newPackage, $next);
+                        $appliedPackageUpdate = true;
+                    }
+                }
+                if (! $appliedPackageUpdate && preg_match($bareSkuPattern, $next, $bpm)) {
                     if (mb_strtolower(trim($bpm[0]), 'UTF-8') !== mb_strtolower($newPackage, 'UTF-8')) {
-                        $next = (string) preg_replace($barePackagePattern, 'chốt gói '.$newPackage, $next, 1);
+                        $next = (string) preg_replace($bareSkuPattern, 'chốt gói '.$newPackage, $next, 1);
                     }
                     $appliedPackageUpdate = true;
                 } elseif ($idx === 0 && ! $appliedPackageUpdate && $latestUserMessage !== '' && preg_match($packageChoicePattern, $latestUserMessage)) {

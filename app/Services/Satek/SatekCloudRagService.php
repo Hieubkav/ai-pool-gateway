@@ -86,7 +86,7 @@ class SatekCloudRagService
         $originalTotalTokens = $this->estimateVietnameseTokens(mb_strlen($systemPrompt, 'UTF-8'));
 
         // Cache chunked index + IDF stats dynamically by exact content hash -> 1-byte edit invalidates immediately
-        $cacheKey = 'satek_cloud_rag:v7:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
+        $cacheKey = 'satek_cloud_rag:v8:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
         $index = Cache::remember($cacheKey, 3600, function () use ($ctx, $systemPrompt): array {
             $parsed = is_array($ctx['parsed'] ?? null)
                 ? $ctx['parsed']
@@ -460,12 +460,13 @@ class SatekCloudRagService
             $rareTerms = $this->extractRareQueryTerms($query, $idf, $vocab, max((int) $index['doc_count'], 1));
         }
         $mustCoverTerms = array_values(array_unique(array_merge($titleOwnerTerms, $rareTerms)));
-        // Put explicit alphanumeric SKU/plan codes (web2, vps1, business2...) ahead of generic query words so comparisons never drop one SKU
-        if (preg_match_all('/\b(?:web\s*\d+|vps\s*\d+|business\s*\d+|email\s*start\s*\d+)\b/ui', $primaryUserQuery.' '.$query, $skuMatches)) {
+        // Industry-agnostic alphanumeric SKU/plan code detection (e.g. Web2, Pro3, VIP1, Business2, Plan4...) validated against tenant corpus
+        if (preg_match_all('/\b([a-z]{2,14}\s*\d{1,3})\b/ui', $primaryUserQuery.' '.$query, $skuMatches)) {
             $skuTokens = [];
-            foreach ($skuMatches[0] as $sku) {
+            $vocabSet = array_flip($vocab);
+            foreach ($skuMatches[1] as $sku) {
                 $normSku = strtolower((string) preg_replace('/\s+/', '', $sku));
-                if ($normSku !== '') {
+                if ($normSku !== '' && (isset($vocabSet[$normSku]) || isset($idf[$normSku]))) {
                     $skuTokens[] = $normSku;
                 }
             }
@@ -667,7 +668,7 @@ class SatekCloudRagService
 
             $bestForTerm = null;
             $bestScore = -1.0;
-            $isSkuTerm = (bool) preg_match('/^(?:web\d+|vps\d+|business\d+|emailstart\d+)$/i', $term);
+            $isSkuTerm = (bool) preg_match('/^[a-z]{2,14}\d{1,3}$/i', $term);
             foreach ($activeChunks as $idx => $chunk) {
                 $inTitle = isset($chunkTitleTokenSets[$idx][$term]);
                 $inBody = isset($chunkTokenSets[$idx][$term]);
@@ -675,9 +676,9 @@ class SatekCloudRagService
                     continue;
                 }
                 $score = ($rrfScores[$idx] ?? 0.0) * 100.0 + ($sparseRawScores[$idx] ?? 0.0) + ($inTitle ? 10.0 : 0.0);
-                // Prefer substantive pricing/spec chunks over intro paragraphs or 1-line banners (e.g. Web2=5GB / Web3=7GB over "1 GB - 7 GB" intro)
-                if ($isSkuTerm && preg_match('/\b'.preg_quote($term, '/').'\b[^\r\n]{0,120}(?:\d+[.,]\d{3}\s*đ|\d+\s*(?:GB|TB|vCPU|RAM))/iu', $chunk['content'])) {
-                    $score += 12.0;
+                // Industry-agnostic: prefer chunks containing concrete price/spec definitions for the SKU over intro summaries
+                if ($isSkuTerm && preg_match('/\b'.preg_quote($term, '/').'\b[^\r\n]{0,120}(?:\d+[.,]\d{3}\s*đ|\d+\s*(?:triệu|tr|k|usd|\$)|:\s*\d)/iu', $chunk['content'])) {
+                    $score += 14.0;
                 }
                 if (mb_strlen($chunk['content'], 'UTF-8') < 220) {
                     $score *= 0.35;

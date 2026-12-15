@@ -2122,7 +2122,7 @@ EOT;
         $this->assertGreaterThanOrEqual(3, count(preg_split('/\R/u', $polishedConsult) ?: []));
         $this->assertStringContainsString('?', $polishedConsult);
 
-        // E8 (C79) + E9 (C23/C27/C79): Thin-space currency & phone normalization, no duplicate "tổng hợp lại" intro, no "only", no sample-browsing in summary, rental label fixed
+        // E8 (C79) + E9 (C23/C27/C79): Thin-space currency & phone normalization, no duplicate "tổng hợp lại" intro, no "only", no sample-browsing in summary, KB-driven rental label fix
         $c79Ctx = $guard->analyze([
             'messages' => [
                 ['role' => 'system', 'content' => $sim->buildSatekSystemPrompt([
@@ -2131,6 +2131,9 @@ EOT;
                     'knownName' => 'Thảo Nguyên',
                     'knownPhone' => '0939112233',
                     'previousSummary' => $pinned.' | Tham khảo mẫu giao diện bất động sản',
+                    'kbFiles' => [
+                        ['name' => 'pricing.txt', 'content' => 'Gói Web2: 299.000đ / tháng, Hosting 5 GB.'],
+                    ],
                 ])],
                 ['role' => 'user', 'content' => 'Tóm tắt giúp tôi toàn bộ thông tin cá nhân và yêu cầu cuối cùng tôi đã chốt nãy giờ.'],
             ],

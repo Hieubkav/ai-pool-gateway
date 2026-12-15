@@ -90,7 +90,7 @@ class MemoryRecallUxProcessor implements ReplyPostProcessorInterface
             return $reply;
         }
 
-        $botRefusedOrForgot = (bool) preg_match('/(?:chưa\s+có\s+thông\s+tin|chưa\s+cung\s+cấp|không\s+có\s+thông\s+tin|hiện\s+tại.*(?:chưa|không)\s+(?:lưu|biết)|không\s+thể\s+(?:trả\s+lời|hỗ\s+trợ|xác\s+nhận)|câu\s+hỏi\s+cá\s+nhân|ngoài\s+phạm\s+vi|chỉ\s+hỗ\s+trợ\s+(?:các\s+)?(?:câu\s+hỏi|vấn\s+đề).*Satek|không\s+liên\s+quan|don\'t\s+have\s+your|only\s+assist\s+with\s+Satek)/ui', $reply);
+        $botRefusedOrForgot = (bool) preg_match('/(?:chưa\s+có\s+thông\s+tin|chưa\s+cung\s+cấp|không\s+có\s+thông\s+tin|hiện\s+tại.*(?:chưa|không)\s+(?:lưu|biết)|không\s+thể\s+(?:trả\s+lời|hỗ\s+trợ|xác\s+nhận)|câu\s+hỏi\s+cá\s+nhân|ngoài\s+phạm\s+vi|chỉ\s+hỗ\s+trợ\s+(?:các\s+)?(?:câu\s+hỏi|vấn\s+đề|sản\s+phẩm|dịch\s+vụ)|không\s+liên\s+quan|don\'t\s+have\s+your|only\s+assist\s+with\b)/ui', $reply);
         $plainRememberedColor = $rememberedColor !== null ? trim((string) preg_replace('/^màu\s+/ui', '', $rememberedColor)) : '';
         $botWrongColor = $hasColorRecall
             && $plainRememberedColor !== ''
@@ -194,8 +194,22 @@ class MemoryRecallUxProcessor implements ReplyPostProcessorInterface
 
         // Clean stray English "only" in Vietnamese language specs ("tiếng Việt only" -> "chỉ tiếng Việt")
         $reply = preg_replace('/(\*{0,2}tiếng\s+Việt\*{0,2})\s+only\b/ui', 'chỉ $1 (không làm đa ngôn ngữ)', $reply) ?? $reply;
-        // Fix mislabeled monthly rental packages ("Web2 (thiết kế trọn gói)" -> "Web2 (thuê theo tháng)")
-        $reply = preg_replace('/(\*{0,2}Web\s*[0-3]\*{0,2})\s*\(\s*thiết\s+kế\s+trọn\s+gói\s*\)/ui', '$1 (thuê theo tháng)', $reply) ?? $reply;
+        // Industry-agnostic: if any package is labeled "(thiết kế trọn gói)" in reply but tenant's KB lists it with "/ tháng" pricing, correct label to "(thuê theo tháng)"
+        $kbText = (string) ($parsed['system_prompt'] ?? '');
+        if ($kbText !== '' && preg_match('/\(\s*thiết\s+kế\s+trọn\s+gói\s*\)/ui', $reply)) {
+            $reply = preg_replace_callback(
+                '/(\*{0,2}([A-Za-zÀ-ỹ][A-Za-z0-9À-ỹ\s\-]{1,24}?)\*{0,2})\s*\(\s*thiết\s+kế\s+trọn\s+gói\s*\)/ui',
+                static function (array $m) use ($kbText): string {
+                    $pkgName = trim($m[2]);
+                    if ($pkgName !== '' && preg_match('/\b'.preg_quote($pkgName, '/').'\b[^\r\n]{0,90}\/\s*tháng/ui', $kbText)) {
+                        return $m[1].' (thuê theo tháng)';
+                    }
+
+                    return $m[0];
+                },
+                $reply
+            ) ?? $reply;
+        }
 
         // Pre-pass: explode single-line comma-separated robotic key-value dumps onto distinct bullets
         $inlineKeyPattern = '(?:Tên|Họ tên|Tên khách hàng|SĐT|Số điện thoại|Điện thoại|Ngành|Ngành nghề|Lĩnh vực|Số trang|Màu(?:\s+sắc|\s+ưa\s+thích|\s+web(?:\s+ưa\s+thích)?|\s+chủ\s+đạo|\s+website)?|Ngôn ngữ|Hóa đơn|Hoá đơn|VAT|Ngân sách|Gói(?:\s+dịch\s+vụ)?)';
@@ -338,9 +352,9 @@ class MemoryRecallUxProcessor implements ReplyPostProcessorInterface
             }
 
             $pkg = null;
-            if ($pinnedSpecs !== '' && preg_match('/chốt\s+gói\s+(Web\s*Tặng(?:\s*0đ)?|Landing\s*Page|Website\s*Giới\s*Thiệu|Web\s*[0-3]|Business\s*[1-4]|Email\s*Start\s*\d+|VPS\s*(?:Premium(?:\s*Gold)?|SSD\s*Platinum)?\s*\d*)/ui', $pinnedSpecs, $pm)) {
+            if ($pinnedSpecs !== '' && preg_match('/(?:chốt|chọn)\s+gói\s+([^,;|.\r\n]{2,40})/ui', $pinnedSpecs, $pm)) {
                 $pkg = trim($pm[1]);
-            } elseif ($pinnedSpecs !== '' && preg_match('/\b(Web\s*Tặng(?:\s*0đ)?|Landing\s*Page|Website\s*Giới\s*Thiệu|Web\s*[0-3]|Business\s*[1-4]|Email\s*Start\s*\d+|VPS\s*(?:Premium(?:\s*Gold)?|SSD\s*Platinum)?\s*\d*)\b/ui', $pinnedSpecs, $pm)) {
+            } elseif ($pinnedSpecs !== '' && preg_match('/\bgói\s+([A-Za-z0-9À-ỹ][A-Za-z0-9À-ỹ\s\-]{1,32}?)(?=\s*(?:[,.;|]|$))/ui', $pinnedSpecs, $pm)) {
                 $pkg = trim($pm[1]);
             }
             if ($pkg !== null && ! preg_match('/\b'.preg_quote($pkg, '/').'\b/ui', $result)) {

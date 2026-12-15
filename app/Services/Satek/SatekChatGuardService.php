@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\Cache;
 class SatekChatGuardService
 {
     /** Bump whenever chunking/RAG/cache logic changes so stale FAQ cache rows auto-invalidate without manual truncate */
-    private const KB_HASH_ALGO_VERSION = 'v8';
+    private const KB_HASH_ALGO_VERSION = 'v9';
 
     private readonly ChatboxFormattingProcessor $formattingProcessor;
 
@@ -515,9 +515,9 @@ class SatekChatGuardService
         }
 
         $isRecallTurn = $this->lead->isPureMemoryRecallMessage((string) ($ctx['latest_user_message'] ?? ''));
-        $recallRule = '- TRÍ NHỚ SỞ THÍCH & HỘI THOẠI (UX TRẢ LỜI RÕ NGỮ CẢNH): Nếu khách hỏi lại bất kỳ thông tin hay sở thích cá nhân nào đã nói trước đó (vd: "tôi thích màu gì", "ngân sách bao nhiêu", "chốt gói nào", "tôi có còn yêu cầu đa ngôn ngữ hay VAT không", "tóm tắt yêu cầu"), ĐÂY LÀ CÂU HỎI ĐỌC LẠI HỒ SƠ KHÁCH — TUYỆT ĐỐI KHÔNG từ chối kiểu "chỉ hỗ trợ Satek" và KHÔNG trả lời nhầm sang tính năng mặc định của gói! Phải đọc đúng `# THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT` và `# TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ` để trả lời chính xác yêu cầu cuối khách đã chốt.';
+        $recallRule = '- TRÍ NHỚ SỞ THÍCH & HỘI THOẠI (UX TRẢ LỜI RÕ NGỮ CẢNH): Nếu khách hỏi lại bất kỳ thông tin hay sở thích cá nhân nào đã nói trước đó (vd: "tôi thích màu gì", "ngân sách bao nhiêu", "chốt gói nào", "tôi có còn yêu cầu đa ngôn ngữ hay VAT không", "tóm tắt yêu cầu"), ĐÂY LÀ CÂU HỎI ĐỌC LẠI HỒ SƠ KHÁCH — TUYỆT ĐỐI KHÔNG từ chối kiểu "chỉ hỗ trợ sản phẩm/dịch vụ của công ty" và KHÔNG trả lời nhầm sang tính năng mặc định của gói! Phải đọc đúng `# THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT` và `# TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ` để trả lời chính xác yêu cầu cuối khách đã chốt.';
         if ($isRecallTurn) {
-            $recallRule .= ' NGOẠI LỆ QUAN TRỌNG VỀ UX: Được phép trình bày bằng gạch đầu dòng riêng từng ý đúng theo xưng hô "'.$botCap.' / '.$userCap.'" (kèm đầy đủ SĐT và tên gói đúng loại như Web2 là thuê theo tháng nếu khách nhờ tóm tắt). CẤM liệt kê mục "Tham khảo mẫu giao diện..." vào yêu cầu đã chốt, CẤM pha tiếng Anh ("only"), CẤM xuất nhãn cụt trên một dòng.';
+            $recallRule .= ' NGOẠI LỆ QUAN TRỌNG VỀ UX: Được phép trình bày bằng gạch đầu dòng riêng từng ý đúng theo xưng hô "'.$botCap.' / '.$userCap.'" (kèm đầy đủ SĐT và tên gói đúng hình thức trọn gói hay thuê theo tháng theo tài liệu nếu khách nhờ tóm tắt). CẤM liệt kê mục "Tham khảo mẫu..." vào yêu cầu đã chốt, CẤM pha tiếng Anh ("only"), CẤM xuất nhãn cụt trên một dòng.';
         }
         $rules[] = $recallRule;
 
@@ -555,7 +555,7 @@ class SatekChatGuardService
 
         $styleRule = match ($responseStyle) {
             'direct' => 'PHONG CÁCH TRỰC DIỆN (Zero Fluff): Bỏ toàn bộ lời chào/câu rào trước sau. Vào thẳng đáp án/số liệu ở ngay 5 chữ đầu tiên; ưu tiên tối đa 1-2 câu hoặc 2-3 gạch đầu dòng ngắn gọn nhất có thể (dưới ~320 ký tự; nếu danh sách ưu đãi nhiều mục chỉ nêu tối đa 3-4 ý cốt lõi). QUY TẮC ƯU TIÊN CHO TRỰC DIỆN: Cắt bỏ câu hỏi mời/xã giao ở cuối ngay cả khi Hướng dẫn cụ thể có ghi "kết bằng câu hỏi", CHỈ hỏi khi thực sự thiếu thông tin để báo giá.',
-            'consultative' => 'PHONG CÁCH TƯ VẤN CHUYÊN SÂU: Tạm nới giới hạn "1-2 câu" (nếu FE đang chọn Ngắn). BẮT BUỘC trình bày tách dòng bằng gạch đầu dòng `- ` riêng từng dòng (TUYỆT ĐỐI CẤM dồn nhiều `- **...**` trên cùng 1 dòng hay 1 đoạn văn đặc > 4 dòng): (1) So sánh kỹ thuật/tính năng + quy đổi tổng chi phí 12 tháng/năm (vd: 299.000đ/tháng = 3.588.000đ/năm vs trọn gói 1 lần); (2) Nêu rõ tình huống nào nên chọn gói nào (gợi ý cả gói trọn gói & thuê tháng nếu tài liệu có cả 2); (3) ƯU TIÊN CAO NHẤT Ở CUỐI CÂU: Kết bằng ĐÚNG 1 câu hỏi chẩn đoán nhu cầu thật (quy mô, thời gian vận hành, tích hợp) — KHÔNG kết bằng lời xin Họ tên + SĐT ở lượt tư vấn đầu khi chưa chẩn đoán xong.',
+            'consultative' => 'PHONG CÁCH TƯ VẤN CHUYÊN SÂU: Tạm nới giới hạn "1-2 câu" (nếu FE đang chọn Ngắn). BẮT BUỘC trình bày tách dòng bằng gạch đầu dòng `- ` riêng từng dòng (TUYỆT ĐỐI CẤM dồn nhiều `- **...**` trên cùng 1 dòng hay 1 đoạn văn đặc > 4 dòng): (1) So sánh kỹ thuật/tính năng + quy đổi tổng chi phí 12 tháng/năm (nhân đơn giá tháng × 12 so với gói trọn gói 1 lần nếu tài liệu có); (2) Nêu rõ tình huống nào nên chọn gói nào (gợi ý đủ các phân khúc ngân sách nếu tài liệu có); (3) ƯU TIÊN CAO NHẤT Ở CUỐI CÂU: Kết bằng ĐÚNG 1 câu hỏi chẩn đoán nhu cầu thật (quy mô, thời gian vận hành, tích hợp) — KHÔNG kết bằng lời xin Họ tên + SĐT ở lượt tư vấn đầu khi chưa chẩn đoán xong.',
             'professional' => 'PHONG CÁCH CHUYÊN NGHIỆP, SÚC TÍCH (BLUF): Câu đầu chốt ngay kết luận/đề xuất chính theo ngữ cảnh khách; trình bày tối đa 3-4 gạch đầu dòng `- ` ngắn gọn (in đậm giá/thông số/URL quan trọng để liếc 3 giây nắm ý); văn phong chuẩn mực, sắc gọn, không sến hay lan man.',
             default => 'PHONG CÁCH THÂN THIỆN, NHIỆT TÌNH: Mở lời ấm áp, thể hiện sự đồng cảm ngắn gọn với nhu cầu khách, giải thích dễ hiểu gần gũi (tránh giọng khô như văn bản hành chính), kết gợi mở hỗ trợ nhẹ nhàng (tối đa 1 emoji tinh tế hoặc không emoji).',
         };
