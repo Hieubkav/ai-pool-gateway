@@ -1196,4 +1196,56 @@ EOT;
         $recorded = Http::recorded();
         $this->assertSame('openai/gpt-oss-120b', $recorded[0][0]->data()['model']);
     }
+
+    public function test_summary_strictly_dedupes_unchanged_lead_appends_only_new_facts_and_updates_stale_values_in_place(): void
+    {
+        $lead = app(\App\Services\Nlp\LeadAndSummaryExtractor::class);
+
+        // 1. Existing summary repeats "Nam (0938472615)" twice + model repeats 4 old topics alongside 1 genuinely new item
+        $prev = 'Nam (0938472615) đã hỏi về website màu đỏ, ngân sách 8 triệu, thời gian kích hoạt .com.vn, SSL, địa chỉ Cần Thơ | Khách hàng Nam (0938472615) đã hỏi về so sánh gói Web Tặng 0đ và Web1 129k';
+        $repetitiveModelSummary = 'Khách hàng Nam (0938472615) đã hỏi về màu website, thời gian kích hoạt, SSL, địa chỉ Cần Thơ, tên miền .io.vn';
+
+        $deduped = (string) $lead->mergeCumulativeSummary(
+            previousSummary: $prev,
+            modelSummary: $repetitiveModelSummary,
+            name: 'Nam',
+            phone: '0938472615',
+            latestUserMessage: 'Tên miền .io.vn bên mình có đăng ký không?',
+        );
+
+        // Identity appears strictly ONCE — never duplicated across segments when unchanged
+        $this->assertSame(1, substr_count($deduped, '0938472615'));
+        $this->assertSame(1, mb_substr_count($deduped, 'Nam', 'UTF-8'));
+        $this->assertStringContainsString('màu đỏ', $deduped);
+        $this->assertStringContainsString('Web1 129k', $deduped);
+        $this->assertStringContainsString('.io.vn', $deduped);
+        $this->assertSame(1, substr_count($deduped, 'SSL'));
+
+        // 2. Pure recall query does NOT append bloat ("Hỏi mới: tôi thích màu gì")
+        $afterRecall = (string) $lead->mergeCumulativeSummary(
+            previousSummary: $deduped,
+            modelSummary: null,
+            name: 'Nam',
+            phone: '0938472615',
+            latestUserMessage: 'tôi thích màu gì',
+        );
+        $this->assertSame($deduped, $afterRecall);
+
+        // 3. "2 là cập nhật cái cũ": updating phone, color, and budget replaces old values in place cleanly
+        $updated = (string) $lead->mergeCumulativeSummary(
+            previousSummary: $afterRecall,
+            modelSummary: 'Đổi sang chọn website màu xanh dương, ngân sách 15 triệu, dùng hosting Business 2.',
+            name: 'Nam',
+            phone: '0948066513',
+            latestUserMessage: 'Số mới mình là 0948066513, đổi sang web màu xanh dương và ngân sách 15 triệu nhé.',
+        );
+
+        $this->assertStringContainsString('0948066513', $updated);
+        $this->assertStringNotContainsString('0938472615', $updated);
+        $this->assertStringContainsString('màu xanh dương', $updated);
+        $this->assertStringNotContainsString('màu đỏ', $updated);
+        $this->assertStringContainsString('15 triệu', $updated);
+        $this->assertStringNotContainsString('8 triệu', $updated);
+        $this->assertStringContainsString('Business 2', $updated);
+    }
 }

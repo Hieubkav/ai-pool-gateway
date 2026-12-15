@@ -1776,11 +1776,17 @@
                     </div>
                     <div class="log-summary-card">
                         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                            <span class="log-kv-label" style="color:var(--primary-900)">Trí nhớ dài hạn (summary)</span>
+                            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                <span class="log-kv-label" style="color:var(--primary-900)">Trí nhớ dài hạn (summary)</span>
+                                <span class="pill pill-neutral" id="log-summary-status-pill" style="font-size:10px;padding:1px 7px;" hidden></span>
+                            </div>
                             <button type="button" class="btn btn-ghost btn-sm" id="log-copy-summary" style="padding:2px 8px;font-size:11px;">Copy summary</button>
                         </div>
                         <div class="log-summary-text" id="log-val-summary">—</div>
-                        <div class="log-prev-summary" id="log-val-prev-summary" hidden></div>
+                        <details id="log-prev-summary-wrap" style="margin-top:8px;border-top:1px dashed var(--line);padding-top:6px;" hidden>
+                            <summary style="cursor:pointer;font-size:11.5px;color:var(--ink-soft);font-weight:500;user-select:none;">So sánh tóm tắt đầu vào trước lượt này</summary>
+                            <div class="log-prev-summary" id="log-val-prev-summary" style="margin-top:6px;border-top:none;padding-top:0;"></div>
+                        </details>
                     </div>
                 </div>
 
@@ -2152,14 +2158,34 @@
                 copySumBtn.hidden = !satek.summary;
                 copySumBtn.onclick = function () { copyText(satek.summary || '', copySumBtn); };
 
+                var prevWrap = document.getElementById('log-prev-summary-wrap');
                 var prevEl = document.getElementById('log-val-prev-summary');
+                var sumStatusPill = document.getElementById('log-summary-status-pill');
                 var prevSumMatch = fullSystem.match(/#\s*TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ\s*\r?\n([\s\S]*?)(?=\n#\s|\n<[a-z_]+>|$)/i);
                 var prevSum = prevSumMatch && prevSumMatch[1] ? prevSumMatch[1].trim() : '';
-                if (prevSum) {
-                    prevEl.textContent = 'Tóm tắt đầu vào (trước lượt này): ' + prevSum;
-                    prevEl.removeAttribute('hidden');
+                var currSum = (satek.summary || '').trim();
+                if (!prevSum && currSum) {
+                    sumStatusPill.className = 'pill pill-ok';
+                    sumStatusPill.textContent = 'Mới tạo';
+                    sumStatusPill.removeAttribute('hidden');
+                } else if (prevSum && currSum && prevSum === currSum) {
+                    sumStatusPill.className = 'pill pill-neutral';
+                    sumStatusPill.textContent = 'Không đổi (không dup)';
+                    sumStatusPill.removeAttribute('hidden');
+                } else if (prevSum && currSum) {
+                    sumStatusPill.className = 'pill pill-info';
+                    sumStatusPill.textContent = 'Đã cập nhật';
+                    sumStatusPill.removeAttribute('hidden');
                 } else {
-                    prevEl.setAttribute('hidden', '');
+                    sumStatusPill.setAttribute('hidden', '');
+                }
+                if (prevSum && prevSum !== currSum) {
+                    prevEl.textContent = prevSum;
+                    prevWrap.open = false;
+                    prevWrap.removeAttribute('hidden');
+                } else {
+                    prevWrap.open = false;
+                    prevWrap.setAttribute('hidden', '');
                 }
             } else {
                 schemaPill.className = 'pill pill-neutral';

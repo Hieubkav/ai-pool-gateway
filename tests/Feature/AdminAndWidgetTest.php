@@ -847,6 +847,8 @@ class AdminAndWidgetTest extends TestCase
             ->assertSee('data-log-tab="messages"', false)
             ->assertSee('data-log-tab="reasoning"', false)
             ->assertSee('id="log-val-summary"', false)
+            ->assertSee('id="log-summary-status-pill"', false)
+            ->assertSee('id="log-prev-summary-wrap"', false)
             ->assertSee('id="log-val-name"', false)
             ->assertSee('id="log-val-phone"', false)
             ->assertSee('Lead: Hiếu')

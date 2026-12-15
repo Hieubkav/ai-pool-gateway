@@ -383,50 +383,42 @@ class LeadAndSummaryExtractor
         if ($phone !== null && $phone !== '') {
             $leadParts[] = $phone;
         }
-        $leadHeader = $leadParts !== [] ? 'Khách: '.implode(' - ', $leadParts) : null;
+        $leadHeader = $leadParts !== [] ? '[KH: '.implode(' - ', $leadParts).']' : null;
+        if ($previousSummary !== null && preg_match('/^Khách(?:\s+hàng)?:\s*([^|\r\n]+)(?:\s*\||$)/u', trim($previousSummary))) {
+            $leadHeader = $leadParts !== [] ? 'Khách: '.implode(' - ', $leadParts) : null;
+        }
 
         // Pin earliest customer requirements/goals first so fast-path hits never push Turn-1 facts past truncation
         $historySegments = $previousSummary !== null && trim($previousSummary) !== ''
-            ? $this->extractSummarySegments($previousSummary)
+            ? $this->extractSummarySegments($previousSummary, $name, $phone)
             : [];
 
         $cleanQuestion = preg_replace('/\s+/u', ' ', trim($latestUserMessage)) ?? '';
-        $newTurnLabel = $cleanQuestion !== ''
-            ? 'Hỏi: '.mb_substr($cleanQuestion, 0, 95, 'UTF-8')
-            : ($replyTopic !== '' ? 'Đã phản hồi: '.mb_substr($replyTopic, 0, 95, 'UTF-8') : '');
+        $isNoOpTurn = $cleanQuestion === ''
+            || preg_match('/^(?:alo+|xin\s+chào|chào(?:\s+(?:bạn|shop|ad|em|anh|chị))?|hello|hi|cảm\s+ơn|thanks|thank\s+you|ok|oke|dạ|vâng)\b[!?. ]*$/ui', $cleanQuestion)
+            || $this->isPureMemoryRecallMessage($cleanQuestion);
 
-        if ($newTurnLabel !== '') {
-            $isDuplicate = false;
-            $probe = mb_substr($cleanQuestion !== '' ? $cleanQuestion : $replyTopic, 0, 35, 'UTF-8');
-            foreach ($historySegments as $existing) {
-                if ($probe !== '' && mb_stripos($existing, $probe, 0, 'UTF-8') !== false) {
-                    $isDuplicate = true;
-                    break;
-                }
-            }
-            if (! $isDuplicate) {
-                $historySegments[] = $newTurnLabel;
-            }
+        $candidateDelta = ! $isNoOpTurn
+            ? 'Hỏi: '.mb_substr($cleanQuestion, 0, 95, 'UTF-8')
+            : ($historySegments === [] && $replyTopic !== '' ? 'Đã phản hồi: '.mb_substr($replyTopic, 0, 95, 'UTF-8') : '');
+
+        if ($candidateDelta !== '' && ! $this->isClauseAlreadyCovered($cleanQuestion !== '' ? $cleanQuestion : $candidateDelta, $historySegments)) {
+            $historySegments[] = $candidateDelta;
         }
 
-        if ($historySegments === [] && $replyTopic !== '') {
+        if ($historySegments === [] && $replyTopic !== '' && ! $this->isPureMemoryRecallMessage($cleanQuestion)) {
             $historySegments[] = 'Đã phản hồi: '.mb_substr($replyTopic, 0, 100, 'UTF-8');
         }
 
-        $headerBudget = $leadHeader !== null ? mb_strlen($leadHeader, 'UTF-8') + 3 : 0;
-        $compacted = $this->compactAnchoredSegments($historySegments, 5, max(280, 580 - $headerBudget));
+        $maxBodyBudget = $leadHeader !== null ? max(280, 595 - mb_strlen($leadHeader, 'UTF-8')) : 600;
+        $compacted = $this->compactAnchoredSegments($historySegments, 8, $maxBodyBudget);
 
-        $segments = $leadHeader !== null ? array_merge([$leadHeader], $compacted) : $compacted;
-        if ($segments === []) {
-            return null;
-        }
-
-        return mb_substr(implode(' | ', $segments), 0, 600, 'UTF-8');
+        return $this->assembleSummaryString($leadHeader, $compacted, 'bracket', $name, $phone);
     }
 
     /**
-     * Deterministically preserve prior customer facts/preferences/packages across turns
-     * so small System-1 models never lose long-term context when rewriting `summary`.
+     * Deterministically deduplicate and update customer facts/preferences/packages across turns:
+     * keeps identity once, applies in-place updates on changed attributes, and appends only truly new facts.
      */
     public function mergeCumulativeSummary(
         ?string $previousSummary,
@@ -443,127 +435,95 @@ class LeadAndSummaryExtractor
             return $curr !== '' ? $curr : null;
         }
 
-        $prevParts = $this->extractSummarySegments($prev);
-        $currClean = trim((string) preg_replace('/^\[KH:[^\]]+\]\s*/u', '', $curr));
-        $currClean = trim((string) preg_replace('/^Khách(?:\s+hàng)?:\s*[^|]+\|\s*/u', '', $currClean));
-        if ($currClean !== '' && str_contains($currClean, '|')) {
-            $cleanSegments = array_values(array_filter(
-                array_map(static fn (string $s): string => trim($s), preg_split('/\s*\|\s*/u', $currClean) ?: []),
-                fn (string $s): bool => $s !== '' && ! $this->isNoiseOrStaleDisavowalSegment($s, $name !== null && $name !== '', $phone !== null && $phone !== '')
-            ));
-            $currClean = implode(' | ', $cleanSegments);
-        } elseif ($this->isNoiseOrStaleDisavowalSegment($currClean, $name !== null && $name !== '', $phone !== null && $phone !== '')) {
-            $currClean = '';
-        }
-        $missingPrefs = $this->extractMissingDurablePreferences($prev, $currClean);
-        $currTokens = $currClean !== '' ? array_flip($this->text->tokenize($currClean, false)) : [];
+        $leadMeta = $this->resolveSingleLeadHeader($prev, $name, $phone);
+        $leadHeader = $leadMeta['header'];
+        $leadStyle = $leadMeta['style'];
 
-        $preserved = [];
-        $anchorCoveredByCurr = false;
-        foreach ($prevParts as $idx => $seg) {
-            if ($currClean === '') {
-                $preserved[] = $seg;
-                continue;
-            }
+        $prevSegments = $this->extractSummarySegments($prev, $name, $phone);
+        $currBody = $this->cleanLeadAndNoiseFromModelSummary($curr, $name, $phone);
 
-            $segTokens = $this->text->tokenize($seg, false);
-            if ($segTokens === []) {
-                continue;
-            }
-
-            $overlap = 0;
-            foreach ($segTokens as $tok) {
-                if (isset($currTokens[$tok])) {
-                    $overlap++;
-                }
-            }
-
-            if (($overlap / count($segTokens)) < 0.60) {
-                $preserved[] = $seg;
-            } elseif ($idx === 0) {
-                $anchorCoveredByCurr = true;
-            }
+        if ($currBody === '' && $this->isPureMemoryRecallMessage($latestUserMessage)) {
+            return $this->assembleSummaryString($leadHeader, $prevSegments, $leadStyle, $name, $phone) ?? $prev;
         }
 
-        $alreadyPreservedText = implode(' | ', $preserved);
-        $pinMissing = array_values(array_filter(
-            $missingPrefs,
-            static fn (string $pref): bool => mb_stripos($alreadyPreservedText, $pref, 0, 'UTF-8') === false
-        ));
-        $pinPrefix = $pinMissing !== [] ? ('Ghi nhớ: '.implode(', ', $pinMissing)) : null;
+        $prevSegments = $this->applyInPlaceUpdatesToSegments(
+            $prevSegments,
+            $currBody,
+            $latestUserMessage,
+            $phone,
+        );
 
-        if ($curr !== '' && $preserved === [] && $pinPrefix === null) {
-            return $curr;
-        }
+        $novelSegments = $currBody !== ''
+            ? $this->extractNovelDeltaSegments($prevSegments, $currBody, $name, $phone)
+            : [];
 
-        if ($currClean !== '') {
-            if ($anchorCoveredByCurr && $pinPrefix === null) {
-                // Keep merged anchor at index 0 so durable customer preferences never drift to the droppable tail over 50+ turns
-                array_unshift($preserved, mb_substr($currClean, 0, 240, 'UTF-8'));
-            } else {
-                $preserved[] = $currClean;
-            }
-        } else {
+        $merged = array_merge($prevSegments, $novelSegments);
+
+        if ($currBody === '' && $novelSegments === [] && ! $this->isPureMemoryRecallMessage($latestUserMessage)) {
             $cleanQ = preg_replace('/\s+/u', ' ', trim($latestUserMessage)) ?? '';
-            if ($cleanQ !== '' && ! preg_match('/^(?:alo+|xin\s+chào|chào|hello|hi|cảm\s+ơn|ok|kiểm\s+tra\s+lại)\b/ui', $cleanQ)) {
-                $preserved[] = 'Hỏi mới: '.mb_substr($cleanQ, 0, 90, 'UTF-8');
-            } elseif ($replyTopic !== '' && ! preg_match('/^(?:Chào hỏi khách hàng|Cảm ơn \/ Kết thúc trao đổi|Ghi nhận thông tin liên hệ)$/u', $replyTopic)) {
-                $preserved[] = mb_substr($replyTopic, 0, 90, 'UTF-8');
+            if ($cleanQ !== ''
+                && ! preg_match('/^(?:alo+|xin\s+chào|chào|hello|hi|cảm\s+ơn|ok|kiểm\s+tra\s+lại)\b/ui', $cleanQ)
+                && ! $this->isClauseAlreadyCovered($cleanQ, $merged)) {
+                $merged[] = 'Hỏi mới: '.mb_substr($cleanQ, 0, 90, 'UTF-8');
+            } elseif ($merged === [] && $replyTopic !== '' && ! preg_match('/^(?:Chào hỏi khách hàng|Cảm ơn \/ Kết thúc trao đổi|Ghi nhận thông tin liên hệ)$/u', $replyTopic)) {
+                $merged[] = mb_substr($replyTopic, 0, 90, 'UTF-8');
             }
         }
 
-        if ($pinPrefix !== null) {
-            // Re-pin concrete customer preferences (e.g. "màu đỏ", "ngân sách ...") if a rewritten summary paraphrased them away (like "màu website")
-            array_unshift($preserved, $pinPrefix);
+        // Preserve any concrete preference from $prev if in-place update didn't replace it and compaction needs anchor
+        $missingPrefs = $this->extractMissingDurablePreferences($prev, implode(' | ', $merged));
+        foreach (array_reverse($missingPrefs) as $pref) {
+            array_unshift($merged, 'Ghi nhớ: '.$pref);
         }
 
-        $compacted = $this->compactAnchoredSegments($preserved, 5, 600);
-        if ($compacted === []) {
+        $headerOverhead = $leadHeader !== null ? mb_strlen($leadHeader, 'UTF-8') + 3 : 0;
+        $compacted = $this->compactAnchoredSegments($merged, 8, max(280, 600 - $headerOverhead));
+        if ($compacted === [] && $leadHeader === null) {
             return $curr !== '' ? $curr : $prev;
         }
 
-        return mb_substr(implode(' | ', $compacted), 0, 600, 'UTF-8');
+        return $this->assembleSummaryString($leadHeader, $compacted, $leadStyle, $name, $phone)
+            ?? ($curr !== '' ? $curr : $prev);
     }
 
     /**
-     * Normalize pipe-delimited summary text into deduplicated atomic segments without redundant boilerplate tags.
+     * Normalize pipe-delimited summary text into deduplicated atomic segments without repeating lead boilerplate.
      *
      * @return list<string>
      */
-    private function extractSummarySegments(string $raw): array
+    private function extractSummarySegments(string $raw, ?string $name = null, ?string $phone = null): array
     {
-        $cleaned = preg_replace('/^\[KH:[^\]]+\]\s*/u', '', $raw) ?? $raw;
-        $cleaned = preg_replace('/^Khách(?:\s+hàng)?:\s*[^|]+\|\s*/u', '', $cleaned) ?? $cleaned;
+        $cleaned = preg_replace('/^\[KH:[^\]]+\]\s*/u', '', trim($raw)) ?? trim($raw);
+        $cleaned = preg_replace('/^Khách(?:\s+hàng)?:\s*[^|\r\n]+(?:\s*\|\s*|$)/u', '', $cleaned) ?? $cleaned;
         $parts = preg_split('/\s*\|\s*/u', $cleaned) ?: [];
         $out = [];
         $preferences = [];
 
         foreach ($parts as $p) {
-            $p = trim(preg_replace('/^(?:Lịch sử|Trước đó|Nhu cầu mới nhất|Đã phản hồi|Hỏi(?:\s+mới)?):\s*/ui', '', trim($p)) ?? '');
-            if ($p === '' || $this->isNoiseOrStaleDisavowalSegment($p, false, false)) {
+            $p = $this->cleanSegmentLeadBoilerplate(trim($p), $name, $phone);
+            if ($p === '' || $this->isNoiseOrStaleDisavowalSegment($p, $name !== null && $name !== '', $phone !== null && $phone !== '')) {
                 continue;
             }
 
             $isPreferenceAnchor = (bool) preg_match('/(?:thích\s+(?:web(?:site)?\s+)?màu|tông\s+màu|màu\s+(?:đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu|biển|navy|coban))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be)|ngân\s+sách\s+[\d.,]+)/ui', $p);
             if ($isPreferenceAnchor) {
-                if (! in_array($p, $preferences, true)) {
+                if (! $this->isClauseAlreadyCovered($p, $preferences)) {
                     $preferences[] = $p;
                 }
                 continue;
             }
 
-            if (! in_array($p, $out, true)) {
+            if (! $this->isClauseAlreadyCovered($p, $out)) {
                 $out[] = $p;
             }
         }
 
         if (count($preferences) > 1) {
-            // Merge distinct early customer preference facts (e.g. color + budget from different turns) into one index-0 anchor so none drop over 30+ turns
             $combinedPref = mb_substr(implode('; ', $preferences), 0, 240, 'UTF-8');
             $preferences = [$combinedPref];
         }
 
-        return array_values(array_unique(array_merge($preferences, $out)));
+        return array_values(array_merge($preferences, $out));
     }
 
     private function isNoiseOrStaleDisavowalSegment(string $segment, bool $hasKnownName, bool $hasKnownPhone): bool
@@ -634,6 +594,14 @@ class LeadAndSummaryExtractor
         }
 
         while (count($segments) > 2 && mb_strlen(implode(' | ', $segments), 'UTF-8') > $maxLength) {
+            if (count($segments) === 3) {
+                $overflow = mb_strlen(implode(' | ', $segments), 'UTF-8') - $maxLength;
+                $midLen = mb_strlen($segments[1], 'UTF-8');
+                if ($midLen - $overflow >= 80) {
+                    $segments[1] = trim(mb_substr($segments[1], 0, $midLen - $overflow, 'UTF-8'), " \t\n\r\0\x0B,;:");
+                    break;
+                }
+            }
             // Drop oldest middle segment (index 1), never dropping anchor (index 0) or newest segment
             array_splice($segments, 1, 1);
         }
@@ -645,6 +613,333 @@ class LeadAndSummaryExtractor
         }
 
         return $segments;
+    }
+
+    /**
+     * @return array{header: ?string, style: 'pipe'|'bracket'}
+     */
+    private function resolveSingleLeadHeader(string $raw, ?string $name, ?string $phone): array
+    {
+        $trimmed = trim($raw);
+        $leadParts = array_values(array_filter([
+            $name !== null && trim($name) !== '' ? trim($name) : null,
+            $phone !== null && trim($phone) !== '' ? trim($phone) : null,
+        ]));
+
+        if (preg_match('/^Khách(?:\s+hàng)?:\s*([^|\r\n]+)(?:\s*\||$)/u', $trimmed, $m)) {
+            $existingHeader = trim((string) $m[1]);
+            if ($leadParts === []) {
+                return ['header' => 'Khách: '.$existingHeader, 'style' => 'pipe'];
+            }
+
+            return ['header' => 'Khách: '.implode(' - ', $leadParts), 'style' => 'pipe'];
+        }
+
+        if ($leadParts !== []) {
+            return ['header' => '[KH: '.implode(' - ', $leadParts).']', 'style' => 'bracket'];
+        }
+
+        if (preg_match('/^\[KH:\s*([^\]]+)\]/u', $trimmed, $bm)) {
+            return ['header' => '[KH: '.trim((string) $bm[1]).']', 'style' => 'bracket'];
+        }
+
+        return ['header' => null, 'style' => 'bracket'];
+    }
+
+    /**
+     * @param  list<string>  $segments
+     */
+    private function assembleSummaryString(
+        ?string $leadHeader,
+        array $segments,
+        string $style,
+        ?string $name,
+        ?string $phone,
+    ): ?string {
+        $segments = array_values(array_filter(array_map('trim', $segments), static fn (string $s): bool => $s !== ''));
+        $body = implode(' | ', $segments);
+
+        if ($leadHeader === null || $leadHeader === '') {
+            return $body !== '' ? mb_substr($body, 0, 600, 'UTF-8') : null;
+        }
+
+        if ($body === '') {
+            return $leadHeader;
+        }
+
+        if ($style === 'pipe') {
+            return mb_substr($leadHeader.' | '.$body, 0, 600, 'UTF-8');
+        }
+
+        return mb_substr($leadHeader.' '.$body, 0, 600, 'UTF-8');
+    }
+
+    private function cleanLeadAndNoiseFromModelSummary(string $curr, ?string $name, ?string $phone): string
+    {
+        if ($curr === '') {
+            return '';
+        }
+
+        $clean = trim((string) preg_replace('/^\[KH:[^\]]+\]\s*/u', '', $curr));
+        $clean = trim((string) preg_replace('/^Khách(?:\s+hàng)?:\s*[^|\r\n]+(?:\s*\|\s*|$)/u', '', $clean));
+        if ($clean === '') {
+            return '';
+        }
+
+        $parts = array_map(static fn (string $s): string => trim($s), preg_split('/\s*\|\s*/u', $clean) ?: []);
+        $kept = [];
+        $hasName = $name !== null && $name !== '';
+        $hasPhone = $phone !== null && $phone !== '';
+
+        foreach ($parts as $part) {
+            $cleanedPart = $this->cleanSegmentLeadBoilerplate($part, $name, $phone);
+            if ($cleanedPart === '' || $this->isNoiseOrStaleDisavowalSegment($cleanedPart, $hasName, $hasPhone)) {
+                continue;
+            }
+            $kept[] = $cleanedPart;
+        }
+
+        return implode(' | ', $kept);
+    }
+
+    private function cleanSegmentLeadBoilerplate(string $segment, ?string $name, ?string $phone): string
+    {
+        $clean = trim((string) preg_replace('/^(?:Lịch sử|Trước đó|Nhu cầu mới nhất|Đã phản hồi|Hỏi(?:\s+mới)?|Ghi nhớ):\s*/ui', '', $segment));
+        if ($clean === '') {
+            return '';
+        }
+
+        if ($name !== null && trim($name) !== '') {
+            $escapedName = preg_quote(trim($name), '/');
+            $stripped = preg_replace(
+                '/^(?:Khách(?:\s+hàng)?\s+)?(?:(?:anh|chị|bạn|em)\s+)?'.$escapedName.'(?:\s*\([^)]*\))?(?:\s*[-–:]\s*(?:\+?84|0)\d{8,11})?\s*(?:(?:đã|vừa|muốn|đang)\s+)?(?:hỏi(?:\s+lại)?(?:\s+về)?|quan\s+tâm(?:\s+đến)?|yêu\s+cầu|cần\s+tìm\s+hiểu)?\s*[:,]?\s*/ui',
+                '',
+                $clean
+            );
+            if (is_string($stripped) && trim($stripped) !== '') {
+                $clean = trim($stripped);
+            }
+        }
+
+        $strippedGeneric = preg_replace(
+            '/^(?:Khách(?:\s+hàng)?)\s+(?:\([^)]*\)\s+)?(?:(?:đã|vừa|muốn|đang)\s+)?(?:hỏi(?:\s+lại)?(?:\s+về)?|quan\s+tâm(?:\s+đến)?|yêu\s+cầu|cần\s+tìm\s+hiểu)\s*/ui',
+            '',
+            $clean
+        );
+        if (is_string($strippedGeneric) && trim($strippedGeneric) !== '') {
+            $clean = trim($strippedGeneric);
+        }
+
+        if ($phone !== null && trim($phone) !== '') {
+            $escapedPhone = preg_quote(trim($phone), '/');
+            $clean = trim((string) preg_replace('/\(\s*'.$escapedPhone.'\s*\)/u', '', $clean));
+        }
+
+        return trim((string) preg_replace('/\s{2,}/u', ' ', $clean), " \t\n\r\0\x0B,;:");
+    }
+
+    /**
+     * Rule "2 là cập nhật cái cũ": replace stale color, budget, or phone inside existing segments when customer explicitly updates them.
+     *
+     * @param  list<string>  $segments
+     * @return list<string>
+     */
+    private function applyInPlaceUpdatesToSegments(
+        array $segments,
+        string $currBody,
+        string $latestUserMessage,
+        ?string $newPhone,
+    ): array {
+        $updateSignal = trim($latestUserMessage.' '.$currBody);
+
+        $colorPattern = '/\bmàu\s+(đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu|biển|navy|coban))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be)\b/ui';
+        $newColor = null;
+        if (preg_match($colorPattern, $updateSignal, $ncm)) {
+            $newColor = 'màu '.mb_strtolower(trim($ncm[1]), 'UTF-8');
+        }
+
+        $budgetPattern = '/ngân\s+sách\s+(?:khoảng\s+|tầm\s+)?([\d.,]+\s*(?:triệu|tr|k|nghìn|đồng|đ|vnd|usd|\$))/ui';
+        $newBudget = null;
+        if (preg_match($budgetPattern, $updateSignal, $nbm)) {
+            $newBudget = mb_strtolower(trim($nbm[1]), 'UTF-8');
+        }
+
+        $updated = [];
+        foreach ($segments as $seg) {
+            $next = $seg;
+
+            if ($newColor !== null && preg_match($colorPattern, $next, $ocm)) {
+                $oldColor = 'màu '.mb_strtolower(trim($ocm[1]), 'UTF-8');
+                if ($oldColor !== $newColor) {
+                    $next = (string) preg_replace($colorPattern, $newColor, $next);
+                }
+            }
+
+            if ($newBudget !== null && preg_match($budgetPattern, $next, $obm)) {
+                $oldBudget = mb_strtolower(trim($obm[1]), 'UTF-8');
+                if ($oldBudget !== $newBudget) {
+                    $next = (string) preg_replace($budgetPattern, 'ngân sách '.$newBudget, $next);
+                }
+            }
+
+            if ($newPhone !== null && preg_match_all('/(?<!\d)(?:\+?84|0)\d{8,11}(?!\d)/u', $next, $pm)) {
+                foreach ($pm[0] as $foundPhone) {
+                    $normFound = $this->normalizeVietnamesePhone($foundPhone);
+                    if ($normFound !== null && $normFound !== $newPhone) {
+                        $next = trim(str_replace([$foundPhone, '()'], ['', ''], $next));
+                    }
+                }
+            }
+
+            $next = trim((string) preg_replace('/\s{2,}/u', ' ', $next), " \t\n\r\0\x0B,;:");
+            if ($next !== '' && ! $this->isClauseAlreadyCovered($next, $updated)) {
+                $updated[] = $next;
+            }
+        }
+
+        return $updated;
+    }
+
+    /**
+     * Rule "1 là mới": extract strictly novel clauses/comma-items from model summary, dropping repeated topics and vague paraphrases.
+     *
+     * @param  list<string>  $existingSegments
+     * @return list<string>
+     */
+    private function extractNovelDeltaSegments(
+        array $existingSegments,
+        string $currBody,
+        ?string $name,
+        ?string $phone,
+    ): array {
+        $candidates = [];
+        $rawParts = preg_split('/\s*[|;]\s*|(?<=[.!?])\s+(?=\p{Lu})/u', $currBody) ?: [];
+        foreach ($rawParts as $part) {
+            $cleaned = $this->cleanSegmentLeadBoilerplate($part, $name, $phone);
+            if ($cleaned === '' || $this->isNoiseOrStaleDisavowalSegment($cleaned, $name !== null, $phone !== null)) {
+                continue;
+            }
+            $candidates[] = $cleaned;
+        }
+
+        $novel = [];
+        foreach ($candidates as $cand) {
+            $alreadyAll = array_merge($existingSegments, $novel);
+            $commaItems = preg_split('/\s*,\s*/u', $cand) ?: [];
+
+            if (count($commaItems) >= 3) {
+                $freshItems = [];
+                foreach ($commaItems as $item) {
+                    $itemClean = $this->cleanSegmentLeadBoilerplate($item, $name, $phone);
+                    if ($itemClean === '') {
+                        continue;
+                    }
+                    if (! $this->isClauseAlreadyCovered($itemClean, array_merge($alreadyAll, $freshItems))) {
+                        $freshItems[] = $itemClean;
+                    }
+                }
+                if ($freshItems !== []) {
+                    $novel[] = implode(', ', $freshItems);
+                }
+
+                continue;
+            }
+
+            if (! $this->isClauseAlreadyCovered($cand, $alreadyAll)) {
+                $novel[] = $cand;
+            }
+        }
+
+        return $novel;
+    }
+
+    /**
+     * Determine whether a candidate clause is already represented in existing summary segments
+     * without falsely swallowing distinct numbers, domains, or SKUs (e.g. "lượt #1" vs "lượt #2").
+     *
+     * @param  list<string>  $existingSegments
+     */
+    private function isClauseAlreadyCovered(string $clause, array $existingSegments): bool
+    {
+        if ($existingSegments === []) {
+            return false;
+        }
+
+        $normClause = $this->text->normalizeForSearch($clause);
+        if ($normClause === '') {
+            return true;
+        }
+
+        // Never overwrite/duplicate concrete color/budget anchors with generic phrases like "màu website" or "hỏi ngân sách"
+        $joinedExisting = $this->text->normalizeForSearch(implode(' | ', $existingSegments));
+        if (preg_match('/^(?:hoi\s+(?:ve\s+)?)?mau(?:\s+sac)?(?:\s+(?:web|website|ca\s+nhan))?$/u', $normClause)
+            && preg_match('/\bmau\s+(?:do|xanh|vang|trang|den|cam|tim|hong|nau|xam|bac|be)\b/u', $joinedExisting)) {
+            return true;
+        }
+
+        if (str_contains($joinedExisting, $normClause)) {
+            return true;
+        }
+
+        $clauseTokens = $this->text->tokenize($clause, true);
+        if ($clauseTokens === []) {
+            $clauseTokens = $this->text->tokenize($clause, false);
+        }
+        if ($clauseTokens === []) {
+            return true;
+        }
+
+        // Extract hard entity discriminators (numbers, domains, prices, package indices) that must match too
+        preg_match_all('/(?:\d+(?:[.,]\d+)?[kđm]?|\.[a-z]{2,6}\b|web\d+|business\s*\d+|email\s+start\s*\d+)/ui', $clause, $discMatches);
+        $clauseDiscriminators = array_values(array_unique(array_map(
+            fn (string $d): string => $this->text->normalizeForSearch($d),
+            $discMatches[0] ?? []
+        )));
+
+        foreach ($clauseDiscriminators as $disc) {
+            if ($disc !== '' && ! str_contains($joinedExisting, $disc)) {
+                return false;
+            }
+        }
+
+        $existingTokenSet = array_flip($this->text->tokenize($joinedExisting, false));
+        $globalMatched = 0;
+        foreach ($clauseTokens as $tok) {
+            if (isset($existingTokenSet[$tok])) {
+                $globalMatched++;
+            }
+        }
+        if (($globalMatched / count($clauseTokens)) >= 0.80) {
+            return true;
+        }
+
+        foreach ($existingSegments as $seg) {
+            $segTokenSet = array_flip($this->text->tokenize($seg, false));
+            $segMatched = 0;
+            foreach ($clauseTokens as $tok) {
+                if (isset($segTokenSet[$tok])) {
+                    $segMatched++;
+                }
+            }
+            if (($segMatched / count($clauseTokens)) >= 0.72) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function isPureMemoryRecallMessage(string $message): bool
+    {
+        $trimmed = trim($message);
+        if ($trimmed === '') {
+            return false;
+        }
+
+        return (bool) preg_match(
+            '/(?:(?:tôi|mình|em)\s+(?:đã\s+|vừa\s+|nãy\s+|lúc\s+nãy\s+)?(?:có\s+)?(?:tên(?!\s+miền)|sđt|số\s+(?:điện\s+thoại|đt|dt)|thích\s+màu|ngân\s+sách)\s+(?:là\s+)?(?:gì|nào|(?:bao\s+)?nhiêu|mấy)|^(?:nhắc\s+lại|kiểm\s+tra\s+lại)\b|what\s+(?:is\s+my\s+(?:name|phone|favorite)|color\s+did\s+i))/ui',
+            $trimmed
+        );
     }
 
     public function isValidPersonName(?string $candidate): bool
