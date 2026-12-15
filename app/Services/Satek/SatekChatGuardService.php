@@ -497,7 +497,7 @@ class SatekChatGuardService
 
         $pinnedSpecs = $this->lead->extractPinnedSpecsLine($ctx['previous_summary'] ?? null);
         if ($pinnedSpecs !== null) {
-            $rules[] = "- THÔNG SỐ DỰ ÁN KHÁCH ĐÃ CHỐT TRONG HỒ SƠ: \"{$pinnedSpecs}\". Khi khách hỏi lại sở thích/yêu cầu/màu/ngành/ngôn ngữ/ngân sách/gói đã chốt, BẮT BUỘC ưu tiên đọc hồ sơ này CAO HƠN các mẫu giao diện tham khảo trong lịch sử chat gần đây.";
+            $rules[] = "- THÔNG SỐ DỰ ÁN KHÁCH ĐÃ CHỐT TRONG HỒ SƠ (ƯU TIÊN TUYỆT ĐỐI CAO HƠN LỊCH SỬ XEM MẪU): \"{$pinnedSpecs}\". CHÚ Ý: Các câu hỏi xem 'mẫu giao diện...' trước đây chỉ là tham khảo, TUYỆT ĐỐI KHÔNG phải ngành hàng hay màu khách đã chọn!";
         }
 
         if (($ctx['language'] ?? 'vi') === 'en') {
@@ -513,7 +513,7 @@ class SatekChatGuardService
         $isRecallTurn = $this->lead->isPureMemoryRecallMessage((string) ($ctx['latest_user_message'] ?? ''));
         $recallRule = '- TRÍ NHỚ SỞ THÍCH & HỘI THOẠI (UX TRẢ LỜI RÕ NGỮ CẢNH): Nếu khách hỏi lại bất kỳ thông tin hay sở thích cá nhân nào đã nói trước đó (vd: "tôi thích màu gì", "ngân sách bao nhiêu", "chốt gói nào", "tôi tên gì", "sđt của tôi", "tóm tắt yêu cầu"), ĐÂY LÀ NGỮ CẢNH HỢP LỆ — TUYỆT ĐỐI KHÔNG từ chối kiểu "chỉ hỗ trợ sản phẩm/dịch vụ Satek"! Phải đọc kỹ `# THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT` và `# TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ` để trả lời đầy đủ tất cả thông số đã chốt (kể cả gói dịch vụ như Web2 nếu có).';
         if ($isRecallTurn) {
-            $recallRule .= ' NGOẠI LỆ QUAN TRỌNG VỀ UX: Được phép viết nhiều hơn 1-2 câu để trình bày mạch lạc, thân thiện như nhân viên tư vấn. CẤM TUYỆT ĐỐI xuất nhãn cụt kiểu form máy móc ("- Tên: ...", "- SĐT: ...", "- Ngành: ...", "- Số trang: 12", "- Màu sắc: tím", "- Ngôn ngữ: ...", "- Hoá đơn: VAT") hay nén thành một dòng dấu phẩy cụt ngủn. Mỗi mục phải viết thành cụm từ/câu trọn nghĩa cho khách dễ đọc (ví dụ: "- **Quy mô thiết kế:** Khoảng **12 trang nội dung** cho **phòng khám nha khoa**", "- **Tông màu giao diện:** Sử dụng **màu tím** làm chủ đạo", "- **Gói dịch vụ lựa chọn:** Triển khai theo **gói Web2** trong ngân sách dự kiến **15 triệu**", "- **Ngôn ngữ & Hóa đơn:** Website dùng **chỉ tiếng Việt** (đã bỏ đa ngôn ngữ) và **có xuất hóa đơn đỏ VAT** đầy đủ").';
+            $recallRule .= ' NGOẠI LỆ QUAN TRỌNG VỀ UX: Được phép viết nhiều hơn 1-2 câu để trình bày mạch lạc bằng gạch đầu dòng riêng từng ý, thân thiện như nhân viên tư vấn (kèm đầy đủ SĐT và tên gói như Web2 nếu khách nhờ tóm tắt toàn bộ). CẤM TUYỆT ĐỐI xuất nhãn cụt trên một dòng hay dạng bảng ("Tên: ..., SĐT: ...", "Ngành: ..., số trang: 12, ngôn ngữ: ..., VAT: có."). Mỗi gạch đầu dòng phải rõ nghĩa: tiêu đề mô tả rõ ý + giải thích giá trị gắn ngữ cảnh khách chọn (vd: "- **Quy mô thiết kế:** Dự kiến thiết kế **12 trang nội dung** cho **phòng khám nha khoa**", "- **Tông màu giao diện:** Sử dụng **màu tím** làm chủ đạo", "- **Gói dịch vụ lựa chọn:** Triển khai theo **gói Web2** trong ngân sách dự kiến **15 triệu**", "- **Ngôn ngữ & Hóa đơn:** Website dùng **chỉ tiếng Việt** (đã bỏ đa ngôn ngữ) và **có xuất hóa đơn đỏ VAT** đầy đủ").';
         }
         $rules[] = $recallRule;
         $rules[] = '- CHỐNG BỊA ĐẶT & LUẬT CỨNG ZERO CLIFFHANGER: Chỉ nêu giá, %, thông số và URL nguyên văn trong `<knowledge_base>` / `<qna_list>` (không tự bịa URL .html hay ghép nhầm % sang gói khác); nêu luôn đơn giá gốc khi tính tổng năm. Khi tài liệu đã có dữ liệu, trình bày thẳng & đủ ngay lượt này — CẤM hỏi mồi kiểu "muốn biết chi tiết?", "quan tâm gói nào?". Chữ `k`/`ko` cuối câu nghĩa là "không".';
@@ -631,11 +631,15 @@ class SatekChatGuardService
 
         $asksName = (bool) preg_match('/(?:(?:tôi|mình|em)\s+(?:có\s+)?tên(?!\s+miền)\s+(?:là\s+)?(?:gì|nhiêu)|tên(?!\s+miền)\s+(?:của\s+)?(?:tôi|mình|em)\s+(?:là\s+)?gì|(?:nhớ|biết)\s+tên(?!\s+miền)\s+(?:tôi|mình|em)|kiểm\s+tra\s+lại|what(?:\'s|\s+is)\s+my\s+name)/ui', $latest);
         $asksPhone = (bool) preg_match('/(?:(?:tôi|mình|em)\s+(?:có|dùng|xài)\s+(?:sđt|số\s+(?:điện\s+thoại|đt|dt))\s+(?:là\s+)?(?:gì|(?:bao\s+)?nhiêu)|(?:sđt|số\s+(?:điện\s+thoại|đt|dt))(?:\s+của)?\s+(?:tôi|mình|em)\s+(?:là\s+)?(?:gì|(?:bao\s+)?nhiêu)|(?:nhớ|biết|lưu)\s+(?:sđt|số\s+điện\s+thoại)|what(?:\'s|\s+is)\s+my\s+phone)/ui', $latest);
-        $asksColor = (bool) preg_match('/(?:(?:mình|tôi|em)\s+(?:(?:đã\s+|vừa\s+|nãy\s+|lúc\s+nãy\s+)?(?:nói|bảo)\s+(?:là\s+)?(?:mình\s+|tôi\s+|em\s+)?)?thích\s+(?:làm\s+)?(?:web(?:site)?\s+)?màu\s+(?:gì|nào)|thích\s+màu\s+(?:gì|nào)|màu\s+(?:yêu\s+thích\s+)?(?:của\s+)?(?:tôi|mình|em)\s+(?:là\s+)?(?:màu\s+)?(?:gì|nào))/ui', $latest);
+        $asksColor = (bool) preg_match('/(?:(?:(?:mình|tôi|em)\s+(?:(?:đã\s+|vừa\s+|nãy\s+|lúc\s+nãy\s+)?(?:nói|bảo)\s+(?:là\s+)?(?:mình\s+|tôi\s+|em\s+)?)?)?thích\s+(?:làm\s+)?(?:web(?:site)?\s+)?màu\s+(?:gì|nào)|màu\s+(?:yêu\s+thích\s+)?(?:của\s+)?(?:tôi|mình|em)\s+(?:là\s+)?(?:màu\s+)?(?:gì|nào))/ui', $latest);
         $asksBudget = (bool) preg_match('/ngân\s+sách\s+(?:(?:của|mà)\s+(?:tôi|mình|em)\s+)?(?:là\s+)?(?:(?:bao\s+)?nhiêu|mấy|tầm\s+(?:bao\s+)?nhiêu|gì)/ui', $latest);
 
+        $pinnedSpecs = $this->lead->extractPinnedSpecsLine($prevSummary) ?? '';
         $rememberedColor = null;
-        if ($asksColor && $prevSummary !== ''
+        if ($asksColor && $pinnedSpecs !== ''
+            && preg_match('/(?:màu\s+(đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be))\b/ui', $pinnedSpecs, $cm)) {
+            $rememberedColor = 'màu '.mb_strtolower(trim($cm[1]), 'UTF-8');
+        } elseif ($asksColor && $prevSummary !== ''
             && preg_match('/(?:màu\s+(đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be))\b/ui', $prevSummary, $cm)) {
             $rememberedColor = 'màu '.mb_strtolower(trim($cm[1]), 'UTF-8');
         }
@@ -656,7 +660,11 @@ class SatekChatGuardService
         }
 
         $botRefusedOrForgot = (bool) preg_match('/(?:chưa\s+có\s+thông\s+tin|chưa\s+cung\s+cấp|không\s+có\s+thông\s+tin|hiện\s+tại.*(?:chưa|không)\s+(?:lưu|biết)|không\s+thể\s+(?:trả\s+lời|hỗ\s+trợ|xác\s+nhận)|câu\s+hỏi\s+cá\s+nhân|ngoài\s+phạm\s+vi|chỉ\s+hỗ\s+trợ\s+(?:các\s+)?(?:câu\s+hỏi|vấn\s+đề).*Satek|không\s+liên\s+quan|don\'t\s+have\s+your|only\s+assist\s+with\s+Satek)/ui', $reply);
-        if (! $botRefusedOrForgot) {
+        $plainRememberedColor = $rememberedColor !== null ? trim((string) preg_replace('/^màu\s+/ui', '', $rememberedColor)) : '';
+        $botWrongColor = $hasColorRecall
+            && $plainRememberedColor !== ''
+            && mb_stripos($reply, $plainRememberedColor, 0, 'UTF-8') === false;
+        if (! $botRefusedOrForgot && ! $botWrongColor) {
             return $reply;
         }
 
@@ -747,9 +755,29 @@ class SatekChatGuardService
         $pinnedSpecs = $this->lead->extractPinnedSpecsLine($prevSummary) ?? '';
         $upgradedCount = 0;
 
-        $lines = preg_split('/\R/u', $reply) ?: [$reply];
+        // Pre-pass: explode single-line comma-separated robotic key-value dumps ("**Ngành**: X, **số trang**: 12, **VAT**: có.") onto distinct bullets
+        $inlineKeyPattern = '(?:Tên|Họ tên|Tên khách hàng|SĐT|Số điện thoại|Điện thoại|Ngành|Ngành nghề|Lĩnh vực|Số trang|Màu(?:\s+sắc|\s+ưa\s+thích|\s+chủ\s+đạo|\s+website)?|Ngôn ngữ|Hóa đơn|Hoá đơn|VAT|Ngân sách|Gói(?:\s+dịch\s+vụ)?)';
+        $preLines = preg_split('/\R/u', $reply) ?: [$reply];
+        $explodedLines = [];
+        foreach ($preLines as $preLine) {
+            if (preg_match_all('/(?:\*{1,2})?'.$inlineKeyPattern.'(?:\*{1,2})?\s*:/ui', $preLine, $km) >= 2) {
+                $split = preg_replace(
+                    '/[,;]\s*(?=(?:\*{1,2})?'.$inlineKeyPattern.'(?:\*{1,2})?\s*:)/ui',
+                    "\n- ",
+                    $preLine
+                ) ?? $preLine;
+                $split = preg_replace('/^(\s*)(?!-\s|\*\s|•)/u', '$1- ', trim($split)) ?? trim($split);
+                foreach (preg_split('/\R/u', $split) ?: [$split] as $sub) {
+                    $explodedLines[] = $sub;
+                }
+                continue;
+            }
+            $explodedLines[] = $preLine;
+        }
+
+        $lines = $explodedLines;
         foreach ($lines as $i => $line) {
-            if (! preg_match('/^(\s*(?:[-•*]\s*)?)(?:\*{1,2})?([^:\r\n*]{2,36}?)(?:\*{1,2})?\s*:\s*(?:\*{1,2})?\s*(.+)$/u', $line, $m)) {
+            if (! preg_match('/^(\s*(?:(?:[-•]|\*\s)\s*)?)(?:\*{1,2})?([^:\r\n*]{2,36}?)(?:\*{1,2})?\s*:\s*(?:\*{1,2})?\s*(.+)$/u', $line, $m)) {
                 continue;
             }
 
@@ -766,13 +794,13 @@ class SatekChatGuardService
             $rewritten = null;
             if (in_array($labelAscii, ['ten', 'ho ten', 'ten khach hang'], true) && $wordCount <= 5) {
                 $rewritten = $prefix.'**Thông tin khách hàng:** Anh/chị **'.$valClean.'**';
-            } elseif (in_array($labelAscii, ['sdt', 'so dien thoai', 'dien thoai'], true) && $wordCount <= 3) {
+            } elseif (in_array($labelAscii, ['sdt', 'so dien thoai', 'dien thoai'], true) && $wordCount <= 4) {
                 $rewritten = $prefix.'**Số điện thoại liên hệ:** Số **'.$valClean.'**';
             } elseif (in_array($labelAscii, ['nganh', 'linh vuc', 'nganh nghe'], true) && $wordCount <= 6 && ! preg_match('/(?:thiết\s+kế|website|web\b)/ui', $valClean)) {
                 $rewritten = $prefix.'**Lĩnh vực website:** Thiết kế web cho **'.$valClean.'**';
             } elseif ($labelAscii === 'so trang' && preg_match('/^(\d+)(?:\s*trang)?$/ui', $valClean, $pm)) {
                 $rewritten = $prefix.'**Quy mô giao diện:** Dự kiến thiết kế **'.$pm[1].' trang nội dung**';
-            } elseif (in_array($labelAscii, ['mau sac', 'mau', 'mau ua thich', 'mau chu dao'], true) && $wordCount <= 4) {
+            } elseif (in_array($labelAscii, ['mau sac', 'mau', 'mau ua thich', 'mau chu dao', 'mau website'], true) && $wordCount <= 4) {
                 $colorVal = preg_replace('/^màu\s+/ui', '', $valClean) ?? $valClean;
                 $rewritten = $prefix.'**Tông màu giao diện:** Thiết kế theo **tông màu '.$colorVal.'**';
             } elseif ($labelAscii === 'ngon ngu' && $wordCount <= 6 && ! preg_match('/(?:website|hiển\s+thị|hỗ\s+trợ)/ui', $valClean)) {
@@ -783,10 +811,10 @@ class SatekChatGuardService
                 } else {
                     $rewritten = $prefix.'**Ngôn ngữ hiển thị:** Website sử dụng **'.$valClean.'**';
                 }
-            } elseif (in_array($labelAscii, ['hoa don', 'xuat hoa don'], true) && $wordCount <= 8 && ! preg_match('/^(?:có\s+hỗ\s+trợ|không\s+xuất)/ui', $valClean)) {
+            } elseif (in_array($labelAscii, ['hoa don', 'xuat hoa don', 'vat'], true) && $wordCount <= 14 && ! preg_match('/^(?:có\s+hỗ\s+trợ|không\s+xuất)/ui', $valClean)) {
                 if (preg_match('/^(?:không|no)\b/ui', $valClean)) {
                     $rewritten = $prefix.'**Yêu cầu hóa đơn:** Không xuất hóa đơn VAT';
-                } elseif (preg_match('/\bVAT\b/ui', $valClean)) {
+                } elseif (preg_match('/^(?:có\b|\bVAT\b|xuất\s+hóa\s+đơn)/ui', $valClean)) {
                     $rewritten = $prefix.'**Yêu cầu hóa đơn:** Có hỗ trợ **xuất hóa đơn đỏ VAT** đầy đủ';
                 }
             } elseif ($labelAscii === 'ngan sach' && $wordCount <= 5 && ! preg_match('/(?:dự\s+kiến|tối\s+đa|khoảng)/ui', $valClean)) {
@@ -812,14 +840,26 @@ class SatekChatGuardService
             $result = $intro.$result;
         }
 
-        // On full summary requests ("tóm tắt ... yêu cầu cuối cùng"), preserve finalized package name if model omitted it
-        if ($pinnedSpecs !== ''
-            && preg_match('/tóm\s+tắt.{0,40}(?:yêu\s+cầu|thông\s+tin)/ui', $latestUser)
-            && preg_match('/\b(Web\s*Tặng(?:\s*0đ)?|Landing\s*Page|Website\s*Giới\s*Thiệu|Web\s*[0-3]|Business\s*[1-4]|Email\s*Start\s*\d+|VPS\s*(?:Premium(?:\s*Gold)?|SSD\s*Platinum)?\s*\d*)\b/ui', $pinnedSpecs, $pkgMatch)
-        ) {
-            $pkg = trim($pkgMatch[1]);
-            $pkgPattern = '/\b'.preg_quote($pkg, '/').'\b/ui';
-            if (! preg_match($pkgPattern, $result)) {
+        // On full summary requests ("tóm tắt ... thông tin cá nhân và yêu cầu cuối cùng"), preserve missing contact phone & finalized package
+        if (preg_match('/tóm\s+tắt.{0,40}(?:yêu\s+cầu|thông\s+tin)/ui', $latestUser)) {
+            $phone = is_string($ctx['effective_phone'] ?? null) ? trim((string) $ctx['effective_phone']) : '';
+            $name = is_string($ctx['effective_name'] ?? null) ? trim((string) $ctx['effective_name']) : '';
+            if ($phone !== '' && ! str_contains(preg_replace('/\D+/', '', $result) ?? '', preg_replace('/\D+/', '', $phone) ?? '')) {
+                $contactLine = $name !== ''
+                    ? "- **Thông tin liên hệ:** Anh/chị **{$name}** — số điện thoại **{$phone}**"
+                    : "- **Số điện thoại liên hệ:** Số **{$phone}**";
+                $result = str_contains($result, "\n- ")
+                    ? preg_replace('/\n(?=- )/u', "\n{$contactLine}\n", $result, 1) ?? ($contactLine."\n".$result)
+                    : $contactLine."\n".$result;
+            }
+
+            $pkg = null;
+            if ($pinnedSpecs !== '' && preg_match('/chốt\s+gói\s+(Web\s*Tặng(?:\s*0đ)?|Landing\s*Page|Website\s*Giới\s*Thiệu|Web\s*[0-3]|Business\s*[1-4]|Email\s*Start\s*\d+|VPS\s*(?:Premium(?:\s*Gold)?|SSD\s*Platinum)?\s*\d*)/ui', $pinnedSpecs, $pm)) {
+                $pkg = trim($pm[1]);
+            } elseif ($pinnedSpecs !== '' && preg_match('/\b(Web\s*Tặng(?:\s*0đ)?|Landing\s*Page|Website\s*Giới\s*Thiệu|Web\s*[0-3]|Business\s*[1-4]|Email\s*Start\s*\d+|VPS\s*(?:Premium(?:\s*Gold)?|SSD\s*Platinum)?\s*\d*)\b/ui', $pinnedSpecs, $pm)) {
+                $pkg = trim($pm[1]);
+            }
+            if ($pkg !== null && ! preg_match('/\b'.preg_quote($pkg, '/').'\b/ui', $result)) {
                 $result = rtrim($result)."\n- **Gói dịch vụ lựa chọn:** Triển khai theo **gói {$pkg}**";
             }
         }

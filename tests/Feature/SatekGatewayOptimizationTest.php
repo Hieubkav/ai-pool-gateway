@@ -1635,5 +1635,72 @@ EOT;
         ];
         $faq->storeFromResponseBody($ctxFaq, ['messages' => []], $refusalBody);
         $this->assertSame(0, \App\Models\AiFaqCache::count());
+
+        // 4. Turn-1 preserves stated industry, comparison question skips false Web1 lock, inline comma-dump UX explodes & repairs wrong color
+        $turn1KeptIndustry = $extractor->mergeCumulativeSummary(
+            previousSummary: '',
+            modelSummary: '[KH: Thảo - 0971234567] Web2, 8 trang, đa ngôn ngữ Anh-Việt, VAT, màu xanh lá',
+            name: 'Thảo',
+            phone: '0971234567',
+            latestUserMessage: 'Chào shop, mình tên Thảo, SĐT 0971234567, mình cần làm website bán mỹ phẩm tông màu xanh lá tầm 8 trang, có đa ngôn ngữ Anh-Việt và xuất hóa đơn VAT nhé.',
+        );
+        $this->assertStringContainsString('website bán mỹ phẩm', mb_strtolower((string) $turn1KeptIndustry, 'UTF-8'));
+
+        $afterCompare = $extractor->mergeCumulativeSummary(
+            previousSummary: $turn1KeptIndustry,
+            modelSummary: 'So sánh Web1 129k/tháng vs Website Giới Thiệu 7.9tr, đề xuất chọn Website Giới Thiệu',
+            name: 'Thảo',
+            phone: '0971234567',
+            latestUserMessage: 'Ngân sách của mình tầm 8 triệu đổ lại thôi, hiện nên chọn gói Web1 129k/tháng hay Website Giới Thiệu trọn gói?',
+        );
+        $this->assertStringNotContainsString('gói Web1', (string) $afterCompare);
+
+        // Wrong color from sample browsing ("màu vàng") in recall turn gets repaired to pinned green ("màu xanh lá")
+        $ctxColorDrift = $guard->analyze([
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(phone: '0939112233', name: 'Thảo Nguyên', summary: '[KH: Thảo Nguyên - 0939112233] website bán mỹ phẩm, 8 trang, màu xanh lá | Tham khảo mẫu giao diện bất động sản', kbContent: 'Satek KB')],
+                ['role' => 'user', 'content' => 'Nãy giờ nhớ mình tên gì, SĐT nhiêu và đang thích web màu gì không?'],
+            ],
+        ]);
+        $driftBody = [
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'name' => 'Thảo Nguyên',
+                        'phone' => '0939112233',
+                        'summary' => 'Tên: Thảo Nguyên, SĐT: 0939112233',
+                        'reply' => '**Tên:** Thảo Nguyên, **SĐT:** 0939112233. Bạn đang quan tâm tới giao diện website bất động sản màu **vàng**.',
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ];
+        $fixedDrift = json_decode((string) ($guard->postProcessResponseBody($driftBody, $ctxColorDrift)['choices'][0]['message']['content'] ?? ''), true);
+        $this->assertStringContainsString('màu xanh lá', (string) ($fixedDrift['reply'] ?? ''));
+        $this->assertStringNotContainsString('Tên: Thảo Nguyên, SĐT:', (string) ($fixedDrift['summary'] ?? ''));
+
+        // Inline comma-dump (**Ngành**: phòng khám nha khoa, **số trang**: 12, **ngôn ngữ**: chỉ tiếng Việt, **VAT**: có.) upgrades cleanly
+        $ctxInline = $guard->analyze([
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(phone: '0939112233', name: 'Thảo Nguyên', summary: $merged, kbContent: 'Satek KB')],
+                ['role' => 'user', 'content' => 'Web mình chốt làm cho ngành gì, bao nhiêu trang và còn cần đa ngôn ngữ hay VAT không?'],
+            ],
+        ]);
+        $inlineBody = [
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'name' => 'Thảo Nguyên',
+                        'phone' => '0939112233',
+                        'summary' => $merged,
+                        'reply' => '**Ngành**: phòng khám nha khoa, **số trang**: 12, **ngôn ngữ**: chỉ tiếng Việt, **VAT**: có.',
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ];
+        $fixedInline = json_decode((string) ($guard->postProcessResponseBody($inlineBody, $ctxInline)['choices'][0]['message']['content'] ?? ''), true);
+        $inlineReply = (string) ($fixedInline['reply'] ?? '');
+        $this->assertStringContainsString('**Lĩnh vực website:** Thiết kế web cho **phòng khám nha khoa**', $inlineReply);
+        $this->assertStringContainsString('**Quy mô giao diện:** Dự kiến thiết kế **12 trang nội dung**', $inlineReply);
+        $this->assertStringContainsString('**Yêu cầu hóa đơn:** Có hỗ trợ **xuất hóa đơn đỏ VAT** đầy đủ', $inlineReply);
     }
 }
