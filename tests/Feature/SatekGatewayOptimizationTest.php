@@ -1130,4 +1130,70 @@ EOT;
         $sentSys = (string) ($recorded[0][0]->data()['messages'][0]['content'] ?? '');
         $this->assertStringContainsString('TRÍ NHỚ SỞ THÍCH & HỘI THOẠI', $sentSys);
     }
+
+    public function test_summary_merge_never_loses_concrete_color_on_paraphrase_and_recalls_la_nhieu(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.env_keys' => [
+                ['provider' => 'groq', 'name' => 'GROQ1', 'account_id' => 'groq', 'api_token' => 'gsk-test-summary-pin'],
+            ],
+            'cloudflare.adaptive_model_routing_enabled' => true,
+        ]);
+
+        // 1. Repro exact log #1501: model rewrites "website màu đỏ" into generic "màu website" + keeps off-topic refusal noise
+        $lead = app(\App\Services\Nlp\LeadAndSummaryExtractor::class);
+        $prev = 'Nam (0938472615) đã hỏi về website màu đỏ, thời gian kích hoạt .com.vn, SSL, địa chỉ Cần Thơ | Nam (0938472615) hỏi về màu sắc cá nhân, không liên quan đến sản phẩm/dịch vụ Satek.';
+        $sloppyModelSummary = 'Khách hàng Nam (0938472615) đã hỏi về màu website, thời gian kích hoạt, SSL, địa chỉ Cần Thơ | Nam (0938472615) hỏi về màu sắc cá nhân, không liên quan đến sản phẩm/dịch vụ Satek.';
+
+        $merged = (string) $lead->mergeCumulativeSummary($prev, $sloppyModelSummary, 'Nam', '0938472615');
+        $this->assertStringContainsString('màu đỏ', $merged);
+        $this->assertStringNotContainsString('không liên quan đến sản phẩm/dịch vụ Satek', $merged);
+
+        // If the customer later switches color explicitly, allow the new color to take effect cleanly
+        $switched = (string) $lead->mergeCumulativeSummary($merged, 'Khách Nam đổi sang chọn website màu xanh dương.', 'Nam', '0938472615');
+        $this->assertStringContainsString('màu xanh dương', $switched);
+
+        // 2. Colloquial "tôi có số điện thoại là nhiêu" routes to System-2 (memory-recall) and repairs refusal using stored phone
+        Http::fake([
+            'https://api.groq.com/openai/v1/chat/completions' => Http::response([
+                'id' => 'chatcmpl-recall-la-nhieu',
+                'object' => 'chat.completion',
+                'created' => time(),
+                'model' => 'openai/gpt-oss-120b',
+                'choices' => [[
+                    'index' => 0,
+                    'message' => [
+                        'role' => 'assistant',
+                        'content' => json_encode([
+                            'name' => null,
+                            'phone' => null,
+                            'summary' => 'Khách hỏi số điện thoại.',
+                            'reply' => 'Hiện tại tôi chưa có thông tin số điện thoại của anh/chị.',
+                        ], JSON_UNESCAPED_UNICODE),
+                    ],
+                    'finish_reason' => 'stop',
+                ]],
+                'usage' => ['prompt_tokens' => 410, 'completion_tokens' => 45, 'total_tokens' => 455],
+            ], 200),
+            '*/ai/run/@cf/baai/bge-reranker-base' => Http::response(['result' => ['response' => []], 'success' => true], 200),
+        ]);
+
+        $kb = "<file name=\"web.txt\">\nWebsite trọn gói đổi màu theo thương hiệu.\n</file>";
+        $res = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekResponseFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(phone: '0938472615', name: 'Nam', summary: $merged, kbContent: $kb)],
+                ['role' => 'user', 'content' => 'tôi có số điện thoại là nhiêu'],
+            ],
+        ])->assertOk();
+
+        $decoded = json_decode((string) $res->json('choices.0.message.content'), true);
+        $this->assertStringContainsString('0938472615', (string) ($decoded['reply'] ?? ''));
+
+        $recorded = Http::recorded();
+        $this->assertSame('openai/gpt-oss-120b', $recorded[0][0]->data()['model']);
+    }
 }

@@ -612,10 +612,10 @@ class SatekChatGuardService
             return $reply;
         }
 
-        $asksName = (bool) preg_match('/(?:(?:tôi|mình|em)\s+tên\s+(?:là\s+)?gì|tên\s+(?:của\s+)?(?:tôi|mình|em)\s+(?:là\s+)?gì|(?:nhớ|biết)\s+tên\s+(?:tôi|mình|em)|kiểm\s+tra\s+lại|what(?:\'s|\s+is)\s+my\s+name)/ui', $latest);
-        $asksPhone = (bool) preg_match('/(?:số\s+(?:điện\s+thoại|đt|dt)\s+(?:của\s+)?(?:tôi|mình|em)\s+(?:là\s+)?gì|(?:nhớ|biết|lưu)\s+(?:sđt|số\s+điện\s+thoại)|what(?:\'s|\s+is)\s+my\s+phone)/ui', $latest);
-        $asksColor = (bool) preg_match('/(?:mình|tôi|em)\s+(?:nói\s+|bảo\s+)?thích\s+(?:làm\s+)?(?:web(?:site)?\s+)?màu\s+gì|thích\s+màu\s+gì|màu\s+gì/ui', $latest);
-        $asksBudget = (bool) preg_match('/ngân\s+sách\s+(?:bao\s+nhiêu|mấy|tầm\s+bao\s+nhiêu|gì)/ui', $latest);
+        $asksName = (bool) preg_match('/(?:(?:tôi|mình|em)\s+(?:có\s+)?tên(?!\s+miền)\s+(?:là\s+)?(?:gì|nhiêu)|tên(?!\s+miền)\s+(?:của\s+)?(?:tôi|mình|em)\s+(?:là\s+)?gì|(?:nhớ|biết)\s+tên(?!\s+miền)\s+(?:tôi|mình|em)|kiểm\s+tra\s+lại|what(?:\'s|\s+is)\s+my\s+name)/ui', $latest);
+        $asksPhone = (bool) preg_match('/(?:(?:tôi|mình|em)\s+(?:có|dùng|xài)\s+(?:sđt|số\s+(?:điện\s+thoại|đt|dt))\s+(?:là\s+)?(?:gì|(?:bao\s+)?nhiêu)|(?:sđt|số\s+(?:điện\s+thoại|đt|dt))(?:\s+của)?\s+(?:tôi|mình|em)\s+(?:là\s+)?(?:gì|(?:bao\s+)?nhiêu)|(?:nhớ|biết|lưu)\s+(?:sđt|số\s+điện\s+thoại)|what(?:\'s|\s+is)\s+my\s+phone)/ui', $latest);
+        $asksColor = (bool) preg_match('/(?:(?:mình|tôi|em)\s+(?:(?:đã\s+|vừa\s+|nãy\s+|lúc\s+nãy\s+)?(?:nói|bảo)\s+(?:là\s+)?(?:mình\s+|tôi\s+|em\s+)?)?thích\s+(?:làm\s+)?(?:web(?:site)?\s+)?màu\s+(?:gì|nào)|thích\s+màu\s+(?:gì|nào)|màu\s+(?:yêu\s+thích\s+)?(?:của\s+)?(?:tôi|mình|em)\s+(?:là\s+)?(?:màu\s+)?(?:gì|nào))/ui', $latest);
+        $asksBudget = (bool) preg_match('/ngân\s+sách\s+(?:(?:của|mà)\s+(?:tôi|mình|em)\s+)?(?:là\s+)?(?:(?:bao\s+)?nhiêu|mấy|tầm\s+(?:bao\s+)?nhiêu|gì)/ui', $latest);
 
         $rememberedColor = null;
         if ($asksColor && $prevSummary !== ''

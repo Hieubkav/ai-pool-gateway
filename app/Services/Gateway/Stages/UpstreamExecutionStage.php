@@ -363,7 +363,7 @@ class UpstreamExecutionStage
     private function isMemoryRecallQuery(string $query): bool
     {
         return (bool) preg_match(
-            '/(?:(?:tôi|mình|em|anh|chị)\s+(?:đã\s+|vừa\s+|nãy\s+|lúc\s+nãy\s+|hôm\s+trước\s+)?(?:thích|nói|chọn|hỏi|cần|tên|muốn|dùng|để\s+lại)\s+(?:màu|cái|gói|nhiêu|gì|sao|bao\s+nhiêu|đâu)|(?:màu|ngân\s+sách|tên|sđt|số\s+điện\s+thoại)\s+(?:của\s+)?(?:tôi|mình|em)\s+(?:là\s+)?(?:gì|bao\s+nhiêu)|(?:nhắc\s+lại|kiểm\s+tra\s+lại)\b|what\s+(?:color|colour|budget|did\s+i|is\s+my\s+(?:name|phone|favorite)))/ui',
+            '/(?:(?:tôi|mình|em|anh|chị)\s+(?:đã\s+|vừa\s+|nãy\s+|lúc\s+nãy\s+|hôm\s+trước\s+)?(?:(?:nói|bảo|nhắn)\s+(?:là\s+|rằng\s+)?(?:mình\s+|tôi\s+|em\s+)?)?(?:thích|nói|bảo|chọn|hỏi|cần|tên(?!\s+miền)|muốn|dùng|để\s+lại)\s+(?:màu|cái|gói|nhiêu|gì|nào|sao|bao\s+nhiêu|đâu)|(?:tôi|mình|em)\s+(?:đang\s+)?(?:có|dùng|xài)\s+(?:tên(?!\s+miền)|sđt|số\s+(?:điện\s+thoại|đt|dt)|màu|ngân\s+sách)\s+(?:là\s+)?(?:gì|nào|(?:bao\s+)?nhiêu|mấy)|(?:màu|ngân\s+sách|tên(?!\s+miền)|sđt|số\s+(?:điện\s+thoại|đt|dt))(?:\s+(?:của|mà))?\s+(?:tôi|mình|em)(?:\s+(?:thích|chọn|nói|dùng|có))?\s+(?:là\s+)?(?:gì|nào|(?:bao\s+)?nhiêu|mấy)|(?:nhắc\s+lại|kiểm\s+tra\s+lại)\b|what\s+(?:color|colour|budget|did\s+i|is\s+my\s+(?:name|phone|favorite)))/ui',
             $query
         );
     }

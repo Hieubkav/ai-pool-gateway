@@ -446,9 +446,16 @@ class LeadAndSummaryExtractor
         $prevParts = $this->extractSummarySegments($prev);
         $currClean = trim((string) preg_replace('/^\[KH:[^\]]+\]\s*/u', '', $curr));
         $currClean = trim((string) preg_replace('/^Khách(?:\s+hàng)?:\s*[^|]+\|\s*/u', '', $currClean));
-        if ($this->isNoiseOrStaleDisavowalSegment($currClean, $name !== null && $name !== '', $phone !== null && $phone !== '')) {
+        if ($currClean !== '' && str_contains($currClean, '|')) {
+            $cleanSegments = array_values(array_filter(
+                array_map(static fn (string $s): string => trim($s), preg_split('/\s*\|\s*/u', $currClean) ?: []),
+                fn (string $s): bool => $s !== '' && ! $this->isNoiseOrStaleDisavowalSegment($s, $name !== null && $name !== '', $phone !== null && $phone !== '')
+            ));
+            $currClean = implode(' | ', $cleanSegments);
+        } elseif ($this->isNoiseOrStaleDisavowalSegment($currClean, $name !== null && $name !== '', $phone !== null && $phone !== '')) {
             $currClean = '';
         }
+        $missingPrefs = $this->extractMissingDurablePreferences($prev, $currClean);
         $currTokens = $currClean !== '' ? array_flip($this->text->tokenize($currClean, false)) : [];
 
         $preserved = [];
@@ -478,12 +485,19 @@ class LeadAndSummaryExtractor
             }
         }
 
-        if ($curr !== '' && $preserved === []) {
+        $alreadyPreservedText = implode(' | ', $preserved);
+        $pinMissing = array_values(array_filter(
+            $missingPrefs,
+            static fn (string $pref): bool => mb_stripos($alreadyPreservedText, $pref, 0, 'UTF-8') === false
+        ));
+        $pinPrefix = $pinMissing !== [] ? ('Ghi nhớ: '.implode(', ', $pinMissing)) : null;
+
+        if ($curr !== '' && $preserved === [] && $pinPrefix === null) {
             return $curr;
         }
 
         if ($currClean !== '') {
-            if ($anchorCoveredByCurr) {
+            if ($anchorCoveredByCurr && $pinPrefix === null) {
                 // Keep merged anchor at index 0 so durable customer preferences never drift to the droppable tail over 50+ turns
                 array_unshift($preserved, mb_substr($currClean, 0, 240, 'UTF-8'));
             } else {
@@ -496,6 +510,11 @@ class LeadAndSummaryExtractor
             } elseif ($replyTopic !== '' && ! preg_match('/^(?:Chào hỏi khách hàng|Cảm ơn \/ Kết thúc trao đổi|Ghi nhận thông tin liên hệ)$/u', $replyTopic)) {
                 $preserved[] = mb_substr($replyTopic, 0, 90, 'UTF-8');
             }
+        }
+
+        if ($pinPrefix !== null) {
+            // Re-pin concrete customer preferences (e.g. "màu đỏ", "ngân sách ...") if a rewritten summary paraphrased them away (like "màu website")
+            array_unshift($preserved, $pinPrefix);
         }
 
         $compacted = $this->compactAnchoredSegments($preserved, 5, 600);
@@ -525,7 +544,7 @@ class LeadAndSummaryExtractor
                 continue;
             }
 
-            $isPreferenceAnchor = (bool) preg_match('/(?:thích\s+(?:web(?:site)?\s+)?màu|tông\s+màu|màu\s+(?:đỏ|xanh|vàng|trắng|đen|cam|tím|hồng|nâu|xám)|ngân\s+sách\s+[\d.,]+)/ui', $p);
+            $isPreferenceAnchor = (bool) preg_match('/(?:thích\s+(?:web(?:site)?\s+)?màu|tông\s+màu|màu\s+(?:đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu|biển|navy|coban))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be)|ngân\s+sách\s+[\d.,]+)/ui', $p);
             if ($isPreferenceAnchor) {
                 if (! in_array($p, $preferences, true)) {
                     $preferences[] = $p;
@@ -556,6 +575,7 @@ class LeadAndSummaryExtractor
         if (preg_match('/^(?:Yêu cầu|Xin)\s+(?:thông tin\s+)?liên hệ(?:\s+để\s+báo giá)?\.?$/ui', $segment)
             || preg_match('/^Trước đó không có thông tin/ui', $segment)
             || preg_match('/(?:không\s+có\s+thông\s+tin\s+về.{1,60}trong\s+cuộc\s+trò\s+chuyện\s+trước|hiện\s+(?:tôi\s+)?chưa\s+có\s+thông\s+tin)/ui', $segment)
+            || preg_match('/(?:màu\s+sắc\s+cá\s+nhân|câu\s+hỏi).{0,30}không\s+liên\s+quan\s+đến\s+(?:sản\s+phẩm|dịch\s+vụ)/ui', $segment)
             || preg_match('/^(?:Alo+|Chào hỏi khách hàng|Cảm ơn \/ Kết thúc trao đổi|Ghi nhận thông tin liên hệ)$/ui', $segment)) {
             return true;
         }
@@ -569,6 +589,29 @@ class LeadAndSummaryExtractor
         }
 
         return false;
+    }
+
+    /**
+     * Extract concrete durable preferences (e.g. website color, stated budget) from previous summary
+     * whenever the newly rewritten summary omits that concrete attribute (such as paraphrasing "website màu đỏ" to "màu website").
+     *
+     * @return list<string>
+     */
+    private function extractMissingDurablePreferences(string $previousSummary, string $currClean): array
+    {
+        $missing = [];
+
+        $colorPattern = '/\bmàu\s+(đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu|biển|navy|coban))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be)\b/ui';
+        if (preg_match($colorPattern, $previousSummary, $pm) && ! preg_match($colorPattern, $currClean)) {
+            $missing[] = 'màu '.mb_strtolower(trim($pm[1]), 'UTF-8');
+        }
+
+        $budgetPattern = '/ngân\s+sách\s+(?:khoảng\s+|tầm\s+)?([\d.,]+\s*(?:triệu|tr|k|nghìn|đồng|đ|vnd|usd|\$))/ui';
+        if (preg_match($budgetPattern, $previousSummary, $bm) && ! preg_match($budgetPattern, $currClean)) {
+            $missing[] = 'ngân sách '.trim($bm[1]);
+        }
+
+        return $missing;
     }
 
     /**
