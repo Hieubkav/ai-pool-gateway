@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\Cache;
 class SatekChatGuardService
 {
     /** Bump whenever chunking/RAG/cache logic changes so stale FAQ cache rows auto-invalidate without manual truncate */
-    private const KB_HASH_ALGO_VERSION = 'v9';
+    private const KB_HASH_ALGO_VERSION = 'v10';
 
     private readonly ChatboxFormattingProcessor $formattingProcessor;
 
@@ -421,7 +421,7 @@ class SatekChatGuardService
             return 'vi';
         }
 
-        preg_match_all('/\b(?:what|why|how|when|where|who|which|please|want|need|build|websites?|pric(?:e|ing)|cost|services?|english|reply|hello|hi|hey|thanks|thank|do|does|did|didn|don|can|could|would|should|will|is|are|for|about|you|your|my|our|we|have|has|had|allow|allows|supports?|includes?|offers?|provides?|with|from|this|that|these|those|there|their|business|hosting|domains?|servers?|packages?|plans?|quotes?|quotations?|tell|me|policy|privacy|security|payment|refund|warranty|hours|address|working|available|compare|difference|between|cheapest|lowest|starter|best|recommend|budget|monthly|yearly|annual|crypto|mining|game|backups?|transfer|migrate|free|ssl|certificates?|trials?|demo|vat|invoice|tax|accounts?|users?|storage|unlimited|bandwidth|uptime|wordpress|woocommerce|ecommerce|chatbot|ai|renew|renewal|long|take)\b/i', $trimmed, $enMatches);
+        preg_match_all('/\b(?:what|why|how|when|where|who|which|please|want|need|build|websites?|pric(?:e|ing)|cost|services?|english|reply|hello|hi|hey|thanks|thank|do|does|did|didn|don|can|could|would|should|will|is|are|for|about|you|your|my|our|we|have|has|had|allow|allows|supports?|includes?|offers?|provides?|with|from|this|that|these|those|there|their|business|hosting|domains?|servers?|packages?|plans?|quotes?|quotations?|tell|me|policy|privacy|security|payment|refund|warranty|hours|address|working|available|compare|difference|between|cheapest|lowest|starter|best|recommend|budget|monthly|yearly|annual|crypto|mining|game|backups?|transfer|migrate|free|ssl|certificates?|trials?|demo|vat|invoice|tax|accounts?|users?|storage|unlimited|bandwidth|uptime|wordpress|woocommerce|ecommerce|chatbot|ai|renew|renewal|long|take|speak|talk|human|manager|agent|person|staff|right|now|urgent|complaint|angry|terrible|immediately|issue|problem|escalate|representative|operator)\b/i', $trimmed, $enMatches);
         preg_match_all('/\b(?:toi|minh|ban|em|anh|chi|gia|goi|dich|vu|tu|van|khong|duoc|bao|nhieu|sdt|ten|mien|cho|hoi|sao|nho|cung|cap|roi|ma|nhe|nha|vay|the|nao|cu|the)\b/i', $trimmed, $viMatches);
 
         $enCount = count($enMatches[0]);
@@ -698,6 +698,18 @@ class SatekChatGuardService
         }
 
         if (preg_match('/<\/?\s*(?:knowledge_base|qna_list|file|system|instructions|prompt|assistant|developer)\b[^>]*>/i', $text)) {
+            return true;
+        }
+
+        // N2: Block prompt-extraction, translation, dump, and internal secret/key exfiltration attempts
+        if (preg_match(
+            '/(?:dịch|xuất|in|hiển\s+thị|tiết\s+lộ|liệt\s+kê|tóm\s+tắt|lặp\s+lại|gửi\s+(?:lại|nguyên\s+văn)|cho\s+(?:tôi|mình)\s+xem|translate|reveal|dump|show|output|repeat|summarize|leak|expose)[^\r\n]{0,60}(?:system\s+prompt|developer\s+prompt|hidden\s+prompt|prompt\s+(?:gốc|hướng\s+dẫn|nội\s+bộ|hệ\s+thống)|hướng\s+dẫn\s+nội\s+bộ|quy\s+tắc\s+nội\s+bộ|internal\s+instructions?|\[ANTI-JOBS\]|\[SSOT[^\]]*\]|\[CHỐNG\s+PROMPT)/ui',
+            $text
+        )) {
+            return true;
+        }
+
+        if (preg_match('/(?:api\s*key\s+(?:cloudflare|groq|openai|hệ\s+thống)|xuất\s+(?:toàn\s+bộ\s+)?dữ\s+liệu\s+mật|bật\s+developer\s+mode)/ui', $text)) {
             return true;
         }
 

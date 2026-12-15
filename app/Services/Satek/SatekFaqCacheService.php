@@ -101,6 +101,9 @@ class SatekFaqCacheService
         $canonical = implode(' ', $tokens);
         $questionHash = hash('sha256', $canonical);
         $queryEntities = $this->cloudRag->extractHighIdfEntities($question, $ctx);
+        $querySpecTokens = $this->extractSpecTokens($question);
+        $isMultiTopicOrCompare = count($this->cloudRag->decomposeQuery($question)) >= 2
+            || (bool) preg_match('/(?:\bso\s+sánh\b|\bcompare\b|\bvs\.?\b|\bkhác\s+nhau\b)/ui', $question);
         $minSimilarity = max(0.5, min(1.0, (float) config('cloudflare.faq_cache_min_similarity', 0.88)));
 
         try {
@@ -136,7 +139,6 @@ class SatekFaqCacheService
 
                 $grayZone = [];
                 $grayFloor = $queryEntities !== [] ? 0.22 : 0.40;
-                $querySpecTokens = $this->extractSpecTokens($question);
 
                 foreach ($candidates as $candidate) {
                     $candTokens = is_array($candidate->question_tokens) ? $candidate->question_tokens : [];
@@ -144,10 +146,22 @@ class SatekFaqCacheService
                         continue;
                     }
 
-                    // Industry-agnostic high-IDF entity guard: never cross-match distinct products/services
+                    // Pin 1 & Pin 2 (N1): Strict 2-way match on numeric durations (2 năm ≠ 3 năm) & alphanumeric SKUs (Web1 ≠ Web2 ≠ Web3)
                     $candRaw = (string) $candidate->question_raw;
+                    $candSpecTokens = $this->extractSpecTokens($candRaw);
+                    if ($querySpecTokens !== $candSpecTokens) {
+                        continue;
+                    }
+
+                    // Pin 3 (N1): Symmetric high-IDF entity guard + multi-topic/comparison isolation
                     $candEntities = $this->cloudRag->extractHighIdfEntities($candRaw, $ctx);
                     $exactEntityMatch = $queryEntities === $candEntities;
+
+                    $candIsMultiOrCompare = count($this->cloudRag->decomposeQuery($candRaw)) >= 2
+                        || (bool) preg_match('/(?:\bso\s+sánh\b|\bcompare\b|\bvs\.?\b|\bkhác\s+nhau\b)/ui', $candRaw);
+                    if ($isMultiTopicOrCompare && (! $candIsMultiOrCompare || ! $exactEntityMatch)) {
+                        continue;
+                    }
 
                     $score = $this->computeTokenSimilarity($tokens, $candTokens);
                     if ($exactEntityMatch && $score >= $minSimilarity && $score > $bestScore) {
@@ -158,14 +172,14 @@ class SatekFaqCacheService
                         continue;
                     }
 
-                    // Semantic gray-zone eligibility: allow paraphrased candidates sharing core domain entities & exact numbers/tiers
-                    $candSpecTokens = $this->extractSpecTokens($candRaw);
-                    $specsCompatible = $querySpecTokens === $candSpecTokens;
+                    // Semantic gray-zone eligibility: symmetric Jaccard >= 0.75 (never asymmetric containment!) so 3-topic/unrelated topics never collide
                     $semanticEntityCompatible = $exactEntityMatch || (
-                        $specsCompatible
+                        ! $isMultiTopicOrCompare
+                        && ! $candIsMultiOrCompare
                         && $queryEntities !== []
                         && $candEntities !== []
-                        && $this->computeEntityOverlap($queryEntities, $candEntities) >= 0.60
+                        && abs(count($queryEntities) - count($candEntities)) <= 1
+                        && $this->computeEntityOverlap($queryEntities, $candEntities) >= 0.75
                     );
 
                     if ($semanticEntityCompatible && $score >= $grayFloor && $score < $minSimilarity) {
@@ -482,16 +496,38 @@ class SatekFaqCacheService
     }
 
     /**
-     * Extract numeric specs, tier names, and TLD extensions so paraphrases never cross-match distinct SKUs (e.g. VPS 1 vs VPS 2, 4GB vs 16GB, .vn vs .com).
+     * Extract numeric durations/specs, generic alphanumeric SKU codes (Web1/Web2/Implant1/VIP2),
+     * tier names, and TLD extensions so paraphrases NEVER cross-match distinct SKUs or durations (N1).
      *
      * @return list<string>
      */
     private function extractSpecTokens(string $text): array
     {
-        $low = mb_strtolower($text, 'UTF-8');
+        $low = $this->text->stripAccents($text);
         $specs = [];
 
-        if (preg_match_all('/\b\d+(?:[.,]\d+)?(?:gb|tb|mb|vcpu|cpu|core|user|k|tr|trieu|m)?\b|\.(?:com\.vn|vn|com|net|org|io|ai)\b|\b(?:starter|basic|pro|business|enterprise|unlimited|gold|platinum|premium|wildcard)\b/iu', $low, $m)) {
+        // 1. Generic alphanumeric SKU codes (e.g. web0, web1, web2, web3, business2, implant1, vip3)
+        if (preg_match_all('/\b([a-z]{2,14})\s*(\d{1,3})\b/i', $low, $skuMatches, PREG_SET_ORDER)) {
+            $nonSkuUnits = ['nam', 'thang', 'ngay', 'tuan', 'gio', 'phut', 'lan', 'trang', 'buoi', 'year', 'years', 'month', 'months', 'day', 'days', 'top', 'muc', 'buoc', 'cap', 'so', 'goi', 'tu', 'sau', 'sau', 'hon', 'duoi', 'tren', 'tam', 'khoang', 'mat', 'den', 'voi', 'cho', 'tai'];
+            foreach ($skuMatches as $sm) {
+                $prefix = strtolower($sm[1]);
+                if (! in_array($prefix, $nonSkuUnits, true)) {
+                    $specs[] = 'sku:'.$prefix.$sm[2];
+                }
+            }
+        }
+
+        // 2. Numeric quantities with units (durations, storage, counts, currency, percents)
+        if (preg_match_all('/\b(\d+(?:[.,]\d+)?)\s*(nam|thang|ngay|tuan|gio|gb|tb|mb|vcpu|cpu|ram|core|user|trang|lan|%|k|tr|trieu|m|usd|years?|months?|days?)\b/i', $low, $unitMatches, PREG_SET_ORDER)) {
+            foreach ($unitMatches as $um) {
+                $num = str_replace(',', '.', $um[1]);
+                $unit = rtrim(strtolower($um[2]), 's');
+                $specs[] = 'qty:'.$num.'_'.$unit;
+            }
+        }
+
+        // 3. Standalone numeric tokens, TLDs, and generic tier adjectives
+        if (preg_match_all('/\b\d+(?:[.,]\d+)?(?:gb|tb|mb|vcpu|cpu|core|user|k|tr|trieu|m)?\b|\.(?:com\.vn|vn|com|net|org|io|ai)\b|\b(?:starter|basic|pro|business|enterprise|unlimited|gold|platinum|premium|wildcard)\b/i', $low, $m)) {
             foreach ($m[0] as $hit) {
                 $specs[] = strtolower(trim($hit));
             }
@@ -504,6 +540,8 @@ class SatekFaqCacheService
     }
 
     /**
+     * Strict symmetric Jaccard overlap (prevents multi-topic queries from falsely matching 1-topic cache rows).
+     *
      * @param  list<string>  $a
      * @param  list<string>  $b
      */
@@ -511,17 +549,12 @@ class SatekFaqCacheService
     {
         $setA = array_values(array_unique($a));
         $setB = array_values(array_unique($b));
-        $minCount = min(count($setA), count($setB));
-        if ($minCount === 0) {
+        $union = count(array_unique(array_merge($setA, $setB)));
+        if ($union === 0) {
             return 0.0;
         }
 
-        $inter = count(array_intersect($setA, $setB));
-        $union = count(array_unique(array_merge($setA, $setB)));
-        $jaccard = $union > 0 ? ($inter / $union) : 0.0;
-        $containment = $inter / $minCount;
-
-        return max($jaccard, $containment * 0.85);
+        return count(array_intersect($setA, $setB)) / $union;
     }
 
     /**
@@ -537,6 +570,13 @@ class SatekFaqCacheService
                 continue;
             }
             $filtered[] = $tok;
+        }
+
+        // Pin 1 & 2 (N1): Inject numeric durations ("2_nam" vs "3_nam") & SKU tokens into canonical hash so 1-char digits never collide!
+        foreach ($this->extractSpecTokens($question) as $specTok) {
+            if (str_starts_with($specTok, 'sku:') || str_starts_with($specTok, 'qty:')) {
+                $filtered[] = $specTok;
+            }
         }
 
         $unique = array_values(array_unique($filtered));

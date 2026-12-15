@@ -86,7 +86,7 @@ class SatekCloudRagService
         $originalTotalTokens = $this->estimateVietnameseTokens(mb_strlen($systemPrompt, 'UTF-8'));
 
         // Cache chunked index + IDF stats dynamically by exact content hash -> 1-byte edit invalidates immediately
-        $cacheKey = 'satek_cloud_rag:v8:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
+        $cacheKey = 'satek_cloud_rag:v9:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
         $index = Cache::remember($cacheKey, 3600, function () use ($ctx, $systemPrompt): array {
             $parsed = is_array($ctx['parsed'] ?? null)
                 ? $ctx['parsed']
@@ -141,6 +141,13 @@ class SatekCloudRagService
         $maxQna = max((int) config('cloudflare.cloud_rag_max_qna', 2), 1);
         $maxChunks = max((int) config('cloudflare.cloud_rag_max_chunks', 3), 1);
         $baseMaxChars = max((int) config('cloudflare.cloud_rag_max_chars', 3100), 1600);
+
+        // N5: Expand chunk budget cleanly on 3+ distinct sub-topic queries so every topic gets its dedicated chunk
+        $subQueryCount = count($this->decomposeQuery($latestUserOnly !== '' ? $latestUserOnly : $query));
+        if ($subQueryCount >= 3) {
+            $maxChunks = max($maxChunks, 4);
+            $baseMaxChars += 650;
+        }
 
         // Adapt context budget when conversation history grows so total real tokens stay well under Groq's 8000 TPM limit
         $historyCount = max(0, count($messages) - 2);
@@ -944,6 +951,26 @@ class SatekCloudRagService
                     if ($src !== '') {
                         $allowedSources[$src] = true;
                     }
+                }
+            }
+        }
+
+        // Preserve any file whose chunks cover >= 2 distinct rare/must-cover terms (e.g. "hoan tien" + "vps")
+        if (count($mustCoverTerms) >= 2) {
+            foreach ($chunks as $idx => $chunk) {
+                $src = (string) ($chunk['source'] ?? '');
+                if ($src === '' || isset($allowedSources[$src])) {
+                    continue;
+                }
+                $bodyNorm = $this->text->normalizeForSearch(($chunkCleanTitles[$idx] ?? '').' '.($chunk['content'] ?? ''));
+                $hits = 0;
+                foreach ($mustCoverTerms as $term) {
+                    if ($term !== '' && str_contains($bodyNorm, $term)) {
+                        $hits++;
+                    }
+                }
+                if ($hits >= 2) {
+                    $allowedSources[$src] = true;
                 }
             }
         }

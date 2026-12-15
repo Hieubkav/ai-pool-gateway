@@ -86,7 +86,9 @@ class UpstreamExecutionStage
         }
 
         $isEscalation = ($routing['reason'] ?? null) === 'fallback_system2';
-        $fetchLimit = ($isEscalation || $context->isSatek()) ? max($maxAttempts * 3, 10) : $maxAttempts;
+        // N6: Keep up to 5 failover candidates for Satek so burst 429s fail over smoothly within the 24s SLA cap
+        $effectiveLimit = $context->isSatek() ? max($maxAttempts, 5) : $maxAttempts;
+        $fetchLimit = ($isEscalation || $context->isSatek()) ? max($effectiveLimit * 2, 10) : $maxAttempts;
         $candidates = $this->pool->pickCandidates($fetchLimit, $context->upstreamPayload, $targetModel);
 
         if ($candidates->isNotEmpty()) {
@@ -95,7 +97,7 @@ class UpstreamExecutionStage
                 $candidates = $candidates
                     ->sortByDesc(static fn (PoolKey $candidate): int => $candidate->isGroq() ? 1 : 0)
                     ->values()
-                    ->take($maxAttempts);
+                    ->take($effectiveLimit);
             } elseif ($context->isSatek() && $candidates->count() > 1 && ! $candidates->first()->isGroq()) {
                 // Keep Attempt #0 fair to smart_balance, then immediately place fast Groq keys ahead of secondary slow CF keys so a single 15s CF timeout never cascades into a 24s SLA 504->417
                 $first = $candidates->first();
@@ -103,9 +105,9 @@ class UpstreamExecutionStage
                     ->slice(1)
                     ->sortByDesc(static fn (PoolKey $candidate): int => $candidate->isGroq() ? 1 : 0)
                     ->values();
-                $candidates = collect([$first])->merge($backups)->take($maxAttempts);
+                $candidates = collect([$first])->merge($backups)->take($effectiveLimit);
             } else {
-                $candidates = $candidates->take($maxAttempts);
+                $candidates = $candidates->take($effectiveLimit);
             }
         }
 

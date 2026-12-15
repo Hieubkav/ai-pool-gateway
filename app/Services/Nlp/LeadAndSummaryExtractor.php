@@ -458,6 +458,10 @@ class LeadAndSummaryExtractor
                 return null;
             }
             if ($latestUserMessage !== '' && ! preg_match('/\bmẫu(?:\s+(?:web(?:site)?|giao\s+diện))?\b/ui', $latestUserMessage)) {
+                $turn1State = (new CustomerSpecState())->applyTurnUpdate($latestUserMessage, $curr);
+                if ($turn1State->slotCount() >= 2) {
+                    return $turn1State->renderPinnedLine() ?? $curr;
+                }
                 $missingOnTurn1 = $this->extractMissingDurablePreferences($latestUserMessage, $curr);
                 if ($missingOnTurn1 !== []) {
                     return $this->truncateCleanly($curr.', '.implode(', ', $missingOnTurn1), 450);
@@ -474,11 +478,28 @@ class LeadAndSummaryExtractor
         $prevSegments = $this->extractSummarySegments($prev, $name, $phone);
         $currBody = $this->cleanLeadAndNoiseFromModelSummary($curr, $name, $phone);
 
+        // N3: Split durable spec segments vs non-spec topic segments and manage specs via 7-slot CustomerSpecState
+        $prevSpecSegments = [];
+        $prevTopicSegments = [];
+        foreach ($prevSegments as $seg) {
+            if ($this->isDurableSpecClause($seg)) {
+                $prevSpecSegments[] = $seg;
+            } else {
+                $prevTopicSegments[] = $seg;
+            }
+        }
+
+        $specState = CustomerSpecState::fromSegments($prevSpecSegments);
+        $hadMultiSlotSpecs = $specState->slotCount() >= 2;
+
         if ($this->isPureMemoryRecallMessage($latestUserMessage)) {
-            $prevUpdated = $this->applyInPlaceUpdatesToSegments($prevSegments, $currBody, $latestUserMessage, $phone);
-            $hasExplicitNewChange = (bool) preg_match('/(?:đổi\s+(?:sang|qua|thành)|thêm\s+(?:tính\s+năng|ngôn\s+ngữ)|bỏ\s+(?:phần|đa\s+ngôn\s+ngữ)|chốt\s+gói|nâng\s+lên|tăng\s+ngân\s+sách)/ui', $latestUserMessage);
+            $hasExplicitNewChange = (bool) preg_match('/(?:đổi\s+(?:sang|qua|thành)|thêm\s+(?:tính\s+năng|ngôn\s+ngữ)|bỏ\s+(?:phần|đa\s+ngôn\s+ngữ|VAT)|chốt\s+gói|nâng\s+lên|tăng\s+ngân\s+sách)/ui', $latestUserMessage);
             if (! $hasExplicitNewChange) {
-                return $this->assembleSummaryString($leadHeader, $prevUpdated, $leadStyle, $name, $phone) ?? $prev;
+                $recalledSegments = $hadMultiSlotSpecs
+                    ? array_values(array_filter(array_merge([$specState->renderPinnedLine()], $prevTopicSegments)))
+                    : $this->applyInPlaceUpdatesToSegments($prevSegments, $currBody, $latestUserMessage, $phone);
+
+                return $this->assembleSummaryString($leadHeader, $recalledSegments, $leadStyle, $name, $phone) ?? $prev;
             }
         }
 
@@ -486,18 +507,37 @@ class LeadAndSummaryExtractor
             return $this->assembleSummaryString($leadHeader, $prevSegments, $leadStyle, $name, $phone) ?? $prev;
         }
 
-        $prevSegments = $this->applyInPlaceUpdatesToSegments(
-            $prevSegments,
-            $currBody,
-            $latestUserMessage,
-            $phone,
-        );
+        $specState->applyTurnUpdate($latestUserMessage, $currBody);
+        $useCanonicalSlots = $specState->slotCount() >= 2;
 
-        $novelSegments = $currBody !== ''
-            ? $this->extractNovelDeltaSegments($prevSegments, $currBody, $name, $phone)
-            : [];
+        if ($useCanonicalSlots) {
+            $pinnedLine = $specState->renderPinnedLine();
+            $baseSegments = $pinnedLine !== null ? array_merge([$pinnedLine], $prevTopicSegments) : $prevTopicSegments;
 
-        $merged = array_merge($prevSegments, $novelSegments);
+            // Only append genuinely non-spec topic deltas (never duplicate color/budget/industry/package updates already stored in the 7 slots)
+            $novelSegments = [];
+            if ($currBody !== '') {
+                foreach ($this->extractNovelDeltaSegments($baseSegments, $currBody, $name, $phone) as $delta) {
+                    if (! $this->isDurableSpecClause($delta)) {
+                        $novelSegments[] = $delta;
+                    }
+                }
+            }
+            $merged = array_merge($baseSegments, $novelSegments);
+        } else {
+            $prevSegments = $this->applyInPlaceUpdatesToSegments(
+                $prevSegments,
+                $currBody,
+                $latestUserMessage,
+                $phone,
+            );
+
+            $novelSegments = $currBody !== ''
+                ? $this->extractNovelDeltaSegments($prevSegments, $currBody, $name, $phone)
+                : [];
+
+            $merged = array_merge($prevSegments, $novelSegments);
+        }
 
         if ($currBody === '' && $novelSegments === [] && ! $this->isPureMemoryRecallMessage($latestUserMessage)) {
             $cleanQ = preg_replace('/\s+/u', ' ', trim($latestUserMessage)) ?? '';
@@ -510,14 +550,16 @@ class LeadAndSummaryExtractor
             }
         }
 
-        // Preserve any missing concrete preference inside index 0 itself so seg0 never slides down to droppable index 1
-        $missingPrefs = $this->extractMissingDurablePreferences($prev, implode(' | ', $merged));
-        if ($missingPrefs !== []) {
-            $missingStr = implode(', ', $missingPrefs);
-            if ($merged !== [] && $this->isDurableSpecClause($merged[0])) {
-                $merged[0] = $this->truncateCleanly($merged[0], max(120, 230 - mb_strlen($missingStr, 'UTF-8') - 2)).', '.$missingStr;
-            } else {
-                array_unshift($merged, 'Ghi nhớ: '.$missingStr);
+        // Preserve any missing concrete preference inside index 0 itself when NOT already governed by canonical 7-slot state
+        if (! $useCanonicalSlots) {
+            $missingPrefs = $this->extractMissingDurablePreferences($prev, implode(' | ', $merged));
+            if ($missingPrefs !== []) {
+                $missingStr = implode(', ', $missingPrefs);
+                if ($merged !== [] && $this->isDurableSpecClause($merged[0])) {
+                    $merged[0] = $this->truncateCleanly($merged[0], max(120, 230 - mb_strlen($missingStr, 'UTF-8') - 2)).', '.$missingStr;
+                } else {
+                    array_unshift($merged, 'Ghi nhớ: '.$missingStr);
+                }
             }
         }
 

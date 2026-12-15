@@ -77,7 +77,7 @@ class StyleAndRegisterProcessor implements ReplyPostProcessorInterface
         //    and NO diagnostic question, pivot the closing into a concise register-accurate diagnostic question.
         if ($style === 'consultative' && ! str_contains($candidate, '?') && mb_strlen($candidate, 'UTF-8') >= 90) {
             $latestUser = trim((string) ($ctx['latest_user_message'] ?? ''));
-            $isAdvisoryCompare = (bool) preg_match('/(?:nên\s+chọn|khác\s+nhau|so\s+sánh|phù\s+hợp|gợi\s+ý|tư\s+vấn)/ui', $latestUser);
+            $isAdvisoryCompare = (bool) preg_match('/(?:nên\s+chọn|chọn\s+gói\s+nào|phù\s+hợp\s+gói\s+nào|gói\s+nào\s+phù\s+hợp|khác\s+nhau|so\s+sánh|phù\s+hợp|gợi\s+ý|tư\s+vấn)/ui', $latestUser);
             $isNotRefusal = ! preg_match('/(?:chưa\s+có\s+thông\s+tin|chưa\s+niêm\s+yết|không\s+hỗ\s+trợ|rất\s+tiếc)/ui', $candidate);
 
             if ($isAdvisoryCompare && $isNotRefusal) {
