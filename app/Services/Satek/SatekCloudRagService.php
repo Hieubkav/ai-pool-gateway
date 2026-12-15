@@ -86,7 +86,7 @@ class SatekCloudRagService
         $originalTotalTokens = $this->estimateVietnameseTokens(mb_strlen($systemPrompt, 'UTF-8'));
 
         // Cache chunked index + IDF stats dynamically by exact content hash -> 1-byte edit invalidates immediately
-        $cacheKey = 'satek_cloud_rag:v9:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
+        $cacheKey = 'satek_cloud_rag:v10:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
         $index = Cache::remember($cacheKey, 3600, function () use ($ctx, $systemPrompt): array {
             $parsed = is_array($ctx['parsed'] ?? null)
                 ? $ctx['parsed']
@@ -466,7 +466,13 @@ class SatekCloudRagService
             $titleOwnerTerms = $this->extractTitleOwnerTokens($query, $index);
             $rareTerms = $this->extractRareQueryTerms($query, $idf, $vocab, max((int) $index['doc_count'], 1));
         }
-        $mustCoverTerms = array_values(array_unique(array_merge($titleOwnerTerms, $rareTerms)));
+
+        // Order must-cover terms by specificity (IDF descending) so ultra-rare attributes (e.g. "hoan", "uptime", "zirconia")
+        // are ALWAYS seeded before broad product-category titles, while corpus-validated SKUs keep top priority.
+        $combinedAnchors = array_values(array_unique(array_merge($rareTerms, $titleOwnerTerms)));
+        usort($combinedAnchors, static fn (string $a, string $b): int => ($idf[$b] ?? 0.0) <=> ($idf[$a] ?? 0.0));
+        $mustCoverTerms = $combinedAnchors;
+
         // Industry-agnostic alphanumeric SKU/plan code detection (e.g. Web2, Pro3, VIP1, Business2, Plan4...) validated against tenant corpus
         if (preg_match_all('/\b([a-z]{2,14}\s*\d{1,3})\b/ui', $primaryUserQuery.' '.$query, $skuMatches)) {
             $skuTokens = [];
@@ -483,14 +489,26 @@ class SatekCloudRagService
         }
         $isMultiTopic = count($subQueries) >= 2 || count($mustCoverTerms) >= 2;
         $queryPercents = $this->extractQueryPercents($query);
+        $oovRatio = $this->computeQueryOovRatio($primaryUserQuery, $idf, $vocab);
 
-        // 0. File-Level Batch Pruning using Gatekeeper file_scores (reduces noise & BGE-M3 calls on large multi-file KBs)
+        // 0. File-Level Batch Pruning using Gatekeeper file_scores:
+        // preserve files owning title-owner terms OR matching >= 2 strictly rare body terms (DF <= 25%)
+        $strictRareTerms = array_values(array_filter(
+            $rareTerms,
+            static function (string $t) use ($idf, $index): bool {
+                $n = max((int) ($index['doc_count'] ?? 1), 1);
+                $strictThresh = log(1.0 + (($n - ($n * 0.25) + 0.5) / (($n * 0.25) + 0.5))) + 0.25;
+
+                return ($idf[$t] ?? 0.0) >= $strictThresh;
+            }
+        ));
+        $pruningAnchorTerms = array_values(array_unique(array_merge($titleOwnerTerms, $strictRareTerms)));
         [$activeChunks, $activeTitles, $prunedFilesNote] = $this->applyFileLevelPruning(
             $chunks,
             $chunkCleanTitles,
             $chunkTitleTokenSets,
             $fileScoreHints,
-            $titleOwnerTerms,
+            $pruningAnchorTerms,
             count($subQueries) >= 2
         );
 
@@ -521,6 +539,7 @@ class SatekCloudRagService
 
         // 3. Dense multilingual embedding (@cf/baai/bge-m3) ranking via RRF (runs only on pruned active chunks)
         $mode = 'sparse';
+        $topDenseIdx = null;
         if ($query !== '' && $this->embeddings->isEnabled()) {
             $localToOrig = array_keys($activeChunks);
             $activeChunkList = array_values($activeChunks);
@@ -541,10 +560,13 @@ class SatekCloudRagService
                         }
                     }
                     usort($denseRanked, static fn (array $a, array $b): int => $b['sim'] <=> $a['sim']);
+                    $topDenseIdx = $denseRanked[0]['idx'] ?? null;
 
+                    // Cross-lingual queries (high OOV token ratio vs corpus) rely more strongly on multilingual dense semantics
+                    $denseWeight = $oovRatio >= 0.35 ? 1.90 : 1.35;
                     foreach (array_slice($denseRanked, 0, 15) as $rank => $row) {
                         $idx = $row['idx'];
-                        $rrfScores[$idx] = ($rrfScores[$idx] ?? 0.0) + (1.35 / (self::RRF_K + ($rank + 1)));
+                        $rrfScores[$idx] = ($rrfScores[$idx] ?? 0.0) + ($denseWeight / (self::RRF_K + ($rank + 1)));
                     }
                 }
             }
@@ -572,6 +594,17 @@ class SatekCloudRagService
                         break;
                     }
                 }
+            }
+        }
+
+        // Structural URL-seeking boost (100% domain-agnostic): when user explicitly asks for a link/URL,
+        // boost chunks whose actual https:// URL lines / path slugs match the query's topic tokens.
+        $urlMatchedIds = [];
+        if ($this->isUrlSeekingQuery($primaryUserQuery)) {
+            $urlScored = $this->scoreUrlMatchingChunks($primaryUserQuery, $activeChunks, $idf);
+            foreach ($urlScored as $uIdx => $uScore) {
+                $rrfScores[$uIdx] = ($rrfScores[$uIdx] ?? 0.0) + min(0.034, 0.014 + ($uScore * 0.004));
+                $urlMatchedIds[] = $uIdx;
             }
         }
 
@@ -652,7 +685,32 @@ class SatekCloudRagService
             return true;
         };
 
-        // 5a. Guarantee authoritative title-owner / rare-term chunks FIRST so overview pages never starve dedicated service files
+        // 5a-0. On explicit URL-seeking queries ("link nào", "gửi link"), lock in the #1 URL-matching chunk first
+        if ($urlMatchedIds !== []) {
+            $tryAdd($urlMatchedIds[0], true);
+        }
+
+        // Precompute query anchor tokens + per-file title-owner affinity so multi-attribute queries
+        // (e.g. "<service> + <policy/SLA/spec>") pick the chunk combining BOTH attributes over an unrelated file.
+        $queryAnchorTokens = array_values(array_unique(array_merge(
+            $this->text->tokenize($primaryUserQuery, true),
+            $mustCoverTerms
+        )));
+        $sourceTitleAffinity = [];
+        foreach ($activeChunks as $idx => $chunk) {
+            $src = (string) ($chunk['source'] ?? '');
+            if ($src === '') {
+                continue;
+            }
+            $sourceTitleAffinity[$src] ??= [];
+            foreach ($titleOwnerTerms as $tTerm) {
+                if (isset($chunkTitleTokenSets[$idx][$tTerm])) {
+                    $sourceTitleAffinity[$src][$tTerm] = true;
+                }
+            }
+        }
+
+        // 5a. Guarantee authoritative rare-term / title-owner chunks FIRST (IDF-sorted with co-occurrence scoring)
         foreach ($mustCoverTerms as $term) {
             $hasTitleOwnerInCorpus = false;
             foreach ($activeChunks as $idx => $chunk) {
@@ -664,7 +722,14 @@ class SatekCloudRagService
 
             $alreadyCovered = false;
             foreach ($pickedIds as $pid) {
-                if ($hasTitleOwnerInCorpus ? isset($chunkTitleTokenSets[$pid][$term]) : isset($chunkTokenSets[$pid][$term])) {
+                $pidSrc = (string) ($chunks[$pid]['source'] ?? '');
+                if ($hasTitleOwnerInCorpus) {
+                    if (isset($chunkTitleTokenSets[$pid][$term])
+                        || (isset($chunkTokenSets[$pid][$term]) && isset($sourceTitleAffinity[$pidSrc][$term]))) {
+                        $alreadyCovered = true;
+                        break;
+                    }
+                } elseif (isset($chunkTokenSets[$pid][$term])) {
                     $alreadyCovered = true;
                     break;
                 }
@@ -679,15 +744,38 @@ class SatekCloudRagService
             foreach ($activeChunks as $idx => $chunk) {
                 $inTitle = isset($chunkTitleTokenSets[$idx][$term]);
                 $inBody = isset($chunkTokenSets[$idx][$term]);
-                if ($hasTitleOwnerInCorpus ? ! $inTitle : ! $inBody) {
+                if (! $inTitle && ! $inBody) {
                     continue;
                 }
-                $score = ($rrfScores[$idx] ?? 0.0) * 100.0 + ($sparseRawScores[$idx] ?? 0.0) + ($inTitle ? 10.0 : 0.0);
+                $score = ($rrfScores[$idx] ?? 0.0) * 100.0 + ($sparseRawScores[$idx] ?? 0.0) + ($inTitle ? 7.5 : 0.0);
+
+                // Co-occurrence reward: prefer chunks that satisfy MORE distinct query tokens simultaneously
+                $coOccurHits = 0;
+                foreach ($queryAnchorTokens as $qTok) {
+                    if ($qTok !== $term && isset($chunkTokenSets[$idx][$qTok])) {
+                        $coOccurHits++;
+                    }
+                }
+                $score += ($coOccurHits * 4.5);
+
+                // File-level topic affinity: when a rare attribute (e.g. "uptime", "warranty") appears across multiple services,
+                // prefer the chunk belonging to the service file that owns the query's title-owner term (e.g. "email").
+                $src = (string) ($chunk['source'] ?? '');
+                $otherOwnedCount = 0;
+                foreach (array_keys($sourceTitleAffinity[$src] ?? []) as $ownedTerm) {
+                    if ($ownedTerm !== $term) {
+                        $otherOwnedCount++;
+                    }
+                }
+                if ($otherOwnedCount > 0) {
+                    $score += ($otherOwnedCount * 4.5);
+                }
+
                 // Industry-agnostic: prefer chunks containing concrete price/spec definitions for the SKU over intro summaries
                 if ($isSkuTerm && preg_match('/\b'.preg_quote($term, '/').'\b[^\r\n]{0,120}(?:\d+[.,]\d{3}\s*đ|\d+\s*(?:triệu|tr|k|usd|\$)|:\s*\d)/iu', $chunk['content'])) {
                     $score += 14.0;
                 }
-                if (mb_strlen($chunk['content'], 'UTF-8') < 220) {
+                if (! $inTitle && mb_strlen($chunk['content'], 'UTF-8') < 220) {
                     $score *= 0.35;
                 }
                 if ($score > $bestScore) {
@@ -699,6 +787,11 @@ class SatekCloudRagService
             if ($bestForTerm !== null) {
                 $tryAdd($bestForTerm, true);
             }
+        }
+
+        // 5a-1. On cross-lingual queries (high OOV ratio), preserve the #1 multilingual dense winner if space remains
+        if ($oovRatio >= 0.35 && $topDenseIdx !== null) {
+            $tryAdd($topDenseIdx, true);
         }
 
         // 5a-bis. Guarantee up to 2 chunks matching an explicit discount % from query/follow-up (e.g. "giảm 30%" -> "Gói nào dị")
@@ -1080,6 +1173,9 @@ class SatekCloudRagService
 
     /**
      * Identify high-IDF terms in query (appearing in <= 40% of chunks), sorted rarest first.
+     * Excludes universal question/transaction boilerplate words so rare-term anchors stay focused on real domain attributes,
+     * and bridges out-of-vocabulary cross-lingual tokens (e.g. English "refund" on a Vietnamese KB)
+     * to corpus-present ultra-rare equivalents dynamically via the active tenant's IDF map.
      *
      * @param  array<string, float>  $idf
      * @param  list<string>  $vocab
@@ -1091,21 +1187,168 @@ class SatekCloudRagService
             return [];
         }
 
+        // Universal non-domain question/transaction boilerplate (same spirit as extractTitleOwnerTokens)
+        $genericQueryNoise = [
+            'dich', 'vu', 'bang', 'gia', 'tong', 'quan', 'chi', 'tiet', 'thong', 'tin',
+            'chinh', 'sach', 'quy', 'dinh', 'goi', 'bao', 'nhieu', 'thue', 'mua', 'ban',
+            'sao', 'ben', 'cua', 'cho', 'hoi', 've', 'san', 'pham', 'cong', 'ty', 'trong',
+            'ap', 'dung', 'the', 'nao', 'khi', 'dau', 'may', 'loai', 'khac', 'them', 'xem',
+            'gui', 'link', 'url', 'trang', 'what', 'how', 'much', 'your', 'about', 'info',
+            'detail', 'details', 'service', 'services', 'price', 'pricing', 'package', 'plan',
+            'policy', 'for', 'and', 'the', 'with',
+        ];
+
         // Threshold for terms appearing in <= 40% of chunks
         $threshold = log(1.0 + (($docCount - ($docCount * 0.40) + 0.5) / (($docCount * 0.40) + 0.5))) + 0.25;
         $tokens = $this->text->tokenize($query, true);
         $rare = [];
 
         foreach ($tokens as $tok) {
+            if (in_array($tok, $genericQueryNoise, true) || ctype_digit($tok)) {
+                continue;
+            }
             $resolved = isset($idf[$tok]) ? $tok : ($this->text->fuzzyResolveToken($tok, $vocab) ?? $tok);
+            if (in_array($resolved, $genericQueryNoise, true) || ctype_digit($resolved)) {
+                continue;
+            }
             if (isset($idf[$resolved]) && $idf[$resolved] >= $threshold) {
                 $rare[$resolved] = $idf[$resolved];
+            }
+        }
+
+        foreach ($this->text->expandOovSynonymTokens($query, $idf, $docCount) as $synTok => $synIdf) {
+            if (! in_array($synTok, $genericQueryNoise, true)) {
+                $rare[$synTok] = max($rare[$synTok] ?? 0.0, $synIdf);
             }
         }
 
         arsort($rare);
 
         return array_slice(array_keys($rare), 0, 5);
+    }
+
+    /**
+     * Compute fraction of non-stopword query tokens that do not exist in the tenant's corpus vocabulary
+     * (purely mathematical cross-lingual signal — works for any language pair and any industry).
+     *
+     * @param  array<string, float>  $idf
+     * @param  list<string>  $vocab
+     */
+    private function computeQueryOovRatio(string $query, array $idf, array $vocab): float
+    {
+        if ($idf === [] || trim($query) === '') {
+            return 0.0;
+        }
+
+        $tokens = array_values(array_filter(
+            $this->text->tokenize($query, true),
+            static fn (string $t): bool => strlen($t) >= 3 && ! ctype_digit($t)
+        ));
+        if ($tokens === []) {
+            return 0.0;
+        }
+
+        $oov = 0;
+        foreach ($tokens as $tok) {
+            if (isset($idf[$tok])) {
+                continue;
+            }
+            if (strlen($tok) >= 5 && $this->text->fuzzyResolveToken($tok, $vocab) !== null) {
+                continue;
+            }
+            $oov++;
+        }
+
+        return $oov / count($tokens);
+    }
+
+    /**
+     * Detect universal URL/link-seeking user intent in Vietnamese or English (zero tenant hardcoding).
+     */
+    private function isUrlSeekingQuery(string $query): bool
+    {
+        return trim($query) !== ''
+            && preg_match('/\b(?:link|url|đường\s+dẫn|liên\s+kết|trang\s+(?:web|nào)|website\s+nào|webpage|web\s+page)\b/ui', $query) === 1;
+    }
+
+    /**
+     * Score chunks containing actual `https?://` URLs by line-level + URL-slug overlap with query topic tokens.
+     *
+     * @param  array<int, array{source: string, title: string, content: string}>  $activeChunks
+     * @param  array<string, float>  $idf
+     * @return array<int, float> map of chunkIdx => relevance score (sorted descending)
+     */
+    private function scoreUrlMatchingChunks(string $query, array $activeChunks, array $idf): array
+    {
+        $urlMetaNoise = [
+            'link', 'url', 'duong', 'dan', 'lien', 'ket', 'trang', 'web', 'website', 'webpage',
+            'page', 'gui', 'xem', 'thu', 'nao', 'cong', 'ty', 'ben', 'cua', 've', 'co', 'chay',
+            'khong', 'ko', 'la', 'gi', 'cho', 'xin', 'send', 'give', 'show', 'what', 'where',
+            'the', 'your', 'for', 'about', 'company',
+        ];
+
+        $weighted = $this->text->buildWeightedTerms($query);
+        $topicTokens = [];
+        foreach ($weighted as $term => $weight) {
+            if (str_contains($term, ' ') || strlen($term) < 2 || in_array($term, $urlMetaNoise, true)) {
+                continue;
+            }
+            // Only keep primary query terms or high-IDF synonym expansions
+            if ($weight >= 1.0 || (isset($idf[$term]) && $idf[$term] >= 1.2)) {
+                $topicTokens[$term] = $weight >= 1.0 ? ($idf[$term] ?? 1.5) : min($idf[$term] ?? 1.0, 1.4) * 0.65;
+            }
+        }
+
+        if ($topicTokens === []) {
+            return [];
+        }
+
+        $scores = [];
+        foreach ($activeChunks as $idx => $chunk) {
+            $content = (string) ($chunk['content'] ?? '');
+            if (! str_contains($content, 'http://') && ! str_contains($content, 'https://')) {
+                continue;
+            }
+
+            $bestLineScore = 0.0;
+            $lines = preg_split('/\R/u', $content) ?: [$content];
+            foreach ($lines as $line) {
+                if (! preg_match_all('/https?:\/\/[^\s)\]>,"\'`]+/i', $line, $urlMatches)) {
+                    continue;
+                }
+
+                $lineTokens = array_flip($this->text->tokenize($line, false));
+                $slugTokens = [];
+                foreach ($urlMatches[0] as $u) {
+                    $path = (string) (parse_url($u, PHP_URL_PATH) ?? '');
+                    foreach ($this->text->tokenize($path, false) as $st) {
+                        $slugTokens[$st] = true;
+                    }
+                }
+
+                $lineScore = 0.0;
+                foreach ($topicTokens as $tok => $tokWeight) {
+                    if (isset($slugTokens[$tok])) {
+                        // Direct match inside the URL path slug itself (e.g. "/gioi-thieu", "/google-ads", "/nieng-rang")
+                        $lineScore += ($tokWeight * 2.2) + 1.5;
+                    } elseif (isset($lineTokens[$tok])) {
+                        $lineScore += $tokWeight;
+                    }
+                }
+
+                if ($lineScore > $bestLineScore) {
+                    $bestLineScore = $lineScore;
+                }
+            }
+
+            if ($bestLineScore > 0.0) {
+                $scores[$idx] = round($bestLineScore, 4);
+            }
+        }
+
+        arsort($scores);
+
+        return $scores;
     }
 
     /**

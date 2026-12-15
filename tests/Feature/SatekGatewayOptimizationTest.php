@@ -2357,4 +2357,165 @@ EOT;
         $withDiag = $guard->enforceStyleAndRegisterPostGuard($urlOnlyConsult, $guard->analyze($consultPayload));
         $this->assertStringContainsString('?', $withDiag);
     }
+
+    public function test_generic_ir_idf_first_cooccurrence_url_matching_and_budget_backfill_multi_tenant(): void
+    {
+        config([
+            'cloudflare.cloud_rag_enabled' => true,
+            'cloudflare.cloud_rag_min_tokens' => 200,
+            'cloudflare.cloud_rag_max_chunks' => 3,
+            'cloudflare.dense_rag_enabled' => false,
+            'cloudflare.rag_reranker_enabled' => false,
+        ]);
+
+        $rag = app(\App\Services\Satek\SatekCloudRagService::class);
+        $guard = app(\App\Services\Satek\SatekChatGuardService::class);
+
+        $makePayload = function (string $sys, string $user): array {
+            return [
+                'model' => 'default',
+                'response_format' => $this->satekResponseFormat(),
+                'messages' => [
+                    ['role' => 'system', 'content' => $sys],
+                    ['role' => 'user', 'content' => $user],
+                ],
+            ];
+        };
+
+        // 1. Hosting/Cloud KB (multiple pricing tables competing against a short commitment chunk + URL directory)
+        $pad = str_repeat('Thông tin chi tiết cấu hình kỹ thuật và bảng giá dịch vụ tiêu chuẩn cho doanh nghiệp. ', 18);
+        $hostingKb = <<<EOT
+<file name="infra.txt">
+## 1. CAM KẾT HẠ TẦNG CHUNG
+Datacenter Tier-3, tặng chứng chỉ SSL miễn phí. Cam kết SLA uptime 99.9% (Hosting/VPS) và hoàn tiền 30 ngày cho dịch vụ VPS/Hosting.
+
+## 2. BẢNG GIÁ WEB HOSTING
+Gói Hosting NVMe 1 từ 49.000đ/tháng, cPanel, backup hàng ngày. {$pad}
+
+## 3. BẢNG GIÁ VPS PREMIUM GOLD
+Gói VPS Gold 1 từ 269.000đ/tháng, 2 vCPU, 4GB RAM, băng thông không giới hạn. {$pad}
+
+## 4. BẢNG GIÁ VPS SSD PLATINUM
+Gói VPS Platinum từ 499.000đ/tháng, 4 vCPU, 8GB RAM. {$pad}
+</file>
+
+<file name="email.txt">
+## 1. BẢNG GIÁ 6 GÓI EMAIL SERVER
+Email Start 15GB giá 90.000đ/tháng, hỗ trợ chống spam và webmail. {$pad}
+
+## 3. TRIỂN KHAI, SLA & NÂNG CẤP EMAIL DOANH NGHIỆP
+Email doanh nghiệp kích hoạt nhanh, cam kết SLA uptime 99.9%, hỗ trợ SPF/DKIM/DMARC và chuyển dữ liệu miễn phí.
+</file>
+
+<file name="company.txt">
+## 3. GIỚI THIỆU & NĂNG LỰC CÔNG TY
+Đội ngũ kỹ sư hơn 10 năm kinh nghiệm triển khai giải pháp hạ tầng số. {$pad}
+
+## 4. DANH MỤC ĐƯỜNG DẪN CHÍNH THỨC
+- Trang chủ: https://acme-cloud.vn/
+- Giới thiệu công ty: https://acme-cloud.vn/gioi-thieu
+- Quảng cáo Google Ads: https://acme-cloud.vn/google-ads
+</file>
+
+<file name="web.txt">
+## 2. GÓI WEBSITE GIỚI THIỆU TRỌN GÓI
+Website giới thiệu doanh nghiệp 7.900.000đ trọn gói, tặng tên miền và hosting 1 năm. {$pad}
+</file>
+EOT;
+        $hostingSys = $this->buildSatekSystemPrompt(kbContent: $hostingKb);
+
+        // 1a. VI rare-attribute query (IDF-first): "hoàn tiền" must beat VPS/Hosting pricing tables
+        $pV32 = $makePayload($hostingSys, 'Chính sách hoàn tiền cho dịch vụ VPS/Hosting áp dụng trong bao nhiêu ngày?');
+        $rV32 = $rag->compressPayload($pV32, $guard->analyze($pV32));
+        $outV32 = (string) ($rV32['payload']['messages'][0]['content'] ?? '');
+        $this->assertStringContainsString('hoàn tiền 30 ngày', $outV32);
+
+        // 1b. Cross-lingual EN OOV bridge ("refund" -> corpus high-IDF "hoan")
+        $pV33 = $makePayload($hostingSys, 'What is your refund policy for VPS and Hosting?');
+        $rV33 = $rag->compressPayload($pV33, $guard->analyze($pV33));
+        $outV33 = (string) ($rV33['payload']['messages'][0]['content'] ?? '');
+        $this->assertStringContainsString('hoàn tiền 30 ngày', $outV33);
+
+        // 1c. Multi-service attribute co-occurrence ("email dn" + "uptime" -> picks Email's SLA chunk, not only VPS's)
+        $pV35 = $makePayload($hostingSys, 'email dn co cam ket uptime ko');
+        $rV35 = $rag->compressPayload($pV35, $guard->analyze($pV35));
+        $outV35 = (string) ($rV35['payload']['messages'][0]['content'] ?? '');
+        $this->assertStringContainsString('SLA & NÂNG CẤP EMAIL DOANH NGHIỆP', $outV35);
+
+        // 1d. Structural URL-seeking query ("Trang giới thiệu về Công ty là link nào?") -> picks URL slug /gioi-thieu
+        $pV12 = $makePayload($hostingSys, 'Trang giới thiệu về Công ty là link nào?');
+        $rV12 = $rag->compressPayload($pV12, $guard->analyze($pV12));
+        $outV12 = (string) ($rV12['payload']['messages'][0]['content'] ?? '');
+        $this->assertStringContainsString('https://acme-cloud.vn/gioi-thieu', $outV12);
+
+        // 2. Non-Web Multi-Tenant KB (Dental Clinic — proving ZERO domain hardcoding!)
+        $dentalPad = str_repeat('Phòng khám nha khoa tiêu chuẩn quốc tế với đội ngũ bác sĩ chuyên khoa giàu kinh nghiệm. ', 18);
+        $dentalKb = <<<EOT
+<file name="rang_su.txt">
+## 1. BẢNG GIÁ RĂNG SỨ ZIRCONIA
+Răng sứ Zirconia Đức giá 4.500.000đ/răng, thẩm mỹ tự nhiên. {$dentalPad}
+
+## 2. BẢNG GIÁ RĂNG SỨ CERCON
+Răng sứ Cercon HT giá 5.500.000đ/răng, chịu lực cao. {$dentalPad}
+
+## 3. CAM KẾT CHĂM SÓC & BẢO HÀNH RĂNG SỨ
+Toàn bộ răng sứ Zirconia và Cercon được cấp thẻ bảo hành chính hãng 10 năm, kiểm tra định kỳ miễn phí 6 tháng/lần.
+</file>
+
+<file name="nieng_rang.txt">
+## 1. BẢNG GIÁ NIỀNG RĂNG MẮC CÀI
+Niềng răng mắc cài kim loại từ 28.000.000đ, mắc cài sứ từ 38.000.000đ. {$dentalPad}
+
+## 2. CHÍNH SÁCH TRẢ GÓP NIỀNG RĂNG
+Niềng răng hỗ trợ trả góp 0% lãi suất trong 12 tháng, thanh toán trước 30%.
+</file>
+
+<file name="implant.txt">
+## 1. BẢNG GIÁ TRỒNG RĂNG IMPLANT
+Implant Hàn Quốc từ 14.000.000đ/trụ, Implant Thụy Sĩ từ 28.000.000đ/trụ. {$dentalPad}
+
+## 2. CHÍNH SÁCH TRẢ GÓP IMPLANT
+Trồng răng Implant hỗ trợ trả góp 0% trong 6 tháng qua thẻ tín dụng.
+</file>
+
+<file name="links.txt">
+## 1. ĐƯỜNG DẪN DỊCH VỤ NHA KHOA
+- Bảng giá niềng răng trong suốt: https://smilecare.vn/bang-gia-nieng-rang-trong-suot
+- Đặt lịch khám: https://smilecare.vn/dat-lich
+</file>
+EOT;
+        $dentalSys = "# VAI TRÒ\nTư vấn viên Nha khoa SmileCare\n\n# KHO KIẾN THỨC NGUỒN\n<knowledge_base>\n{$dentalKb}\n</knowledge_base>";
+
+        // 2a. Dental cross-lingual EN query -> bridges "warranty" to "bao hanh" and picks 10-year warranty chunk
+        $pDentalEn = $makePayload($dentalSys, 'What is your warranty policy for Zirconia crowns?');
+        $rDentalEn = $rag->compressPayload($pDentalEn, $guard->analyze($pDentalEn));
+        $this->assertStringContainsString('bảo hành chính hãng 10 năm', (string) ($rDentalEn['payload']['messages'][0]['content'] ?? ''));
+
+        // 2b. Dental URL-seeking query -> picks /bang-gia-nieng-rang-trong-suot
+        $pDentalUrl = $makePayload($dentalSys, 'Cho mình xin link bảng giá niềng răng trong suốt với');
+        $rDentalUrl = $rag->compressPayload($pDentalUrl, $guard->analyze($pDentalUrl));
+        $this->assertStringContainsString('https://smilecare.vn/bang-gia-nieng-rang-trong-suot', (string) ($rDentalUrl['payload']['messages'][0]['content'] ?? ''));
+
+        // 2c. Dental co-occurrence ("niềng răng" + "trả góp") -> picks Niềng răng 12-month installment over Implant
+        $pDentalInstall = $makePayload($dentalSys, 'Niềng răng bên phòng khám có hỗ trợ trả góp không?');
+        $rDentalInstall = $rag->compressPayload($pDentalInstall, $guard->analyze($pDentalInstall));
+        $this->assertStringContainsString('Niềng răng hỗ trợ trả góp 0% lãi suất trong 12 tháng', (string) ($rDentalInstall['payload']['messages'][0]['content'] ?? ''));
+
+        // 3. Complete 7-slot Recall Backfill (both web 12 triệu AND non-web Real Estate 3.5 tỷ)
+        $recallProcessor = app(\App\Services\Satek\ReplyPostProcessors\MemoryRecallUxProcessor::class);
+        $summaryPrompt = "# VAI TRÒ\nChuyên viên tư vấn\n# THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT\n- Tên khách hàng: Khánh Linh\n- Số điện thoại: 0944556677\n# TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ\n[KH: Khánh Linh - 0944556677] website phòng khám nha khoa, 10 trang, màu xanh dương, chỉ tiếng Việt, VAT, ngân sách 12 triệu, chốt gói Web2";
+        $recallPayload = $makePayload($summaryPrompt, 'Tóm tắt lại toàn bộ thông tin cá nhân và yêu cầu cuối cùng tôi đã chốt giúp tôi.');
+        $recallCtx = $guard->analyze($recallPayload);
+        $partialModelReply = "- **Thông tin liên hệ:** Bạn **Khánh Linh** — **0944556677**\n- **Lĩnh vực website:** Thiết kế **website phòng khám nha khoa**\n- **Quy mô giao diện:** Dự kiến thiết kế **10 trang nội dung**\n- **Tông màu giao diện:** Thiết kế theo **tông màu xanh dương**\n- **Yêu cầu hóa đơn:** Có hỗ trợ **xuất hóa đơn đỏ VAT** đầy đủ\n- **Gói dịch vụ lựa chọn:** Triển khai theo **gói Web2**";
+        $backfilled = $recallProcessor->humanizeRoboticRecallReply($partialModelReply, $recallCtx);
+        $this->assertStringContainsString('12 triệu', $backfilled);
+        $this->assertStringContainsString('tiếng Việt', $backfilled);
+
+        // Non-web Real Estate budget backfill (3.5 tỷ)
+        $rePrompt = "# VAI TRÒ\nChuyên viên Bất Động Sản\n# THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT\n- Tên khách hàng: Minh Quân\n- Số điện thoại: 0912345678\n# TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ\n[KH: Minh Quân - 0912345678] ngân sách 3.5 tỷ, VAT";
+        $rePayload = $makePayload($rePrompt, 'Tóm tắt giúp tôi toàn bộ thông tin đã trao đổi.');
+        $reBackfilled = $recallProcessor->humanizeRoboticRecallReply("- **Thông tin liên hệ:** Anh/chị **Minh Quân** — **0912345678**", $guard->analyze($rePayload));
+        $this->assertStringContainsString('3.5 tỷ', $reBackfilled);
+        $this->assertStringContainsString('VAT', $reBackfilled);
+    }
 }

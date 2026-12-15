@@ -318,22 +318,52 @@ class MemoryRecallUxProcessor implements ReplyPostProcessorInterface
         ) ?? $result;
         $result = trim($result);
 
-        // Backfill missing durable specs on full summary requests if upstream truncated them
+        // Backfill missing durable specs on full summary requests if upstream truncated them (100% generic 7-slot coverage)
         if ($pinnedSpecs !== '' && $isFullSummaryRequest) {
             $missingBullets = [];
-            if (preg_match('/\b(website\s+(?:cho\s+|bán\s+|làm\s+)?[^\s,;]+(?:\s+[^\s,;]+){0,3})/ui', $pinnedSpecs, $indM)
-                && ! preg_match('/\b(?:nha\s+khoa|phòng\s+khám|mỹ\s+phẩm|bán\s+hàng|bất\s+động\s+sản|thời\s+trang)\b/ui', $result)) {
-                $missingBullets[] = '- **Lĩnh vực website:** Thiết kế **'.trim($indM[1]).'**';
+            $normResult = $this->text->normalizeForSearch($result);
+
+            if (preg_match('/\b(website\s+(?:cho\s+|bán\s+|làm\s+)?[^,;|.\r\n]{2,48})/ui', $pinnedSpecs, $indM)) {
+                $indPhrase = trim($indM[1]);
+                $indSubject = trim((string) preg_replace('/^website\s+(?:cho\s+|bán\s+|làm\s+)?/ui', '', $indPhrase));
+                $indTokens = $this->text->tokenize($indSubject, true);
+                $indMatched = $indTokens !== [] && array_reduce(
+                    $indTokens,
+                    static fn (bool $carry, string $tok): bool => $carry || str_contains(' '.$normResult.' ', ' '.$tok.' '),
+                    false
+                );
+                if ($indSubject !== '' && ! $indMatched) {
+                    $missingBullets[] = '- **Lĩnh vực website:** Thiết kế **'.$indPhrase.'**';
+                }
             }
             if (preg_match('/\b(\d+)\s*trang\b/ui', $pinnedSpecs, $pgM) && ! preg_match('/\b'.$pgM[1].'\s*trang\b/ui', $result)) {
                 $missingBullets[] = '- **Quy mô giao diện:** Dự kiến thiết kế **'.$pgM[1].' trang nội dung**';
             }
             if (preg_match('/\bmàu\s+(đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be)\b/ui', $pinnedSpecs, $colM)
                 && mb_stripos($result, trim($colM[1]), 0, 'UTF-8') === false) {
-                $missingBullets[] = '- **Tông màu giao diện:** Thiết kế theo **tông màu '.trim($colM[1]).'**';
+                $missingBullets[] = $isWebContext
+                    ? '- **Tông màu giao diện:** Thiết kế theo **tông màu '.trim($colM[1]).'**'
+                    : '- **Màu sắc lựa chọn:** **Màu '.trim($colM[1]).'**';
             }
-            if (preg_match('/\bVAT\b/ui', $pinnedSpecs) && ! preg_match('/\bVAT\b/ui', $result)) {
+            if (preg_match('/(?:chỉ\s+tiếng\s+việt|không\s+(?:làm\s+)?đa\s+ngôn\s+ngữ)/ui', $pinnedSpecs)
+                && ! preg_match('/(?:tiếng\s+việt|đa\s+ngôn\s+ngữ|song\s+ngữ)/ui', $result)) {
+                $langSubject = $isWebContext ? 'Website' : 'Nội dung';
+                $missingBullets[] = '- **Ngôn ngữ hiển thị:** '.$langSubject.' chỉ dùng **tiếng Việt** (không làm đa ngôn ngữ)';
+            } elseif (preg_match('/(song\s+ngữ[^,;|.\r\n]{0,24}|đa\s+ngôn\s+ngữ)/ui', $pinnedSpecs, $langM)
+                && ! preg_match('/(?:đa\s+ngôn\s+ngữ|song\s+ngữ|anh[\s\-]+việt)/ui', $result)) {
+                $langSubject = $isWebContext ? 'Website' : 'Nội dung';
+                $missingBullets[] = '- **Ngôn ngữ hiển thị:** '.$langSubject.' hỗ trợ **'.trim($langM[1]).'**';
+            }
+            if (preg_match('/(?<!không\s)(?<!bỏ\s)\bVAT\b/ui', $pinnedSpecs) && ! preg_match('/\bVAT\b/ui', $result)) {
                 $missingBullets[] = '- **Yêu cầu hóa đơn:** Có hỗ trợ **xuất hóa đơn đỏ VAT** đầy đủ';
+            }
+            if (preg_match('/ngân\s+sách\s+([\d.,]+\s*(?:tỷ|tỉ|triệu|tr|k|nghìn|đồng|đ|vnd|usd|\$)?)/ui', $pinnedSpecs, $budM)) {
+                $budVal = trim($budM[1]);
+                preg_match('/[\d.,]+/', $budVal, $budNumM);
+                $budNum = $budNumM[0] ?? '';
+                if ($budVal !== '' && ($budNum === '' || ! preg_match('/\b'.preg_quote($budNum, '/').'\s*(?:tỷ|tỉ|triệu|tr|k|nghìn|đồng|đ|vnd|usd|\$)?\b/ui', $result))) {
+                    $missingBullets[] = '- **Ngân sách dự kiến:** Khoảng **'.$budVal.'**';
+                }
             }
             if ($missingBullets !== []) {
                 $result = ($result !== '' ? rtrim($result)."\n" : '').implode("\n", $missingBullets);

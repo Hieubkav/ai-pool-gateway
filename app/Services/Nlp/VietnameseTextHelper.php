@@ -472,6 +472,74 @@ class VietnameseTextHelper
         return round($score, 4);
     }
 
+    /**
+     * For out-of-vocabulary query tokens (e.g. cross-lingual English queries against a Vietnamese KB),
+     * map matching synonym groups to high-IDF tokens that actually exist in the active tenant's corpus.
+     *
+     * @param  array<string, float>  $idfMap
+     * @return array<string, float>  map of corpus token => idf
+     */
+    public function expandOovSynonymTokens(string $query, array $idfMap, int $docCount): array
+    {
+        if ($idfMap === [] || trim($query) === '') {
+            return [];
+        }
+
+        $tokens = $this->tokenize($query, true);
+        if ($tokens === []) {
+            return [];
+        }
+
+        $oovTokens = [];
+        foreach ($tokens as $tok) {
+            if (! isset($idfMap[$tok]) && strlen($tok) >= 3 && ! ctype_digit($tok)) {
+                $oovTokens[$tok] = true;
+            }
+        }
+        if ($oovTokens === []) {
+            return [];
+        }
+
+        $n = max($docCount, 1);
+        // Ultra-rare threshold: counterpart token must appear in <= 25% of this tenant's chunks
+        $rareThreshold = log(1.0 + (($n - ($n * 0.25) + 0.5) / (($n * 0.25) + 0.5))) + 0.25;
+        $normQuery = ' '.$this->normalizeForSearch($query).' ';
+        $resolved = [];
+
+        foreach (self::SYNONYM_GROUPS as $group) {
+            $triggeredByOov = false;
+            foreach ($group as $phrase) {
+                if (! str_contains($normQuery, ' '.$phrase.' ')) {
+                    continue;
+                }
+                foreach (explode(' ', $phrase) as $part) {
+                    if (isset($oovTokens[$part])) {
+                        $triggeredByOov = true;
+                        break 2;
+                    }
+                }
+            }
+            if (! $triggeredByOov) {
+                continue;
+            }
+
+            foreach ($group as $phrase) {
+                foreach (explode(' ', $phrase) as $part) {
+                    if (strlen($part) < 3 || isset($oovTokens[$part])) {
+                        continue;
+                    }
+                    if (isset($idfMap[$part]) && $idfMap[$part] >= $rareThreshold) {
+                        $resolved[$part] = $idfMap[$part];
+                    }
+                }
+            }
+        }
+
+        arsort($resolved);
+
+        return $resolved;
+    }
+
     private function isSingleAdjacentTransposition(string $a, string $b): bool
     {
         $len = strlen($a);
