@@ -1295,4 +1295,108 @@ EOT;
         $this->assertStringContainsString('màu xanh dương', (string) ($decodedPersonal['reply'] ?? ''));
         $this->assertSame($updated, (string) ($decodedPersonal['summary'] ?? ''));
     }
+
+    public function test_50_turn_conflicting_specs_tight_450_cap_and_zero_false_overwrites(): void
+    {
+        $lead = app(\App\Services\Nlp\LeadAndSummaryExtractor::class);
+
+        // Turn 1: initial customer constraints ("cài cắm" đầu phiên)
+        $summary = '[KH: Thảo - 0971234567] website bán mỹ phẩm, màu xanh lá, 8 trang, đa ngôn ngữ Anh-Việt, xuất hóa đơn VAT';
+
+        // Turn 2: budget + package
+        $summary = (string) $lead->mergeCumulativeSummary(
+            previousSummary: $summary,
+            modelSummary: 'ngân sách 8 triệu, chọn gói Web1',
+            name: 'Thảo',
+            phone: '0971234567',
+            latestUserMessage: 'Ngân sách mình khoảng 8 triệu, tạm chọn gói Web1 nhé.',
+        );
+
+        // Turns 3..17: 15 unrelated KB questions + off-topic traps
+        $kbTopics = ['SSL miễn phí', 'VPS SSD Platinum 1', 'Email Start 1', 'hoàn tiền 30 ngày', 'Zalo OA 5 phút', 'địa chỉ Cần Thơ', 'WAF DDoS', 'Dedicated Server'];
+        for ($t = 3; $t <= 17; $t++) {
+            $isOffTopic = in_array($t, [6, 11, 15], true);
+            $summary = (string) $lead->mergeCumulativeSummary(
+                previousSummary: $summary,
+                modelSummary: $isOffTopic
+                    ? 'Hỏi thời tiết và ăn phở bò (ngoài phạm vi hỗ trợ).'
+                    : 'Hỏi '.$kbTopics[$t % count($kbTopics)]." lượt {$t}. Chúng tôi trả lời chi tiết theo KB.",
+                name: 'Thảo',
+                phone: '0971234567',
+                latestUserMessage: $isOffTopic ? 'Hôm nay ăn phở bò ngon không?' : "Hỏi {$kbTopics[$t % count($kbTopics)]} lượt {$t}?",
+            );
+        }
+
+        // Turn 18: Name update ("Thảo" -> "Thảo Nguyên")
+        $summary = (string) $lead->mergeCumulativeSummary(
+            previousSummary: $summary,
+            modelSummary: 'Đổi tên thành Thảo Nguyên.',
+            name: 'Thảo Nguyên',
+            phone: '0971234567',
+            latestUserMessage: 'À gọi mình là Thảo Nguyên mới đúng nhé.',
+        );
+
+        // Turn 22: Phone update ("0971234567" -> "0987654321")
+        $summary = (string) $lead->mergeCumulativeSummary(
+            previousSummary: $summary,
+            modelSummary: 'Cập nhật SĐT 0987654321.',
+            name: 'Thảo Nguyên',
+            phone: '0987654321',
+            latestUserMessage: 'Số nãy nhầm, số đúng là 0987654321.',
+        );
+
+        // Turn 25: Trap neutral color/sector mention must NOT overwrite customer choices
+        $summary = (string) $lead->mergeCumulativeSummary(
+            previousSummary: $summary,
+            modelSummary: 'Hỏi xem mẫu web bất động sản màu vàng đẹp không.',
+            name: 'Thảo Nguyên',
+            phone: '0987654321',
+            latestUserMessage: 'Mẫu web bất động sản màu vàng bên bạn đẹp không?',
+        );
+        $this->assertStringContainsString('màu xanh lá', $summary);
+        $this->assertStringNotContainsString('màu vàng', $summary);
+
+        // Turn 28: Explicit multi-spec conflict updates ("đá nhau")
+        $summary = (string) $lead->mergeCumulativeSummary(
+            previousSummary: $summary,
+            modelSummary: 'Đổi sang web nha khoa, chọn tông màu tím, nâng lên 12 trang, tăng ngân sách 15 triệu, nâng lên gói Web2, bỏ đa ngôn ngữ, giữ xuất VAT.',
+            name: 'Thảo Nguyên',
+            phone: '0987654321',
+            latestUserMessage: 'Thôi mình đổi sang làm web nha khoa, chọn tông màu tím, nâng lên 12 trang, ngân sách 15 triệu, nâng lên gói Web2, bỏ đa ngôn ngữ, giữ xuất hóa đơn VAT nhé.',
+        );
+
+        // Turns 29..49: 21 more KB + recall turns
+        for ($t = 29; $t <= 49; $t++) {
+            if ($t % 7 === 0) {
+                $summary = (string) $lead->mergeCumulativeSummary($summary, null, 'Thảo Nguyên', '0987654321', 'Tôi thích màu gì và số nhiêu?');
+            } else {
+                $summary = (string) $lead->mergeCumulativeSummary(
+                    previousSummary: $summary,
+                    modelSummary: "Hỏi {$kbTopics[$t % count($kbTopics)]} lần {$t}.",
+                    name: 'Thảo Nguyên',
+                    phone: '0987654321',
+                    latestUserMessage: "Cho hỏi {$kbTopics[$t % count($kbTopics)]} lần {$t}?",
+                );
+            }
+        }
+
+        // Assert tight <= 450 char ceiling, zero dup lead, all final conflicting values updated cleanly
+        $this->assertLessThanOrEqual(450, mb_strlen($summary, 'UTF-8'));
+        $this->assertSame(1, mb_substr_count($summary, 'Thảo Nguyên', 'UTF-8'));
+        $this->assertSame(1, substr_count($summary, '0987654321'));
+        $this->assertStringNotContainsString('0971234567', $summary);
+        $this->assertStringContainsString('nha khoa', $summary);
+        $this->assertStringNotContainsString('mỹ phẩm', $summary);
+        $this->assertStringContainsString('màu tím', $summary);
+        $this->assertStringNotContainsString('màu xanh lá', $summary);
+        $this->assertStringContainsString('12 trang', $summary);
+        $this->assertStringNotContainsString('8 trang', $summary);
+        $this->assertStringContainsString('15 triệu', $summary);
+        $this->assertStringNotContainsString('8 triệu', $summary);
+        $this->assertStringContainsString('Web2', $summary);
+        $this->assertStringNotContainsString('Web1', $summary);
+        $this->assertStringContainsString('VAT', $summary);
+        $this->assertStringNotContainsString('đa ngôn ngữ', $summary);
+        $this->assertStringNotContainsString('phở bò', $summary);
+    }
 }

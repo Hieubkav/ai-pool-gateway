@@ -509,7 +509,7 @@ class SatekChatGuardService
             $rules[] = $mediaRule;
         }
 
-        $rules[] = '- MẠCH HỘI THOẠI & TRÍ NHỚ `summary`: Bám sát câu hỏi gần nhất (kể cả câu nối tiếp ngắn). Trường JSON `name`/`phone` chỉ điền thông tin KHÁCH tự cung cấp (`null` nếu không có, cấm điền "ChatGPT"/"assistant"/hotline Satek). Trường `summary` viết CỰC GỌN dạng gạch đầu dòng/mệnh đề, CHỈ ghi (1) nhu cầu/thông tin MỚI hoặc (2) CẬP NHẬT giá trị cũ khi khách đổi ý/sửa số — CẤM lặp lại Tên/SĐT khi không đổi và CẤM chép lại dài dòng nội dung đã có trong `# TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ`.';
+        $rules[] = '- MẠCH HỘI THOẠI & TRÍ NHỚ `summary`: Bám sát câu hỏi gần nhất (kể cả câu nối tiếp ngắn). Trường JSON `name`/`phone` chỉ điền thông tin KHÁCH tự cung cấp (`null` nếu không có, cấm điền hotline/tên bot). Trường `summary` siết siêu gọn <= 300 ký tự, CHỈ ghi tag ngắn (1) thông số dự án khách cài/cập nhật (`Chốt: ngành, màu, ngân sách, gói, yêu cầu riêng`) hoặc (2) tên chủ đề KB MỚI vừa hỏi; TUYỆT ĐỐI CẤM lặp lại Tên/SĐT khi không đổi, CẤM chép câu trả lời từ KB, CẤM ghi câu off-topic hay hỏi lại trí nhớ.';
 
         return implode("\n", $rules);
     }

@@ -410,8 +410,8 @@ class LeadAndSummaryExtractor
             $historySegments[] = 'Đã phản hồi: '.mb_substr($replyTopic, 0, 100, 'UTF-8');
         }
 
-        $maxBodyBudget = $leadHeader !== null ? max(280, 595 - mb_strlen($leadHeader, 'UTF-8')) : 600;
-        $compacted = $this->compactAnchoredSegments($historySegments, 8, $maxBodyBudget);
+        $maxBodyBudget = $leadHeader !== null ? max(220, 445 - mb_strlen($leadHeader, 'UTF-8')) : 450;
+        $compacted = $this->compactAnchoredSegments($historySegments, 5, $maxBodyBudget);
 
         return $this->assembleSummaryString($leadHeader, $compacted, 'bracket', $name, $phone);
     }
@@ -478,14 +478,19 @@ class LeadAndSummaryExtractor
             }
         }
 
-        // Preserve any concrete preference from $prev if in-place update didn't replace it and compaction needs anchor
+        // Preserve any missing concrete preference inside index 0 itself so seg0 never slides down to droppable index 1
         $missingPrefs = $this->extractMissingDurablePreferences($prev, implode(' | ', $merged));
-        foreach (array_reverse($missingPrefs) as $pref) {
-            array_unshift($merged, 'Ghi nhớ: '.$pref);
+        if ($missingPrefs !== []) {
+            $missingStr = implode(', ', $missingPrefs);
+            if ($merged !== [] && $this->isDurableSpecClause($merged[0])) {
+                $merged[0] = mb_substr($merged[0].', '.$missingStr, 0, 230, 'UTF-8');
+            } else {
+                array_unshift($merged, 'Ghi nhớ: '.$missingStr);
+            }
         }
 
         $headerOverhead = $leadHeader !== null ? mb_strlen($leadHeader, 'UTF-8') + 3 : 0;
-        $compacted = $this->compactAnchoredSegments($merged, 8, max(280, 600 - $headerOverhead));
+        $compacted = $this->compactAnchoredSegments($merged, 5, max(220, 450 - $headerOverhead));
         if ($compacted === [] && $leadHeader === null) {
             return $curr !== '' ? $curr : $prev;
         }
@@ -513,8 +518,7 @@ class LeadAndSummaryExtractor
                 continue;
             }
 
-            $isPreferenceAnchor = (bool) preg_match('/(?:thích\s+(?:web(?:site)?\s+)?màu|tông\s+màu|màu\s+(?:đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu|biển|navy|coban))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be)|ngân\s+sách\s+[\d.,]+)/ui', $p);
-            if ($isPreferenceAnchor) {
+            if ($this->isDurableSpecClause($p)) {
                 if (! $this->isClauseAlreadyCovered($p, $preferences)) {
                     $preferences[] = $p;
                 }
@@ -527,7 +531,7 @@ class LeadAndSummaryExtractor
         }
 
         if (count($preferences) > 1) {
-            $combinedPref = mb_substr(implode('; ', $preferences), 0, 240, 'UTF-8');
+            $combinedPref = mb_substr(implode('; ', $preferences), 0, 220, 'UTF-8');
             $preferences = [$combinedPref];
         }
 
@@ -540,11 +544,16 @@ class LeadAndSummaryExtractor
             return true;
         }
 
+        $isPureIdentityUpdateClause = (bool) preg_match('/^(?:đổi\s+tên(?:\s+thành)?|cập\s+nhật\s+(?:sđt|số\s+điện\s+thoại|tên)|ghi\s+nhận\s+(?:tên|sđt|số\s+điện\s+thoại)|(?:à\s+)?gọi\s+mình\s+là\b|số\s+(?:nãy|mới|đúng)\b)/ui', $segment);
+        if ($isPureIdentityUpdateClause && ($hasKnownName || $hasKnownPhone) && ! $this->isDurableSpecClause($segment)) {
+            return true;
+        }
+
         if (preg_match('/^(?:Yêu cầu|Xin)\s+(?:thông tin\s+)?liên hệ(?:\s+để\s+báo giá)?\.?$/ui', $segment)
             || preg_match('/^Trước đó không có thông tin/ui', $segment)
             || preg_match('/(?:không\s+có\s+thông\s+tin\s+về.{1,60}trong\s+cuộc\s+trò\s+chuyện\s+trước|hiện\s+(?:tôi\s+)?chưa\s+có\s+thông\s+tin)/ui', $segment)
             || preg_match('/(?:màu\s+sắc\s+cá\s+nhân|câu\s+hỏi).{0,30}không\s+liên\s+quan\s+đến\s+(?:sản\s+phẩm|dịch\s+vụ)/ui', $segment)
-            || preg_match('/(?:out\s+of\s+scope|unrelated\s+to\s+satek|personal\s+color\s+preference|ngoài\s+phạm\s+vi(?:\s+hỗ\s+trợ)?|câu\s+hỏi\s+cá\s+nhân)/ui', $segment)
+            || preg_match('/(?:out\s+of\s+scope|unrelated\s+to\s+satek|personal\s+color\s+preference|ngoài\s+phạm\s+vi(?:\s+hỗ\s+trợ)?|câu\s+hỏi\s+cá\s+nhân|off[\-\s]?topic|từ\s+chối\s+và\s+chuyển\s+hướng|chuyện\s+cười|thời\s+tiết|phở\s+bò|bún\s+chả|mèo\s+hay\s+chó)/ui', $segment)
             || preg_match('/^(?:Alo+|Chào hỏi khách hàng|Cảm ơn \/ Kết thúc trao đổi|Ghi nhận thông tin liên hệ)$/ui', $segment)) {
             return true;
         }
@@ -745,11 +754,32 @@ class LeadAndSummaryExtractor
             $clean = trim((string) preg_replace('/\(\s*'.$escapedPhone.'\s*\)/u', '', $clean));
         }
 
+        // Strip trailing KB answer repetition prose ("Đã trả lời Zalo OA...", "Chúng tôi cung cấp...") when preceding question/topic exists
+        $withoutKbEcho = preg_replace('/^(.{16,}?)\.\s*(?:Chúng\s+tôi|Trợ\s+lý|Đã)\s+(?:trả\s+lời|cung\s+cấp|xác\s+nhận|từ\s+chối|nêu)\b[^|]*$/ui', '$1', $clean);
+        if (is_string($withoutKbEcho) && trim($withoutKbEcho) !== '') {
+            $clean = trim($withoutKbEcho);
+        }
+
+        // Prevent neutral sample-browsing questions ("xem mẫu web BĐS màu vàng đẹp không") from polluting summary with non-chosen colors
+        if (preg_match('/\b(?:xem\s+mẫu|mẫu\s+web)\b/ui', $clean)
+            && ! preg_match('/(?:đổi\s+sang|chọn\s+tông|thích\s+(?:web(?:site)?\s+)?màu|ngân\s+sách|\d+\s*trang|\bVAT\b|đa\s+ngôn\s+ngữ)/ui', $clean)) {
+            $clean = trim((string) preg_replace('/\s*\bmàu\s+(?:đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu|biển|navy|coban))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be)\b/ui', '', $clean));
+        }
+
         return trim((string) preg_replace('/\s{2,}/u', ' ', $clean), " \t\n\r\0\x0B,;:");
     }
 
+    private function isDurableSpecClause(string $text): bool
+    {
+        return (bool) preg_match(
+            '/(?:thích\s+(?:web(?:site)?\s+)?màu|tông\s+màu|màu\s+(?:đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu|biển|navy|coban))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be)|ngân\s+sách\s+[\d.,]+|(?:web(?:site)?|shop)\s+(?:bán\s+|cho\s+|về\s+)?(?:mỹ\s+phẩm|nha\s+khoa|bất\s+động\s+sản|bđs|thời\s+trang|nội\s+thất|du\s+lịch|y\s+tế|phòng\s+khám|thực\s+phẩm|xây\s+dựng|spa|thẩm\s+mỹ|nhà\s+hàng|f&b|giáo\s+dục)|(?:chọn|chốt|đổi\s+sang|nâng\s+lên)\s+(?:gói\s+)?(?:Web\s*Tặng|Landing\s*Page|Website\s*Giới\s*Thiệu|Web\s*[0-3]|Business\s*[1-4]|VPS|Email\s*Start)|\d+\s*(?:trang|nhân\s+viên|tài\s+khoản|user)|(?:xuất|không(?:\s+cần)?)\s+(?:hóa\s+đơn\s+)?VAT|đa\s+ngôn\s+ngữ)/ui',
+            $text
+        );
+    }
+
     /**
-     * Rule "2 là cập nhật cái cũ": replace stale color, budget, or phone inside existing segments when customer explicitly updates them.
+     * Rule "2 là cập nhật cái cũ": replace stale color, budget, industry, package, page/user counts, feature toggles, or phone
+     * inside existing segments ONLY when the customer explicitly signals an update (never overwriting on neutral KB queries).
      *
      * @param  list<string>  $segments
      * @return list<string>
@@ -763,33 +793,91 @@ class LeadAndSummaryExtractor
         $updateSignal = trim($latestUserMessage.' '.$currBody);
 
         $colorPattern = '/\bmàu\s+(đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu|biển|navy|coban))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be)\b/ui';
+        $explicitColorUpdatePattern = '/(?:đổi|chuyển|thích|chọn|muốn|tông|sửa(?:\s+lại)?|chốt|làm)\s*(?:(?:sang|qua|về|lại)\s+)?(?:làm\s+)?(?:web(?:site)?\s+)?màu\s+(đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu|biển|navy|coban))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be)\b/ui';
         $newColor = null;
-        if (preg_match($colorPattern, $updateSignal, $ncm)) {
-            $newColor = 'màu '.mb_strtolower(trim($ncm[1]), 'UTF-8');
+        if (! preg_match('/\bmẫu\b.{0,24}\bmàu\b|\b(?:đẹp|có\s+sẵn|xem\s+mẫu|hợp)\s+không\b/ui', $latestUserMessage)) {
+            if (preg_match($explicitColorUpdatePattern, $latestUserMessage, $ncm)) {
+                $newColor = 'màu '.mb_strtolower(trim($ncm[1]), 'UTF-8');
+            } elseif (preg_match($explicitColorUpdatePattern, $currBody, $ccm)) {
+                $newColor = 'màu '.mb_strtolower(trim($ccm[1]), 'UTF-8');
+            }
         }
 
-        $budgetPattern = '/ngân\s+sách\s+(?:khoảng\s+|tầm\s+)?([\d.,]+\s*(?:triệu|tr|k|nghìn|đồng|đ|vnd|usd|\$))/ui';
+        $budgetPattern = '/ngân\s+sách\s+(?:khoảng\s+|tầm\s+|lên\s+|xuống\s+|mới\s+)?([\d.,]+\s*(?:triệu|tr|k|nghìn|đồng|đ|vnd|usd|\$))/ui';
         $newBudget = null;
         if (preg_match($budgetPattern, $updateSignal, $nbm)) {
             $newBudget = mb_strtolower(trim($nbm[1]), 'UTF-8');
         }
 
+        $industryBody = '\b(?:web(?:site)?|shop|ngành|lĩnh\s+vực)\s+(?:bán\s+|làm\s+)?(mỹ\s+phẩm|nha\s+khoa|bất\s+động\s+sản|bđs|thời\s+trang|nội\s+thất|du\s+lịch|y\s+tế|phòng\s+khám|thực\s+phẩm|xây\s+dựng|spa|thẩm\s+mỹ|nhà\s+hàng|f&b|giáo\s+dục)\b';
+        $industryPattern = '/'.$industryBody.'/ui';
+        $newIndustry = null;
+        if ($latestUserMessage !== ''
+            && preg_match('/(?:đổi|chuyển|không\s+làm|sửa(?:\s+lại)?)\s+(?:sang\s+|qua\s+)?/ui', $latestUserMessage)
+            && preg_match($industryPattern, $latestUserMessage, $indHit)) {
+            $newIndustry = trim($indHit[0]);
+        } elseif ($latestUserMessage === '' && preg_match('/(?:đổi|chuyển)\s+(?:sang\s+|qua\s+)?(?:làm\s+)?('.$industryBody.')/ui', $currBody, $cim)) {
+            $newIndustry = trim($cim[1]);
+        }
+
+        $packageChoicePattern = '/(?:chọn|chốt|đổi\s+(?:sang|lên)|nâng\s+(?:lên|sang)|chuyển\s+(?:sang|qua)|lấy)\s+(?:gói\s+)?((?:Web\s*Tặng(?:\s*0đ)?|Landing\s*Page|Website\s*Giới\s*Thiệu|Web\s*[0-3]|Business\s*[1-4]|VPS\s*(?:Premium(?:\s*Gold)?|SSD\s*Platinum)?\s*\d*|Email\s*Start\s*\d*|Dedicated\s*Server))/ui';
+        $newPackage = null;
+        if (preg_match($packageChoicePattern, $updateSignal, $npm)) {
+            $newPackage = trim($npm[1]);
+        }
+
+        $pagePattern = '/\b(\d+)\s*trang\b/ui';
+        $newPageCount = null;
+        if (preg_match('/(?:tăng|nâng|giảm|đổi|cần|làm|sửa(?:\s+lại)?)\s+(?:lên\s+|xuống\s+|thành\s+|khoảng\s+|tầm\s+)?(\d+)\s*trang\b/ui', $updateSignal, $npgm)) {
+            $newPageCount = $npgm[1].' trang';
+        }
+
+        $dropMultiLang = (bool) preg_match('/(?:bỏ|không\s+(?:cần|làm)|hủy)\s+(?:web\s+)?đa\s+ngôn\s+ngữ/ui', $updateSignal);
+        $dropVat = (bool) preg_match('/(?:không\s+(?:cần|xuất|lấy)|bỏ)\s+(?:hóa\s+đơn\s+)?VAT\b/ui', $updateSignal);
+
         $updated = [];
         foreach ($segments as $seg) {
             $next = $seg;
+            $isSpecSeg = $this->isDurableSpecClause($seg);
 
-            if ($newColor !== null && preg_match($colorPattern, $next, $ocm)) {
+            if ($isSpecSeg && $newColor !== null && preg_match($colorPattern, $next, $ocm)) {
                 $oldColor = 'màu '.mb_strtolower(trim($ocm[1]), 'UTF-8');
                 if ($oldColor !== $newColor) {
                     $next = (string) preg_replace($colorPattern, $newColor, $next);
                 }
             }
 
-            if ($newBudget !== null && preg_match($budgetPattern, $next, $obm)) {
+            if ($isSpecSeg && $newBudget !== null && preg_match($budgetPattern, $next, $obm)) {
                 $oldBudget = mb_strtolower(trim($obm[1]), 'UTF-8');
                 if ($oldBudget !== $newBudget) {
                     $next = (string) preg_replace($budgetPattern, 'ngân sách '.$newBudget, $next);
                 }
+            }
+
+            if ($isSpecSeg && $newIndustry !== null && preg_match($industryPattern, $next, $oim)) {
+                if (mb_strtolower($oim[0], 'UTF-8') !== mb_strtolower($newIndustry, 'UTF-8')) {
+                    $next = (string) preg_replace($industryPattern, $newIndustry, $next);
+                }
+            }
+
+            if ($isSpecSeg && $newPackage !== null && preg_match($packageChoicePattern, $next, $opm)) {
+                if (mb_strtolower($opm[1], 'UTF-8') !== mb_strtolower($newPackage, 'UTF-8')) {
+                    $next = (string) preg_replace($packageChoicePattern, 'chốt gói '.$newPackage, $next);
+                }
+            }
+
+            if ($isSpecSeg && $newPageCount !== null && preg_match($pagePattern, $next, $opgm)) {
+                if (($opgm[1].' trang') !== $newPageCount) {
+                    $next = (string) preg_replace($pagePattern, $newPageCount, $next);
+                }
+            }
+
+            if ($isSpecSeg && $dropMultiLang) {
+                $next = trim((string) preg_replace('/,?\s*(?:hỗ\s+trợ\s+|web\s+)?đa\s+ngôn\s+ngữ(?:\s+Anh[\s\-–]+Việt)?/ui', '', $next));
+            }
+
+            if ($isSpecSeg && $dropVat) {
+                $next = trim((string) preg_replace('/\b(?:cần\s+)?xuất\s+(?:hóa\s+đơn\s+)?VAT\b/ui', 'không VAT', $next));
             }
 
             if ($newPhone !== null && preg_match_all('/(?<!\d)(?:\+?84|0)\d{8,11}(?!\d)/u', $next, $pm)) {
@@ -841,7 +929,7 @@ class LeadAndSummaryExtractor
                 $freshItems = [];
                 foreach ($commaItems as $item) {
                     $itemClean = $this->cleanSegmentLeadBoilerplate($item, $name, $phone);
-                    if ($itemClean === '') {
+                    if ($itemClean === '' || preg_match('/^(?:bỏ|hủy)\s+(?:web\s+)?đa\s+ngôn\s+ngữ\b/ui', $itemClean)) {
                         continue;
                     }
                     if (! $this->isClauseAlreadyCovered($itemClean, array_merge($alreadyAll, $freshItems))) {
@@ -891,7 +979,7 @@ class LeadAndSummaryExtractor
             return true;
         }
 
-        $clauseForTokens = preg_replace('/^(?:(?:đã|vừa)\s+)?(?:đổi\s+(?:sang|thành)(?:\s+chọn)?|chuyển\s+(?:sang|qua)|cập\s+nhật(?:\s+lại)?|sửa\s+lại|chọn\s+lại|muốn\s+làm)\s+/ui', '', trim($clause)) ?? $clause;
+        $clauseForTokens = preg_replace('/^(?:(?:đã|vừa)\s+)?(?:đổi\s+(?:sang|thành|lên|qua)(?:\s+chọn|\s+làm)?|chuyển\s+(?:sang|qua)(?:\s+làm)?|nâng\s+(?:lên|sang)|tăng|giảm|giữ(?:\s+nguyên)?|cập\s+nhật(?:\s+lại)?|sửa(?:\s+lại)?|chọn\s+(?:tông|lại)?|muốn\s+làm)\s+/ui', '', trim($clause)) ?? $clause;
         $clauseTokens = $this->text->tokenize($clauseForTokens, true);
         if ($clauseTokens === []) {
             $clauseTokens = $this->text->tokenize($clauseForTokens, false);
@@ -948,7 +1036,7 @@ class LeadAndSummaryExtractor
         }
 
         return (bool) preg_match(
-            '/(?:(?:tôi|mình|em)\s+(?:đã\s+|vừa\s+|nãy\s+|lúc\s+nãy\s+)?(?:có\s+)?(?:tên(?!\s+miền)|sđt|số\s+(?:điện\s+thoại|đt|dt)|thích\s+màu|ngân\s+sách)\s+(?:là\s+)?(?:gì|nào|(?:bao\s+)?nhiêu|mấy)|^(?:nhắc\s+lại|kiểm\s+tra\s+lại)\b|what\s+(?:is\s+my\s+(?:name|phone|favorite)|color\s+did\s+i))/ui',
+            '/(?:(?:tôi|mình|em)\s+(?:đã\s+|vừa\s+|nãy\s+|lúc\s+nãy\s+)?(?:có\s+|đang\s+)?(?:tên(?!\s+miền)|sđt|số\s+(?:điện\s+thoại|đt|dt)|thích\s+màu|ngân\s+sách|bán\s+gì|làm\s+(?:web\s+)?ngành\s+gì|chốt\s+gói\s+(?:gì|nào)|cần\s+mấy\s+trang)\s*(?:là\s+)?(?:gì|nào|(?:bao\s+)?nhiêu|mấy)?|^(?:nhắc\s+lại|kiểm\s+tra\s+lại|tóm\s+tắt\s+lại\s+những\s+gì)\b|what\s+(?:is\s+my\s+(?:name|phone|favorite)|color\s+did\s+i))/ui',
             $trimmed
         );
     }
