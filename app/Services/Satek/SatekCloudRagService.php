@@ -105,7 +105,7 @@ class SatekCloudRagService
         $originalTotalTokens = $this->estimateVietnameseTokens(mb_strlen($systemPrompt, 'UTF-8'));
 
         // Cache chunked index + IDF stats dynamically by exact content hash -> 1-byte edit invalidates immediately
-        $cacheKey = 'satek_cloud_rag:v13:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
+        $cacheKey = 'satek_cloud_rag:v14:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
         $index = Cache::remember($cacheKey, 3600, function () use ($ctx, $systemPrompt): array {
             $parsed = is_array($ctx['parsed'] ?? null)
                 ? $ctx['parsed']
@@ -159,18 +159,18 @@ class SatekCloudRagService
         $latestUserOnly = trim((string) ($ctx['normalized_user_message'] ?? $ctx['latest_user_message'] ?? ''));
         $maxQna = max((int) config('cloudflare.cloud_rag_max_qna', 2), 1);
         $maxChunks = max((int) config('cloudflare.cloud_rag_max_chunks', 3), 1);
-        $baseMaxChars = max((int) config('cloudflare.cloud_rag_max_chars', 3100), 1600);
+        $baseMaxChars = max((int) config('cloudflare.cloud_rag_max_chars', 2500), 1600);
 
         // N5: Expand chunk budget cleanly on 3+ distinct sub-topic queries so every topic gets its dedicated chunk
         $subQueryCount = count($this->decomposeQuery($latestUserOnly !== '' ? $latestUserOnly : $query));
         if ($subQueryCount >= 3) {
             $maxChunks = max($maxChunks, 4);
-            $baseMaxChars += 650;
+            $baseMaxChars += 750;
         }
 
-        // Adapt context budget when conversation history grows so total real tokens stay well under Groq's 8000 TPM limit
+        // Adapt context budget when conversation history grows so total real tokens stay lean & well under Groq's 8000 TPM limit
         $historyCount = max(0, count($messages) - 2);
-        $maxChars = $historyCount >= 6 ? max(2400, $baseMaxChars - 550) : $baseMaxChars;
+        $maxChars = $historyCount >= 4 ? max(2050, $baseMaxChars - 400) : $baseMaxChars;
 
         $qnaScoreHints = is_array($gatekeeperHints['qna_scores'] ?? null) ? $gatekeeperHints['qna_scores'] : [];
         $fileScoreHints = is_array($gatekeeperHints['file_scores'] ?? null) ? $gatekeeperHints['file_scores'] : [];
@@ -1410,13 +1410,13 @@ class SatekCloudRagService
 
         $lines = [];
         foreach ($bySource as $source => $titles) {
-            $topTitles = array_slice($titles, 0, 4);
+            $topTitles = array_slice($titles, 0, 3);
             $lines[] = $topTitles !== []
                 ? "- {$source}: ".implode('; ', $topTitles)
                 : "- {$source}";
         }
 
-        return mb_substr(implode("\n", $lines), 0, 480, 'UTF-8');
+        return mb_substr(implode("\n", $lines), 0, 380, 'UTF-8');
     }
 
     /**
@@ -1425,12 +1425,16 @@ class SatekCloudRagService
     private function renderQnaSection(array $items): string
     {
         if ($items === []) {
-            return "<qna_list>\n(Không có Q&A trùng khớp trực tiếp cho câu hỏi hiện tại)\n</qna_list>";
+            return "<qna_list>\n(Không có Q&A trùng khớp)\n</qna_list>";
         }
 
         $lines = [];
         foreach ($items as $item) {
-            $lines[] = "- Q: {$item['question']}\n  A: {$item['answer']}";
+            $answer = trim($item['answer']);
+            if (mb_strlen($answer, 'UTF-8') > 700) {
+                $answer = rtrim(mb_substr($answer, 0, 680, 'UTF-8')).'…';
+            }
+            $lines[] = "- Q: {$item['question']}\n  A: {$answer}";
         }
 
         return "<qna_list>\n".implode("\n\n", $lines)."\n</qna_list>";

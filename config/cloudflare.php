@@ -115,7 +115,9 @@ return [
 
     'cloud_rag_max_qna' => (int) env('CF_AI_CLOUD_RAG_MAX_QNA', 2),
 
-    'cloud_rag_max_chars' => (int) env('CF_AI_CLOUD_RAG_MAX_CHARS', 3100),
+    'cloud_rag_max_chars' => (int) env('CF_AI_CLOUD_RAG_MAX_CHARS', 2500),
+
+    'max_history_messages' => (int) env('CF_AI_MAX_HISTORY_MESSAGES', 6),
 
     'dense_rag_enabled' => filter_var(env('CF_AI_DENSE_RAG_ENABLED', true), FILTER_VALIDATE_BOOL),
 

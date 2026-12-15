@@ -2,18 +2,23 @@
 
 namespace App\Services\Cloudflare;
 
+use App\Models\CfRequestLog;
 use App\Models\GatewaySetting;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Schema;
+use Throwable;
 
 class CfKeyPoolService
 {
     private const CURSOR_KEY = 'cf_pool:cursor';
 
     private const STRATEGY_KEY = 'cf_pool:strategy';
+
+    private ?string $hydratedUtcDate = null;
 
     /** @var list<string> */
     public const STRATEGIES = [
@@ -101,6 +106,7 @@ class CfKeyPoolService
      */
     public function pickCandidates(int $maxAttempts, array $payload = [], ?string $model = null): Collection
     {
+        $this->ensureDailyUsageHydrated();
         $now = CarbonImmutable::now('UTC');
         $effectiveModel = $model ?? (is_string($payload['model'] ?? null) ? $payload['model'] : null);
 
@@ -168,6 +174,7 @@ class CfKeyPoolService
 
     public function isAvailable(PoolKey $key, ?string $model = null): bool
     {
+        $this->ensureDailyUsageHydrated();
         $cache = $this->cache();
         $fp = $key->fingerprint();
         $bucket = $key->isGroq() ? $this->normalizeGroqModelBucket($model) : '';
@@ -182,6 +189,7 @@ class CfKeyPoolService
 
     public function statusOf(PoolKey $key, ?string $model = null): string
     {
+        $this->ensureDailyUsageHydrated();
         $cache = $this->cache();
         $fp = $key->fingerprint();
 
@@ -221,6 +229,7 @@ class CfKeyPoolService
      */
     public function usageOf(PoolKey $key, ?string $model = null): array
     {
+        $this->ensureDailyUsageHydrated();
         $utcDate = CarbonImmutable::now('UTC')->toDateString();
         $cache = $this->cache();
         $fp = $key->fingerprint();
@@ -363,6 +372,7 @@ class CfKeyPoolService
      */
     public function poolUsageSummary(): array
     {
+        $this->ensureDailyUsageHydrated();
         $keys = $this->allKeys();
         $totalNeuronsUsed = 0.0;
         $totalNeuronsLimit = 0;
@@ -593,7 +603,190 @@ class CfKeyPoolService
 
         $this->cache()->forget(self::CURSOR_KEY);
 
+        // Keep today's hydration marker set so an explicit admin "Reset Pool" does not immediately re-lock exhausted keys
+        $now = CarbonImmutable::now('UTC');
+        $utcDate = $now->toDateString();
+        $this->cache()->put($this->hydratedCacheKey($utcDate), 1, $now->addDay()->startOfDay());
+        $this->hydratedUtcDate = $utcDate;
+
         return $all->count();
+    }
+
+    /**
+     * Reconstruct today's UTC pool usage & exhausted flags from `cf_request_logs` when cache is cold
+     * (e.g. immediately after `php artisan optimize:clear` on deploy) so Dashboard percentages and
+     * key routing stay truthful instead of resetting to 0% and slamming already-exhausted keys.
+     */
+    public function ensureDailyUsageHydrated(bool $force = false): void
+    {
+        $now = CarbonImmutable::now('UTC');
+        $utcDate = $now->toDateString();
+
+        if (! $force && $this->hydratedUtcDate === $utcDate) {
+            return;
+        }
+
+        $cache = $this->cache();
+        $markerKey = $this->hydratedCacheKey($utcDate);
+
+        if (! $force && $cache->has($markerKey)) {
+            $this->hydratedUtcDate = $utcDate;
+
+            return;
+        }
+
+        $this->hydratedUtcDate = $utcDate;
+        $nextUtcReset = $now->addDay()->startOfDay();
+        $cache->put($markerKey, 1, $nextUtcReset);
+
+        try {
+            if (! Schema::hasTable('cf_request_logs')) {
+                return;
+            }
+
+            $keysByName = [];
+            foreach ($this->allKeys() as $poolKey) {
+                $keysByName[$poolKey->name] = $poolKey;
+            }
+            if ($keysByName === []) {
+                return;
+            }
+
+            $utcStartLocal = $now->startOfDay()->setTimezone((string) config('app.timezone', 'UTC'));
+            $keyNames = array_keys($keysByName);
+
+            $rows = CfRequestLog::query()
+                ->where('created_at', '>=', $utcStartLocal)
+                ->whereIn('cf_key_label', $keyNames)
+                ->selectRaw('cf_key_label, model, status_code, COUNT(*) as cnt, SUM(COALESCE(total_tokens, 0)) as sum_tokens, SUM(COALESCE(neurons, 0)) as sum_neurons')
+                ->groupBy('cf_key_label', 'model', 'status_code')
+                ->get();
+
+            if ($rows->isEmpty()) {
+                return;
+            }
+
+            $cfNeuronsByKey = [];
+            $groqBucketsByKey = [];
+            $okCountByKey = [];
+            $failCountByKey = [];
+
+            foreach ($rows as $row) {
+                $label = (string) $row->cf_key_label;
+                if (! isset($keysByName[$label])) {
+                    continue;
+                }
+                $poolKey = $keysByName[$label];
+                $status = (int) $row->status_code;
+                $cnt = (int) $row->cnt;
+
+                if ($status >= 200 && $status < 300) {
+                    $okCountByKey[$label] = ($okCountByKey[$label] ?? 0) + $cnt;
+                    if ($poolKey->isGroq()) {
+                        $bucket = $this->normalizeGroqModelBucket((string) $row->model);
+                        $groqBucketsByKey[$label][$bucket]['req'] = ($groqBucketsByKey[$label][$bucket]['req'] ?? 0) + $cnt;
+                        $groqBucketsByKey[$label][$bucket]['tok'] = ($groqBucketsByKey[$label][$bucket]['tok'] ?? 0) + (int) $row->sum_tokens;
+                    } else {
+                        $cfNeuronsByKey[$label] = ($cfNeuronsByKey[$label] ?? 0.0) + (float) $row->sum_neurons;
+                    }
+                } else {
+                    $failCountByKey[$label] = ($failCountByKey[$label] ?? 0) + $cnt;
+                }
+            }
+
+            $cfLimit = max((int) config('cloudflare.daily_neurons_per_key', 10000), 1);
+            $groqTokenLimit = max((int) config('cloudflare.groq_daily_tokens_per_key', 200000), 1);
+
+            foreach ($cfNeuronsByKey as $label => $sumNeurons) {
+                $poolKey = $keysByName[$label];
+                $fp = $poolKey->fingerprint();
+                $milli = (int) round($sumNeurons * 1000);
+                $neuKey = $this->neuronsCacheKey($fp, $utcDate);
+                $existingMilli = (int) $cache->get($neuKey, 0);
+                if ($milli > $existingMilli) {
+                    $cache->put($neuKey, $milli, $nextUtcReset);
+                }
+                if ($sumNeurons >= $cfLimit) {
+                    $cache->put($this->exhaustedCacheKey($fp, ''), 1, $nextUtcReset);
+                }
+            }
+
+            foreach ($groqBucketsByKey as $label => $buckets) {
+                $poolKey = $keysByName[$label];
+                $fp = $poolKey->fingerprint();
+                foreach ($buckets as $bucket => $stats) {
+                    $this->registerGroqBucket($fp, $utcDate, $bucket, $nextUtcReset);
+
+                    $usedKey = $this->groqUsedCacheKey($fp, $utcDate, $bucket);
+                    $existingReq = (int) $cache->get($usedKey, 0);
+                    if ($stats['req'] > $existingReq) {
+                        $cache->put($usedKey, $stats['req'], $nextUtcReset);
+                    }
+
+                    $tokKey = $this->groqTokensCacheKey($fp, $utcDate, $bucket);
+                    $existingTok = (int) $cache->get($tokKey, 0);
+                    if ($stats['tok'] > $existingTok) {
+                        $cache->put($tokKey, $stats['tok'], $nextUtcReset);
+                    }
+
+                    if ($stats['tok'] >= $groqTokenLimit) {
+                        $cache->put($this->exhaustedCacheKey($fp, $bucket), 1, $nextUtcReset);
+                    }
+                }
+            }
+
+            // Restore daily-exhaustion markers from explicit 429 provider messages logged today UTC
+            $exhaustedLogs = CfRequestLog::query()
+                ->where('created_at', '>=', $utcStartLocal)
+                ->whereIn('cf_key_label', $keyNames)
+                ->where('status_code', 429)
+                ->whereNotNull('error_message')
+                ->get(['cf_key_label', 'model', 'error_message', 'created_at']);
+
+            $recentGroqCutoff = now()->subMinutes(15);
+            foreach ($exhaustedLogs as $log) {
+                $label = (string) $log->cf_key_label;
+                if (! isset($keysByName[$label])) {
+                    continue;
+                }
+                $poolKey = $keysByName[$label];
+                $err = strtolower((string) $log->error_message);
+                $fp = $poolKey->fingerprint();
+
+                if (! $poolKey->isGroq() && (str_contains($err, 'daily free allocation') || str_contains($err, '4006'))) {
+                    $cache->put($this->exhaustedCacheKey($fp, ''), 1, $nextUtcReset);
+                } elseif ($poolKey->isGroq()
+                    && $log->created_at !== null
+                    && $log->created_at->gte($recentGroqCutoff)
+                    && (str_contains($err, 'tokens per day') || str_contains($err, 'requests per day'))) {
+                    $bucket = $this->normalizeGroqModelBucket((string) $log->model);
+                    $cache->put($this->cooldownCacheKey($fp, $bucket), 1, $now->addMinutes(10));
+                }
+            }
+
+            foreach ($okCountByKey as $label => $cnt) {
+                $fp = $keysByName[$label]->fingerprint();
+                $sKey = $this->statsSuccessKey($fp);
+                if ($cnt > (int) $cache->get($sKey, 0)) {
+                    $cache->put($sKey, $cnt, $now->addDays(7));
+                }
+            }
+
+            foreach ($failCountByKey as $label => $cnt) {
+                $fp = $keysByName[$label]->fingerprint();
+                $fKey = $this->statsFailKey($fp);
+                if ($cnt > (int) $cache->get($fKey, 0)) {
+                    $cache->put($fKey, $cnt, $now->addDays(7));
+                }
+            }
+        } catch (Throwable $e) {
+            report($e);
+        }
+    }
+
+    private function hydratedCacheKey(string $utcDate): string
+    {
+        return "cf_pool:hydrated:{$utcDate}";
     }
 
     /**
