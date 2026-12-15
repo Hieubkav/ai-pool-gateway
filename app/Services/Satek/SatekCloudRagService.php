@@ -10,6 +10,25 @@ class SatekCloudRagService
 {
     private const RRF_K = 60.0;
 
+    /**
+     * Single Source of Truth for universal non-domain Vietnamese/English boilerplate tokens
+     * excluded from entity matching, title ownership, and rare-term anchors across all industries.
+     *
+     * @var list<string>
+     */
+    private const GENERIC_BOILERPLATE_TOKENS = [
+        'dich', 'vu', 'san', 'pham', 'bang', 'gia', 'chi', 'phi', 'tong', 'quan', 'tiet', 'thong', 'tin',
+        'chinh', 'sach', 'quy', 'dinh', 'goi', 'loai', 'bao', 'nhieu', 'may', 'tien', 'thang', 'nam',
+        'thue', 'mua', 'ban', 'dang', 'ky', 'kem', 'dat', 'tron', 'thap', 'nhat', 're', 'khoang', 'moi', 'mot',
+        'sao', 'dau', 'nao', 'cho', 'hoi', 'gui', 'xem', 'xac', 'thuc', 'chay', 'lam', 'ben', 'cua', 've',
+        'cong', 'ty', 'he', 'thong', 'ho', 'tro', 'can', 'muon', 'tinh', 'theo', 'voi', 'het', 'la', 'co',
+        'duoc', 'khong', 'trong', 'ap', 'dung', 'the', 'khi', 'khac', 'them', 'cam', 'on', 'ket', 'chung',
+        'nhanh', 'huong', 'dan', 'cau', 'trong', 'su', 'vn', 'com', 'nhom', 'link', 'url', 'trang',
+        'what', 'how', 'much', 'your', 'about', 'info', 'detail', 'details', 'service', 'services',
+        'product', 'products', 'price', 'pricing', 'cost', 'fee', 'package', 'plan', 'policy',
+        'buy', 'rent', 'month', 'year', 'for', 'and', 'the', 'with',
+    ];
+
     public function __construct(
         private readonly SatekPromptParser $parser,
         private readonly VietnameseTextHelper $text,
@@ -86,7 +105,7 @@ class SatekCloudRagService
         $originalTotalTokens = $this->estimateVietnameseTokens(mb_strlen($systemPrompt, 'UTF-8'));
 
         // Cache chunked index + IDF stats dynamically by exact content hash -> 1-byte edit invalidates immediately
-        $cacheKey = 'satek_cloud_rag:v12:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
+        $cacheKey = 'satek_cloud_rag:v13:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
         $index = Cache::remember($cacheKey, 3600, function () use ($ctx, $systemPrompt): array {
             $parsed = is_array($ctx['parsed'] ?? null)
                 ? $ctx['parsed']
@@ -243,25 +262,14 @@ class SatekCloudRagService
         // High-IDF threshold: terms appearing in <= ~35% of corpus chunks
         $threshold = log(1.0 + (($n - ($n * 0.35) + 0.5) / (($n * 0.35) + 0.5))) + 0.25;
 
-        // Exclude generic Vietnamese/English question verbs & modifiers so paraphrases ("thuê" vs "đăng ký", "cảm ơn" vs "cam kết") never break entity matching
-        $genericQueryVerbs = [
-            'gia', 'chi', 'phi', 'thue', 'dang', 'ky', 'goi', 'loai', 'mua', 'ban',
-            'bao', 'nhieu', 'may', 'tien', 'thang', 'nam', 'kem', 'dat', 'tron', 'thap',
-            'nhat', 're', 'khoang', 'moi', 'mot', 'sao', 'dau', 'nao', 'cho', 'hoi',
-            'gui', 'xac', 'thuc', 'chay', 'lam', 'ben', 'cam', 'on', 'dich', 'vu',
-            'san', 'pham', 'cong', 'ty', 'he', 'thong', 'ho', 'tro', 'can', 'muon',
-            'tinh', 'theo', 'voi', 'cua', 'het', 'la', 'co', 'duoc', 'khong', 'trong',
-            'price', 'cost', 'fee', 'plan', 'package', 'service', 'buy', 'rent', 'month', 'year',
-        ];
-
         foreach ($tokens as $tok) {
-            if (in_array($tok, $genericQueryVerbs, true)) {
+            if (in_array($tok, self::GENERIC_BOILERPLATE_TOKENS, true)) {
                 continue;
             }
             $resolved = isset($idf[$tok])
                 ? $tok
                 : (strlen($tok) >= 4 ? ($this->text->fuzzyResolveToken($tok, $vocab) ?? $tok) : $tok);
-            if (in_array($resolved, $genericQueryVerbs, true)) {
+            if (in_array($resolved, self::GENERIC_BOILERPLATE_TOKENS, true)) {
                 continue;
             }
             if (isset($idf[$resolved]) && $idf[$resolved] >= $threshold) {
@@ -1127,24 +1135,17 @@ class SatekCloudRagService
             }
         }
 
-        // Ignore generic boilerplate heading words across all industries ("dich vu", "bang gia", "cam ket", "cau hoi", "huong dan", "quy dinh"...)
-        $genericTitleNoise = [
-            'dich', 'vu', 'bang', 'gia', 'tong', 'quan', 'chi', 'tiet', 'thong', 'tin',
-            'chinh', 'sach', 'quy', 'dinh', 'goi', 'vn', 'com', 'nhom', 'bao', 'nhieu',
-            'thue', 'mua', 'ban', 'sao', 'ben', 'cam', 'ket', 'chung', 'nhanh', 'ho',
-            'tro', 'huong', 'dan', 'cau', 'hoi', 'quan', 'trong', 'su', 'dung',
-        ];
         $tokens = $this->text->tokenize($query, true);
         $matched = [];
 
         foreach ($tokens as $tok) {
-            if (in_array($tok, $genericTitleNoise, true) || ctype_digit($tok)) {
+            if (in_array($tok, self::GENERIC_BOILERPLATE_TOKENS, true) || ctype_digit($tok)) {
                 continue;
             }
             $resolved = isset($titleDf[$tok])
                 ? $tok
                 : (strlen($tok) >= 4 ? ($this->text->fuzzyResolveToken($tok, $vocab) ?? $tok) : $tok);
-            if (! isset($titleDf[$resolved]) || ctype_digit($resolved) || in_array($resolved, $genericTitleNoise, true)) {
+            if (! isset($titleDf[$resolved]) || ctype_digit($resolved) || in_array($resolved, self::GENERIC_BOILERPLATE_TOKENS, true)) {
                 continue;
             }
             if (($titleDf[$resolved] / $totalChunks) <= 0.45) {
@@ -1205,28 +1206,17 @@ class SatekCloudRagService
             return [];
         }
 
-        // Universal non-domain question/transaction boilerplate (same spirit as extractTitleOwnerTokens)
-        $genericQueryNoise = [
-            'dich', 'vu', 'bang', 'gia', 'tong', 'quan', 'chi', 'tiet', 'thong', 'tin',
-            'chinh', 'sach', 'quy', 'dinh', 'goi', 'bao', 'nhieu', 'thue', 'mua', 'ban',
-            'sao', 'ben', 'cua', 'cho', 'hoi', 've', 'san', 'pham', 'cong', 'ty', 'trong',
-            'ap', 'dung', 'the', 'nao', 'khi', 'dau', 'may', 'loai', 'khac', 'them', 'xem',
-            'gui', 'link', 'url', 'trang', 'what', 'how', 'much', 'your', 'about', 'info',
-            'detail', 'details', 'service', 'services', 'price', 'pricing', 'package', 'plan',
-            'policy', 'for', 'and', 'the', 'with',
-        ];
-
         // Threshold for terms appearing in <= 40% of chunks
         $threshold = log(1.0 + (($docCount - ($docCount * 0.40) + 0.5) / (($docCount * 0.40) + 0.5))) + 0.25;
         $tokens = $this->text->tokenize($query, true);
         $rare = [];
 
         foreach ($tokens as $tok) {
-            if (in_array($tok, $genericQueryNoise, true) || ctype_digit($tok)) {
+            if (in_array($tok, self::GENERIC_BOILERPLATE_TOKENS, true) || ctype_digit($tok)) {
                 continue;
             }
             $resolved = isset($idf[$tok]) ? $tok : ($this->text->fuzzyResolveToken($tok, $vocab) ?? $tok);
-            if (in_array($resolved, $genericQueryNoise, true) || ctype_digit($resolved)) {
+            if (in_array($resolved, self::GENERIC_BOILERPLATE_TOKENS, true) || ctype_digit($resolved)) {
                 continue;
             }
             if (isset($idf[$resolved]) && $idf[$resolved] >= $threshold) {
@@ -1235,7 +1225,7 @@ class SatekCloudRagService
         }
 
         foreach ($this->text->expandOovSynonymTokens($query, $idf, $docCount) as $synTok => $synIdf) {
-            if (! in_array($synTok, $genericQueryNoise, true)) {
+            if (! in_array($synTok, self::GENERIC_BOILERPLATE_TOKENS, true)) {
                 $rare[$synTok] = max($rare[$synTok] ?? 0.0, $synIdf);
             }
         }

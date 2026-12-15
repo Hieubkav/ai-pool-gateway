@@ -73,7 +73,8 @@ class SatekQueryNormalizerService
         }
 
         $roleHint = trim((string) ($ctx['parsed']['role'] ?? ''));
-        $cacheKey = 'satek_query_norm:v2:'.hash('sha256', mb_strtolower($roleHint.'||'.$raw, 'UTF-8'));
+        $catalogHint = $this->extractCompactCatalogHint($ctx);
+        $cacheKey = 'satek_query_norm:v3:'.hash('sha256', mb_strtolower($roleHint.'||'.$catalogHint.'||'.$raw, 'UTF-8'));
         try {
             $cached = Cache::get($cacheKey);
             if (is_array($cached) && is_string($cached['normalized'] ?? null)) {
@@ -92,7 +93,14 @@ class SatekQueryNormalizerService
         }
 
         $targetModel = (string) config('cloudflare.system1_model', '@cf/openai/gpt-oss-20b');
-        $roleContext = $roleHint !== '' ? " Ngữ cảnh CSKH: {$roleHint}." : '';
+        $contextParts = [];
+        if ($roleHint !== '') {
+            $contextParts[] = "Vai trò CSKH: {$roleHint}";
+        }
+        if ($catalogHint !== '') {
+            $contextParts[] = "Danh mục chủ đề KB: {$catalogHint}";
+        }
+        $roleContext = $contextParts !== [] ? ' '.implode('. ', $contextParts).'.' : '';
         $normPayload = [
             'model' => $targetModel,
             'temperature' => 0,
@@ -101,7 +109,7 @@ class SatekQueryNormalizerService
             'messages' => [
                 [
                     'role' => 'system',
-                    'content' => 'Bạn là bộ chuẩn hóa chính tả và lỗi gõ phím Telex tiếng Việt cho chatbot CSKH.'.$roleContext.' Hãy sửa chính xác lỗi gõ phím/Telex tiếng Việt (nhớ quy tắc Telex: s=sắc, f=huyền, r=hỏi, x=ngã, j=nặng; VD: "gfi"->"gì", "hoanf tienf"->"hoàn tiền", "gois naof"->"gói nào", "khfoa"->"khoa", "gops"->"góp", "nhiue"->"nhiêu"). Giữ nguyên mọi tên riêng, số điện thoại, mã gói, đơn vị tiền tệ và thuật ngữ tiếng Anh hợp lệ. Nếu câu đã đúng nghĩa thì giữ nguyên. CHỈ xuất duy nhất 1 dòng là câu đã chuẩn hóa, tuyệt đối không giải thích hay thêm ngoặc kép.',
+                    'content' => 'Bạn là bộ chuẩn hóa chính tả và lỗi gõ phím Telex tiếng Việt cho chatbot CSKH.'.$roleContext.' Hãy sửa chính xác lỗi gõ phím/Telex tiếng Việt theo đúng ngữ cảnh ngành (nhớ quy tắc Telex: s=sắc, f=huyền, r=hỏi, x=ngã, j=nặng; VD: "gfi"->"gì", "hoanf tienf"->"hoàn tiền", "gois naof"->"gói nào", "khfoa"->"khoa", "gops"->"góp", "nhiue"->"nhiêu"). Giữ nguyên mọi tên riêng, số điện thoại, mã gói, đơn vị tiền tệ và thuật ngữ tiếng Anh hợp lệ. Nếu câu đã đúng nghĩa thì giữ nguyên. CHỈ xuất duy nhất 1 dòng là câu đã chuẩn hóa, tuyệt đối không giải thích hay thêm ngoặc kép.',
                 ],
                 [
                     'role' => 'user',
@@ -192,6 +200,37 @@ class SatekQueryNormalizerService
                 'from_cache' => false,
             ];
         }
+    }
+
+    /**
+     * Extract a compact (<= 160 chars) list of unique KB section titles so System-1 normalizer
+     * understands the active tenant's exact industry vocabulary without sending the full KB.
+     *
+     * @param  array<string, mixed>  $ctx
+     */
+    private function extractCompactCatalogHint(array $ctx): string
+    {
+        $chunks = is_array($ctx['parsed']['knowledge_chunks'] ?? null) ? $ctx['parsed']['knowledge_chunks'] : [];
+        if ($chunks === []) {
+            return '';
+        }
+
+        $titles = [];
+        foreach ($chunks as $chunk) {
+            $title = trim((string) ($chunk['title'] ?? ''));
+            if ($title === '' || preg_match('/^file-\d+/i', $title) === 1) {
+                continue;
+            }
+            $clean = trim((string) preg_replace('/^\d+[.)]\s*/u', '', $title));
+            if ($clean !== '' && ! in_array($clean, $titles, true)) {
+                $titles[] = $clean;
+            }
+            if (count($titles) >= 8) {
+                break;
+            }
+        }
+
+        return $titles !== [] ? mb_substr(implode(', ', $titles), 0, 160, 'UTF-8') : '';
     }
 
     /**

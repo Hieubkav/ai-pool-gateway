@@ -2589,5 +2589,28 @@ EOT;
         $drifted = 'Nếu anh muốn biết thêm về các dịch vụ như niềng răng hay bọc sứ, anh cứ cho mình biết!';
         $fixed = $guard->enforceStyleAndRegisterPostGuard($drifted, $ctx);
         $this->assertSame('Nếu bạn muốn biết thêm về các dịch vụ như niềng răng hay bọc sứ, bạn cứ cho tôi biết!', $fixed);
+
+        // 5. Multi-industry loanword lexicon & 1,000+ term O(1) synonym taxonomy verification across 15 industries
+        $loanwords = array_unique(require base_path('app/Services/Nlp/Data/vietnamese_loanwords_and_abbreviations.php'));
+        $synGroups = require base_path('app/Services/Nlp/Data/vietnamese_synonym_groups.php');
+        $synTermCount = array_sum(array_map('count', $synGroups));
+        $this->assertGreaterThanOrEqual(1500, count($loanwords));
+        $this->assertGreaterThanOrEqual(120, count($synGroups));
+        $this->assertGreaterThanOrEqual(1000, $synTermCount);
+
+        // Normal multi-industry abbreviations, loanwords & numeric+unit specs incur 0ms / 0 LLM calls
+        $this->assertFalse($text->hasSuspectedVietnameseTypo('Bên shop có freeship đơn 500ml và xuất hóa đơn gpkd không?'));
+        $this->assertFalse($text->hasSuspectedVietnameseTypo('Căn shophouse 200m2 có hỗ trợ vay ngân hàng không?'));
+        $this->assertFalse($text->hasSuspectedVietnameseTypo('Phòng khám có làm invisalign và bọc sứ zirconia không?'));
+        $this->assertFalse($text->hasSuspectedVietnameseTypo('Khóa học ielts online có cam kết đầu ra không?'));
+        $this->assertFalse($text->hasSuspectedVietnameseTypo('Xe suv bản hybrid có trang bị dashcam và pin 128gb không?'));
+
+        // Cross-industry EN<->VI O(1) synonym scoring across Dental, E-commerce, Real Estate, Hotel, Education & Auto
+        $this->assertGreaterThan(0.0, $text->scoreDocument('installment plan for braces', 'Chính sách trả góp 0% niềng răng trong 12 tháng.', 'Niềng răng'));
+        $this->assertGreaterThan(0.0, $text->scoreDocument('return and exchange policy', 'Chính sách đổi trả hàng miễn phí trong 7 ngày.', 'Đổi trả'));
+        $this->assertGreaterThan(0.0, $text->scoreDocument('pink book mortgage support', 'Căn hộ đã có sổ hồng lâu dài, hỗ trợ vay ngân hàng.', 'Pháp lý'));
+        $this->assertGreaterThan(0.0, $text->scoreDocument('early check in airport transfer', 'Khách sạn hỗ trợ nhận phòng sớm và xe đưa đón sân bay.', 'Tiện ích'));
+        $this->assertGreaterThan(0.0, $text->scoreDocument('tuition fee scholarship', 'Học phí khóa học có hỗ trợ học bổng 30%.', 'Học phí'));
+        $this->assertGreaterThan(0.0, $text->scoreDocument('book a test drive for ev', 'Đăng ký lái thử xe điện tại showroom cuối tuần.', 'Lái thử'));
     }
 }

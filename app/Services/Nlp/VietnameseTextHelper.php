@@ -44,30 +44,88 @@ class VietnameseTextHelper
         'biet', 'nho',
     ];
 
-    /** @var list<list<string>> */
-    private const SYNONYM_GROUPS = [
-        ['gia', 'chi phi', 'bang gia', 'bao gia', 'phi', 'tien', 'gia ca', 'goi', 'price', 'pricing', 'cost', 'fee', 'quote', 'quotation'],
-        ['lien he', 'hotline', 'sdt', 'dien thoai', 'zalo', 'email', 'contact', 'phone'],
-        ['mua', 'dat hang', 'dat lich', 'su dung', 'thue', 'trien khai', 'dung thu', 'rent', 'rental', 'monthly', 'subscription', 'theo thang'],
-        ['dang ky', 'tao tai khoan', 'mo dich vu', 'register', 'registration'],
-        ['web', 'website', 'landing page', 'web app', 'thiet ke web', 'trang web', 'online store'],
-        ['gioi thieu', 'doanh nghiep', 'dn', 'introductory', 'corporate', 'company', 'enterprise'],
-        ['ban hang', 'cua hang', 'thuong mai dien tu', 'ecommerce', 'e commerce'],
-        ['khuyen mai', 'uu dai', 'giam gia', 'voucher', 'sale', 'discount', 'promo', 'promotion', 'offer'],
-        ['bao hanh', 'ho tro', 'support', 'cham soc', 'khac phuc', 'sua', 'warranty', 'maintenance', 'duy tri'],
-        ['hoan tien', 'cam ket', 'refund', 'money back', 'guarantee'],
-        ['bao mat', 'an toan', 'rieng tu', 'privacy', 'security', 'confidential', 'ssl'],
-        ['thanh toan', 'hoa don', 'chuyen khoan', 'payment', 'billing', 'invoice', 'vat', 'tax'],
-        ['quang cao', 'google ads', 'gg ads', 'ads', 'gg', 'google'],
-        ['tinh nang', 'chuc nang', 'uu diem', 'giai phap', 'dich vu', 'san pham', 'menu', 'mat hang', 'service', 'services', 'product', 'products', 'package', 'plan'],
-        ['dia chi', 'van phong', 'tru so', 'chi nhanh', 'cua hang', 'o dau', 'address', 'office', 'location'],
-        ['thoi gian', 'gio lam viec', 'mo cua', 'khi nao', 'bao lau', 'ban giao', 'working hours', 'hours', 'delivery', 'timeline', 'days'],
-        ['ten mien', 'domain'],
-        ['may chu', 'server', 'dedicated'],
-        ['luu tru', 'hosting'],
-        ['chinh sach', 'quy dinh', 'thoa thuan', 'policy', 'terms', 'rules'],
-        ['ho so', 'giay to', 'documents', 'document', 'cccd'],
-    ];
+    /** @var list<list<string>>|null Cached OPcache-loaded multi-industry synonym taxonomy */
+    private static ?array $synonymGroupsCache = null;
+
+    /** @var array<string, list<int>>|null Inverted index: first token of phrase -> group indices */
+    private static ?array $synonymInvertedIndex = null;
+
+    /** @var array<string, int>|null Cached hash-set of multi-industry Vietnamese abbreviations & loanwords */
+    private static ?array $loanwordSetCache = null;
+
+    /**
+     * @return list<list<string>>
+     */
+    private function getSynonymGroups(): array
+    {
+        if (self::$synonymGroupsCache === null) {
+            /** @var list<list<string>> $groups */
+            $groups = require __DIR__.'/Data/vietnamese_synonym_groups.php';
+            self::$synonymGroupsCache = $groups;
+
+            $inv = [];
+            foreach ($groups as $gIdx => $group) {
+                foreach ($group as $phrase) {
+                    $firstTok = strtok($phrase, ' ');
+                    if ($firstTok !== false && $firstTok !== '') {
+                        $inv[$firstTok][$gIdx] = true;
+                    }
+                }
+            }
+            self::$synonymInvertedIndex = array_map('array_keys', $inv);
+        }
+
+        return self::$synonymGroupsCache;
+    }
+
+    /**
+     * Find all synonym groups matching a normalized query in O(query_tokens) via inverted index.
+     *
+     * @return list<array{group: list<string>, matched_phrase: string}>
+     */
+    private function matchSynonymGroups(string $normQuery): array
+    {
+        $groups = $this->getSynonymGroups();
+        $inv = self::$synonymInvertedIndex ?? [];
+        $padded = ' '.$normQuery.' ';
+        $tokens = array_unique(explode(' ', trim($normQuery)));
+
+        $candidateGroupIds = [];
+        foreach ($tokens as $tok) {
+            if (isset($inv[$tok])) {
+                foreach ($inv[$tok] as $gIdx) {
+                    $candidateGroupIds[$gIdx] = true;
+                }
+            }
+        }
+
+        $hits = [];
+        foreach (array_keys($candidateGroupIds) as $gIdx) {
+            $group = $groups[$gIdx];
+            foreach ($group as $phrase) {
+                if (str_contains($padded, ' '.$phrase.' ')) {
+                    $hits[] = ['group' => $group, 'matched_phrase' => $phrase];
+                    break;
+                }
+            }
+        }
+
+        return $hits;
+    }
+
+    /**
+     * @return array<string, int>
+     */
+    private function getLoanwordSet(): array
+    {
+        if (self::$loanwordSetCache === null) {
+            /** @var list<string> $words */
+            $words = require __DIR__.'/Data/vietnamese_loanwords_and_abbreviations.php';
+            self::$loanwordSetCache = array_flip($words);
+        }
+
+        return self::$loanwordSetCache;
+    }
 
     public function stripAccents(string $text): string
     {
@@ -152,19 +210,8 @@ class VietnameseTextHelper
         }
 
         $normQuery = $this->normalizeForSearch($query);
-        foreach (self::SYNONYM_GROUPS as $group) {
-            $matched = false;
-            foreach ($group as $phrase) {
-                if (str_contains(' '.$normQuery.' ', ' '.$phrase.' ')) {
-                    $matched = true;
-                    break;
-                }
-            }
-            if (! $matched) {
-                continue;
-            }
-
-            foreach ($group as $phrase) {
+        foreach ($this->matchSynonymGroups($normQuery) as $hit) {
+            foreach ($hit['group'] as $phrase) {
                 if (! str_contains($phrase, ' ')) {
                     $weights[$phrase] = max($weights[$phrase] ?? 0.0, 0.55);
                 } else {
@@ -375,21 +422,11 @@ class VietnameseTextHelper
             $weights[$bigram] = max($weights[$bigram] ?? 0.0, $biIdf);
         }
 
-        // Synonym expansion: damped weight so generic "gia" synonyms NEVER overpower rare terms like "vps"/"cpanel"
+        // Synonym expansion: damped weight so generic "gia" synonyms NEVER overpower rare terms like "vps"/"cpanel"/"implant"
         $normQuery = $this->normalizeForSearch(implode(' ', $resolvedTokens).' '.$query);
-        foreach (self::SYNONYM_GROUPS as $group) {
-            $matchedPhrase = null;
-            foreach ($group as $phrase) {
-                if (str_contains(' '.$normQuery.' ', ' '.$phrase.' ')) {
-                    $matchedPhrase = $phrase;
-                    break;
-                }
-            }
-            if ($matchedPhrase === null) {
-                continue;
-            }
-
-            foreach ($group as $phrase) {
+        foreach ($this->matchSynonymGroups($normQuery) as $hit) {
+            $matchedPhrase = $hit['matched_phrase'];
+            foreach ($hit['group'] as $phrase) {
                 if ($phrase === $matchedPhrase) {
                     continue;
                 }
@@ -473,34 +510,12 @@ class VietnameseTextHelper
     }
 
     /**
-     * Common loanwords/chat terms that violate native Vietnamese phonotactics (e.g. end in s/f/k/r/l/d)
-     * so we avoid firing unnecessary LLM normalization calls on completely normal loanwords.
-     *
-     * @var list<string>
-     */
-    private const COMMON_LOANWORD_WHITELIST = [
-        'ko', 'ok', 'oke', 'okey', 'web', 'website', 'hosting', 'domain', 'email', 'mail',
-        'server', 'cloud', 'vps', 'ssl', 'dns', 'api', 'sdk', 'seo', 'ads', 'cms', 'crm',
-        'erp', 'pos', 'saas', 'facebook', 'fb', 'google', 'gg', 'tiktok', 'youtube', 'zalo',
-        'messenger', 'shop', 'sale', 'sales', 'inbox', 'ib', 'chat', 'chatbot', 'chatlive',
-        'link', 'url', 'app', 'combo', 'spa', 'gym', 'hotel', 'villa', 'resort', 'menu',
-        'ship', 'shipper', 'size', 'bill', 'order', 'feedback', 'review', 'hotline', 'support',
-        'online', 'offline', 'free', 'full', 'test', 'demo', 'file', 'files', 'pdf', 'word',
-        'excel', 'zip', 'video', 'photo', 'logo', 'banner', 'blog', 'post', 'card', 'bank',
-        'cash', 'code', 'source', 'pass', 'user', 'admin', 'login', 'voucher', 'wifi', 'backup',
-        'cpanel', 'nvme', 'ssd', 'ram', 'cpu', 'vcpu', 'root', 'linux', 'windows', 'wordpress',
-        'landing', 'page', 'pro', 'vip', 'gold', 'platinum', 'premium', 'starter', 'start',
-        'basic', 'business', 'enterprise', 'unlimited', 'sla', 'uptime', 'vat', 'tax', 'info',
-        'check', 'click', 'bot', 'ai', 'fanpage', 'page', 'group', 'brand', 'design', 'webmail',
-        'implant', 'zirconia', 'cercon', 'veneer', 'invisalign', 'clinic', 'studio', 'showroom',
-        'sdt', 'dt', 'mst', 'cccd', 'cmnd', 'gpkd', 'vnd', 'usd', 'cty', 'bds', 'sp', 'dv', 'kh', 'lh', 'dn', 'bn', 'tv', 'bh', 'km',
-    ];
-
-    /**
-     * Pure Vietnamese orthographic phonotactics detector (ZERO static word list!).
-     * Returns true ONLY when a Vietnamese message contains a lowercase non-KB token that violates
+     * Pure Vietnamese orthographic phonotactics detector backed by the OPcache-compiled
+     * multi-industry Vietnamese abbreviations & loanwords lexicon (`Data/vietnamese_loanwords_and_abbreviations.php`)
+     * plus each tenant's live KB vocabulary.
+     * Returns true ONLY when a Vietnamese message contains a lowercase non-KB, non-loanword token that violates
      * mathematical Vietnamese syllable rules (non-Vietnamese letters f/j/w/z, invalid coda consonants,
-     * uncomposed double Telex vowels, or impossible consonant clusters) — so 95% of clean messages
+     * uncomposed double Telex vowels, or impossible consonant clusters) — so 90%+ of clean messages
      * incur 0ms / 0-token overhead while ANY typo in ANY industry triggers selective LLM normalization.
      *
      * @param  list<string>  $protectedVocab  Active tenant KB tokens (lowercase ASCII) that are never flagged
@@ -531,10 +546,10 @@ class VietnameseTextHelper
         }
 
         $protectedSet = array_flip(array_map('strtolower', $protectedVocab));
-        $loanwordSet = array_flip(array_merge(self::COMMON_LOANWORD_WHITELIST, ['ad', 'thanks', 'thank', 'hello', 'bye', 'tks']));
+        $loanwordSet = $this->getLoanwordSet();
 
-        // Strip URLs & email addresses completely before phonotactic inspection
-        $cleanForScan = preg_replace('/https?:\/\/\S+|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i', ' ', $trimmed) ?? $trimmed;
+        // Strip URLs, email addresses & numeric+unit specs (e.g. "500ml", "128gb", "200m2", "5000mah") before phonotactic inspection
+        $cleanForScan = preg_replace('/https?:\/\/\S+|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|\b\d+(?:[.,]\d+)?[a-z]{1,4}\b/i', ' ', $trimmed) ?? $trimmed;
 
         // Inspect standalone alpha tokens
         if (! preg_match_all('/(?<![\/@.\-_])\b([\p{L}]{2,12})\b(?![\/@.\-_])/u', $cleanForScan, $matches)) {
@@ -624,13 +639,14 @@ class VietnameseTextHelper
         $n = max($docCount, 1);
         // Ultra-rare threshold: counterpart token must appear in <= 25% of this tenant's chunks
         $rareThreshold = log(1.0 + (($n - ($n * 0.25) + 0.5) / (($n * 0.25) + 0.5))) + 0.25;
-        $normQuery = ' '.$this->normalizeForSearch($query).' ';
+        $normQuery = $this->normalizeForSearch($query);
         $resolved = [];
 
-        foreach (self::SYNONYM_GROUPS as $group) {
+        foreach ($this->matchSynonymGroups($normQuery) as $hit) {
+            $group = $hit['group'];
             $triggeredByOov = false;
             foreach ($group as $phrase) {
-                if (! str_contains($normQuery, ' '.$phrase.' ')) {
+                if (! str_contains(' '.$normQuery.' ', ' '.$phrase.' ')) {
                     continue;
                 }
                 foreach (explode(' ', $phrase) as $part) {
