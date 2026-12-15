@@ -99,9 +99,14 @@ class PoolHydrationAndTokenBudgetTest extends TestCase
 
         $g1Usage20b = $pool->usageOf($keys['GROQ1'], 'openai/gpt-oss-20b');
         $g1Usage120b = $pool->usageOf($keys['GROQ1'], 'openai/gpt-oss-120b');
+        $g1Overall = $pool->usageOf($keys['GROQ1']);
         $this->assertSame(60000, $g1Usage20b['tokens_used']);
         $this->assertSame(40000, $g1Usage120b['tokens_used']);
-        $this->assertSame(100000, $pool->usageOf($keys['GROQ1'])['tokens_used']);
+        $this->assertSame(100000, $g1Overall['tokens_used']);
+        // Multi-bucket Groq key scales combined limit to 2 x 200,000 = 400,000 tok and 2 x 1,000 = 2,000 req
+        $this->assertSame(400000, $g1Overall['tokens_limit']);
+        $this->assertSame(2000, $g1Overall['limit']);
+        $this->assertSame(25.0, $g1Overall['percent']);
 
         // Exhausted KEY2 must be skipped automatically on candidate selection
         $pickedNames = $pool->pickCandidates(5, [], '@cf/openai/gpt-oss-20b')->pluck('name')->all();

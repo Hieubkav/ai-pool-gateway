@@ -277,22 +277,33 @@ class CfKeyPoolService
             }
 
             $buckets = $this->trackedGroqBuckets($fp, $utcDate);
-            $reqLimit = (int) $cache->get($this->groqLimitCacheKey($fp, $utcDate, ''), $defaultLimit);
+            $bucketCount = max(count($buckets), 1);
+            $totalReqLimit = 0;
             $reqUsed = 0.0;
             $tokenUsed = 0;
 
             foreach ($buckets as $b) {
-                $reqUsed += (float) $cache->get($this->groqUsedCacheKey($fp, $utcDate, $b), 0);
-                $tokenUsed += (int) $cache->get($this->groqTokensCacheKey($fp, $utcDate, $b), 0);
+                $bReqLimit = (int) $cache->get($this->groqLimitCacheKey($fp, $utcDate, $b), $defaultLimit);
+                $bReqUsed = (float) $cache->get($this->groqUsedCacheKey($fp, $utcDate, $b), 0);
+                $bTokenUsed = (int) $cache->get($this->groqTokensCacheKey($fp, $utcDate, $b), 0);
+
+                $totalReqLimit += max($bReqLimit, 1);
+                $reqUsed += min($bReqUsed, (float) max($bReqLimit, 1));
+                $tokenUsed += min($bTokenUsed, $tokenLimit);
             }
+
+            $reqLimit = $totalReqLimit > 0
+                ? $totalReqLimit
+                : (int) $cache->get($this->groqLimitCacheKey($fp, $utcDate, ''), $defaultLimit);
+            $effectiveTokenLimit = $tokenLimit * $bucketCount;
 
             if ($this->statusOf($key) === 'exhausted') {
                 return [
                     'unit' => 'requests',
                     'used' => max($reqUsed, (float) $reqLimit),
                     'limit' => $reqLimit,
-                    'tokens_used' => $tokenUsed,
-                    'tokens_limit' => $tokenLimit,
+                    'tokens_used' => min($tokenUsed, $effectiveTokenLimit),
+                    'tokens_limit' => $effectiveTokenLimit,
                     'neurons_used' => 0.0,
                     'neurons_limit' => 0,
                     'percent' => 100.0,
@@ -301,7 +312,7 @@ class CfKeyPoolService
             }
 
             $reqPercent = ($reqUsed / max($reqLimit, 1)) * 100;
-            $tokenPercent = ($tokenUsed / max($tokenLimit, 1)) * 100;
+            $tokenPercent = ($tokenUsed / max($effectiveTokenLimit, 1)) * 100;
             $percent = min(100.0, round(max($reqPercent, $tokenPercent), 2));
             $state = ($reqUsed <= 0.0 && $tokenUsed <= 0) ? 'unused' : ($percent >= 100.0 ? 'full' : 'partial');
 
@@ -310,7 +321,7 @@ class CfKeyPoolService
                 'used' => $reqUsed,
                 'limit' => $reqLimit,
                 'tokens_used' => $tokenUsed,
-                'tokens_limit' => $tokenLimit,
+                'tokens_limit' => $effectiveTokenLimit,
                 'neurons_used' => 0.0,
                 'neurons_limit' => 0,
                 'percent' => $percent,
@@ -467,8 +478,10 @@ class CfKeyPoolService
             }
 
             $totalTokens = (int) ($usage['total_tokens'] ?? 0);
-            if ($totalTokens > 0) {
-                $this->incrementCounter($cache, $this->groqTokensCacheKey($fp, $utcDate, $bucket), $nextUtcReset, $totalTokens);
+            $cachedTokens = (int) ($usage['prompt_tokens_details']['cached_tokens'] ?? 0);
+            $billableTokens = max(0, $totalTokens - $cachedTokens);
+            if ($billableTokens > 0) {
+                $this->incrementCounter($cache, $this->groqTokensCacheKey($fp, $utcDate, $bucket), $nextUtcReset, $billableTokens);
             }
 
             $remTokens = $response->header('x-ratelimit-remaining-tokens');
