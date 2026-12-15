@@ -1493,6 +1493,7 @@ EOT;
             ],
         ], $overrideCtx);
         $this->assertStringContainsString('THÔNG SỐ DỰ ÁN KHÁCH ĐÃ CHỐT TRONG HỒ SƠ', (string) ($pre['messages'][0]['content'] ?? ''));
+        $this->assertStringContainsString('UX TRẢ LỜI RÕ NGỮ CẢNH', (string) ($pre['messages'][0]['content'] ?? ''));
 
         // 5. Pure lead correction ("gọi mình tên đầy đủ là Thảo Nguyên nhé") hits 0ms FastRouter ack without echoing Turn 17
         $kb = "<file name=\"web.txt\">\nSatek không bàn giao source code gói trọn gói.\nGói Web2: 299.000đ/tháng.\nGói Web3: 499.000đ/tháng.\n</file>";
