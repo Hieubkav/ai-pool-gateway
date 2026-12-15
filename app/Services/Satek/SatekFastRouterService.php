@@ -744,11 +744,13 @@ class SatekFastRouterService
         }
         $capturedStr = implode(' và ', $captured);
 
+        $ackStart = $f['ack_prefix'] !== '' ? $f['ack_prefix'].$botLow : $botCap;
+
         return match ($style) {
             'direct' => "Đã ghi nhận {$capturedStr}. {$userCap} cần hỗ trợ dịch vụ nào?",
-            'professional' => "{$f['ack_prefix']}{$botLow} đã ghi nhận {$capturedStr} của {$userLow}{$f['end_dot']} {$userCap} đang quan tâm đến sản phẩm, bảng giá hay giải pháp nào để {$botLow} cung cấp thông tin chi tiết?",
-            'consultative' => "{$f['ack_prefix']}{$botLow} đã lưu {$capturedStr} của {$userLow}{$f['end_dot']} {$userCap} chia sẻ thêm ngành nghề, mục tiêu hoặc ngân sách dự kiến để {$botLow} tư vấn phương án tối ưu nhất nhé{$f['end_dot']}",
-            default => "{$f['ack_prefix']}{$botLow} đã ghi nhận {$capturedStr} của {$userLow} rồi{$f['end_soft']} {$userCap} đang quan tâm đến dịch vụ hay gói nào để {$botLow} hỗ trợ luôn ạ?",
+            'professional' => "{$ackStart} đã ghi nhận {$capturedStr} của {$userLow}{$f['end_dot']} {$userCap} đang quan tâm đến sản phẩm, bảng giá hay giải pháp nào để {$botLow} cung cấp thông tin chi tiết?",
+            'consultative' => "{$ackStart} đã lưu {$capturedStr} của {$userLow}{$f['end_dot']} {$userCap} chia sẻ thêm ngành nghề, mục tiêu hoặc ngân sách dự kiến để {$botLow} tư vấn phương án tối ưu nhất{$f['end_ask']}",
+            default => "{$ackStart} đã ghi nhận {$capturedStr} của {$userLow}".($f['register'] === 'warm' ? ' rồi' : '')."{$f['end_soft']} {$userCap} đang quan tâm đến dịch vụ hay gói nào để {$botLow} hỗ trợ ngay{$f['end_ask']}",
         };
     }
 

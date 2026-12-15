@@ -2868,7 +2868,8 @@
                 return str
                     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
                     .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
-                    .replace(/(https?:\/\/[^\s&lt;&quot;)\]]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
+                    .replace(/&lt;(https?:\/\/[^&\s]+)&gt;/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>')
+                    .replace(/(^|[\s(>])(https?:\/\/[^\s&lt;&gt;&quot;)\]]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
             }
 
             for (var i = 0; i < lines.length; i++) {

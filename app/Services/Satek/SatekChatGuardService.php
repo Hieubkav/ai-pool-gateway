@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\Cache;
 class SatekChatGuardService
 {
     /** Bump whenever chunking/RAG/cache logic changes so stale FAQ cache rows auto-invalidate without manual truncate */
-    private const KB_HASH_ALGO_VERSION = 'v4';
+    private const KB_HASH_ALGO_VERSION = 'v5';
 
     public function __construct(
         private readonly SatekPromptParser $parser,
@@ -893,11 +893,33 @@ class SatekChatGuardService
         }
 
         $result = trim((string) preg_replace('/\R{2,}/u', "\n", implode("\n", $lines)));
-        // Replace cold heading line at top ("Tóm tắt thông tin...", "Thông tin dự án đã chốt:") so we never stack two intros
-        $result = preg_replace('/^\s*\*{0,2}(?:Tóm\s+tắt(?:\s+thông\s+tin)?(?:\s+cá\s+nhân(?:\s+và\s+yêu\s+cầu(?:\s+cuối\s+cùng)?)?)?|Thông\s+tin(?:\s+dự\s+án)?(?:\s+đã\s+chốt)?)\*{0,2}\s*:?\s*\R+/ui', '', $result) ?? $result;
+        // Replace cold heading line / redundant model intro ("Tóm tắt thông tin...", "Tôi tóm tắt thông tin...", "Tôi đã ghi nhận yêu cầu...")
+        $result = preg_replace('/^\s*\*{0,2}(?:(?:Tôi|Em|Chúng\s+tôi|Mình)\s+(?:xin\s+|đã\s+)?(?:tóm\s+tắt|xác\s+nhận|ghi\s+nhận)\s+(?:lại\s+)?(?:thông\s+tin|yêu\s+cầu)(?:\s+của\s+(?:bạn|anh\/chị|quý\s+khách))?(?:\s+như\s+sau)?|Tóm\s+tắt(?:\s+thông\s+tin)?(?:\s+cá\s+nhân(?:\s+và\s+yêu\s+cầu(?:\s+cuối\s+cùng)?)?)?|Thông\s+tin(?:\s+dự\s+án)?(?:\s+đã\s+chốt)?)\*{0,2}\s*:?\s*(?:\R+|$)/ui', '', $result) ?? $result;
         $result = trim($result);
 
-        if ($upgradedCount >= 2 && ! preg_match('/^(?:Dạ|Chào|Kính|Xin|Em\s+xin|Tôi\s+xin|Chúng\s+tôi|Mình\s+xin|Theo\s+thông\s+tin|\*\*Thông\s+tin\s+đã)/ui', ltrim($result))) {
+        // If upstream omitted key durable specs on full summary/recall (e.g. truncated on CF), synthesize missing specs cleanly from pinnedSpecs
+        if ($pinnedSpecs !== '' && preg_match('/tóm\s+tắt.{0,40}(?:yêu\s+cầu|thông\s+tin)/ui', $latestUser)) {
+            $missingBullets = [];
+            if (preg_match('/\b(website\s+(?:cho\s+|bán\s+|làm\s+)?[^\s,;]+(?:\s+[^\s,;]+){0,3})/ui', $pinnedSpecs, $indM)
+                && ! preg_match('/\b(?:nha\s+khoa|phòng\s+khám|mỹ\s+phẩm|bán\s+hàng|bất\s+động\s+sản|thời\s+trang)\b/ui', $result)) {
+                $missingBullets[] = '- **Lĩnh vực website:** Thiết kế **'.trim($indM[1]).'**';
+            }
+            if (preg_match('/\b(\d+)\s*trang\b/ui', $pinnedSpecs, $pgM) && ! preg_match('/\b'.$pgM[1].'\s*trang\b/ui', $result)) {
+                $missingBullets[] = '- **Quy mô giao diện:** Dự kiến thiết kế **'.$pgM[1].' trang nội dung**';
+            }
+            if (preg_match('/\bmàu\s+(đỏ|xanh(?:\s+(?:dương|lá|ngọc|đen|rêu))?|vàng|trắng|đen|cam|tím|hồng|nâu|xám|bạc|be)\b/ui', $pinnedSpecs, $colM)
+                && mb_stripos($result, trim($colM[1]), 0, 'UTF-8') === false) {
+                $missingBullets[] = '- **Tông màu giao diện:** Thiết kế theo **tông màu '.trim($colM[1]).'**';
+            }
+            if (preg_match('/\bVAT\b/ui', $pinnedSpecs) && ! preg_match('/\bVAT\b/ui', $result)) {
+                $missingBullets[] = '- **Yêu cầu hóa đơn:** Có hỗ trợ **xuất hóa đơn đỏ VAT** đầy đủ';
+            }
+            if ($missingBullets !== []) {
+                $result = ($result !== '' ? rtrim($result)."\n" : '').implode("\n", $missingBullets);
+            }
+        }
+
+        if (($upgradedCount >= 2 || preg_match('/^- \*\*/u', ltrim($result))) && ! preg_match('/^(?:Dạ|Chào|Kính|Xin|Em\s+xin|Tôi\s+xin|Chúng\s+tôi|Mình\s+xin|Theo\s+thông\s+tin|\*\*Thông\s+tin\s+đã)/ui', ltrim($result))) {
             $intro = $this->buildStyleAwareRecallIntro($ctx, $register, $responseStyle);
             $result = $intro."\n".$result;
         }
@@ -948,8 +970,8 @@ class SatekChatGuardService
         };
 
         $styleRule = match ($responseStyle) {
-            'direct' => 'PHONG CÁCH TRỰC DIỆN (Zero Fluff): Bỏ toàn bộ lời chào/câu rào trước sau. Vào thẳng đáp án/số liệu ở ngay 5 chữ đầu tiên; ưu tiên 1-2 câu hoặc 2-3 gạch đầu dòng siêu gọn; KHÔNG hỏi xã giao ở cuối trừ khi thiếu thông tin bắt buộc.',
-            'consultative' => 'PHONG CÁCH TƯ VẤN CHUYÊN SÂU: Tạm nới giới hạn "1-2 câu" (nếu FE đang chọn Ngắn) để phân tích rõ: (1) So sánh kỹ thuật/tính năng + tổng chi phí vận hành theo chu kỳ tháng/năm; (2) Chỉ rõ trường hợp nào nên chọn gói A hay gói B; (3) Kết bằng ĐÚNG 1 câu hỏi chẩn đoán nhu cầu thật (quy mô, thời gian vận hành, tích hợp) — không hỏi mồi sáo rỗng.',
+            'direct' => 'PHONG CÁCH TRỰC DIỆN (Zero Fluff): Bỏ toàn bộ lời chào/câu rào trước sau. Vào thẳng đáp án/số liệu ở ngay 5 chữ đầu tiên; ưu tiên tối đa 1-2 câu hoặc 2-3 gạch đầu dòng ngắn gọn nhất có thể (dưới ~320 ký tự); KHÔNG hỏi xã giao ở cuối trừ khi thiếu thông tin bắt buộc.',
+            'consultative' => 'PHONG CÁCH TƯ VẤN CHUYÊN SÂU: Tạm nới giới hạn "1-2 câu" (nếu FE đang chọn Ngắn). BẮT BUỘC trình bày tách dòng bằng gạch đầu dòng `- ` rõ ý (TUYỆT ĐỐI CẤM dồn thành 1 đoạn văn đặc > 4 dòng): (1) So sánh kỹ thuật/tính năng + quy đổi tổng chi phí 12 tháng/năm (vd: 299k/tháng = 3.588k/năm vs trọn gói 1 lần); (2) Nêu rõ tình huống nào nên chọn gói nào; (3) Kết bằng ĐÚNG 1 câu hỏi chẩn đoán nhu cầu thật (quy mô, thời gian vận hành, tích hợp).',
             'professional' => 'PHONG CÁCH CHUYÊN NGHIỆP, SÚC TÍCH (BLUF): Câu đầu chốt ngay kết luận/đề xuất chính theo ngữ cảnh khách; trình bày tối đa 3-4 gạch đầu dòng `- ` ngắn gọn (in đậm giá/thông số/URL quan trọng để liếc 3 giây nắm ý); văn phong chuẩn mực, sắc gọn, không sến hay lan man.',
             default => 'PHONG CÁCH THÂN THIỆN, NHIỆT TÌNH: Mở lời ấm áp, thể hiện sự đồng cảm ngắn gọn với nhu cầu khách, giải thích dễ hiểu gần gũi (tránh giọng khô như văn bản hành chính), kết gợi mở hỗ trợ nhẹ nhàng (tối đa 1 emoji tinh tế hoặc không emoji).',
         };

@@ -1870,5 +1870,57 @@ EOT;
         $this->assertStringContainsString('**Thông tin đã ghi nhận (Minh · 0938556677):**', $directReply);
         $this->assertStringContainsString('Bạn **Minh**', $directReply);
         $this->assertStringNotContainsString('em xin xác nhận', mb_strtolower($directReply, 'UTF-8'));
+
+        // 6. Pure lead-only under "Tôi/ Bạn" never emits lowercase leading "tôi..." or mismatched "ạ/nhé"
+        $leadProCtx = $guard->analyze([
+            'messages' => [
+                ['role' => 'system', 'content' => $sim->buildSatekSystemPrompt([
+                    'tone' => 'professional',
+                    'pronoun' => 'Tôi/ Bạn (Trang Trọng, tiêu chuẩn)',
+                ])],
+                ['role' => 'user', 'content' => 'Tôi tên Minh, sđt 0938556677'],
+            ],
+            'response_format' => $this->satekResponseFormat(),
+        ]);
+        $leadProRes = $router->evaluate(['response_format' => $this->satekResponseFormat()], $leadProCtx);
+        $this->assertTrue($leadProRes['handled']);
+        $leadProReply = (string) (json_decode((string) ($leadProRes['body']['choices'][0]['message']['content'] ?? ''), true)['reply'] ?? '');
+        $this->assertStringStartsWith('Tôi đã ghi nhận', $leadProReply);
+        $this->assertStringNotContainsString('nhé', mb_strtolower($leadProReply, 'UTF-8'));
+        $this->assertStringNotContainsString(' ạ', mb_strtolower($leadProReply, 'UTF-8'));
+
+        // 7. Stacked "Tôi đã ghi nhận yêu cầu của Bạn như sau:" + dropped specs synthesize cleanly from pinnedSpecs
+        $consultRecallCtx = $guard->analyze([
+            'messages' => [
+                ['role' => 'system', 'content' => $sim->buildSatekSystemPrompt([
+                    'tone' => 'consultative',
+                    'pronoun' => 'Tôi/ Bạn (Trang Trọng, tiêu chuẩn)',
+                    'knownName' => 'Minh',
+                    'knownPhone' => '0938556677',
+                    'previousSummary' => '[KH: Minh - 0938556677] website phòng khám, 12 trang, màu xanh dương, gói Web2, VAT',
+                ])],
+                ['role' => 'user', 'content' => 'Tóm tắt giúp mình thông tin cá nhân và yêu cầu nhé.'],
+            ],
+        ]);
+        $truncatedRecall = [
+            'choices' => [[
+                'message' => [
+                    'content' => json_encode([
+                        'name' => 'Minh',
+                        'phone' => '0938556677',
+                        'summary' => '[KH: Minh - 0938556677] Web2',
+                        'reply' => 'Tôi tóm tắt thông tin của bạn như sau:',
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ];
+        $synthesized = json_decode((string) ($guard->postProcessResponseBody($truncatedRecall, $consultRecallCtx)['choices'][0]['message']['content'] ?? ''), true);
+        $synthReply = (string) ($synthesized['reply'] ?? '');
+        $this->assertStringNotContainsString('Tôi tóm tắt thông tin của bạn như sau:', $synthReply);
+        $this->assertStringContainsString('phòng khám', $synthReply);
+        $this->assertStringContainsString('12 trang nội dung', $synthReply);
+        $this->assertStringContainsString('tông màu xanh dương', $synthReply);
+        $this->assertStringContainsString('gói Web2', $synthReply);
+        $this->assertStringContainsString('VAT', $synthReply);
     }
 }
