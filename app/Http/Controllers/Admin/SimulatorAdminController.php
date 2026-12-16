@@ -340,6 +340,7 @@ class SimulatorAdminController extends Controller
         $result = $gateway->chatCompletions(
             payload: $payload,
             tokenName: 'admin-fe-simulator',
+            withTrace: true,
         );
         $durationMs = (int) max(1, round((hrtime(true) - $startedAt) / 1_000_000));
 
@@ -377,6 +378,7 @@ class SimulatorAdminController extends Controller
             'duration_ms' => $durationMs,
             'system_prompt' => $systemPrompt,
             'pool_usage' => $pool->poolUsageSummary(),
+            'trace' => $result['trace'] ?? null,
         ]);
     }
 

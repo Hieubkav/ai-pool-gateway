@@ -41,6 +41,7 @@ class SatekQueryNormalizerService
      */
     public function normalizeIfNeeded(array $ctx): array
     {
+        $startedAt = hrtime(true);
         $raw = trim((string) ($ctx['latest_user_message'] ?? ''));
         $noop = [
             'suspected_typo' => false,
@@ -48,6 +49,8 @@ class SatekQueryNormalizerService
             'normalized' => $raw,
             'key_name' => null,
             'from_cache' => false,
+            'tokens' => 0,
+            'duration_ms' => 0,
         ];
 
         if ($raw === ''
@@ -87,6 +90,8 @@ class SatekQueryNormalizerService
                     'normalized' => $norm !== '' ? $norm : $raw,
                     'key_name' => 'cache:norm',
                     'from_cache' => true,
+                    'tokens' => 0,
+                    'duration_ms' => (int) max(0, round((hrtime(true) - $startedAt) / 1_000_000)),
                 ];
             }
         } catch (Throwable) {
@@ -159,6 +164,8 @@ class SatekQueryNormalizerService
 
             $body = $res->json();
             $usage = is_array($body['usage'] ?? null) ? $body['usage'] : null;
+            $usedTokens = (int) ($usage['total_tokens'] ?? 0);
+            $elapsedMs = (int) max(1, round((hrtime(true) - $startedAt) / 1_000_000));
             $keyModel = $this->client->resolveModelForKey($key, $targetModel);
             $this->pool->recordProviderUsage($key, $res, $usage, $keyModel);
 
@@ -174,6 +181,8 @@ class SatekQueryNormalizerService
                     'normalized' => $raw,
                     'key_name' => $key->name,
                     'from_cache' => false,
+                    'tokens' => $usedTokens,
+                    'duration_ms' => $elapsedMs,
                 ];
             }
 
@@ -191,6 +200,8 @@ class SatekQueryNormalizerService
                 'normalized' => $candidateText,
                 'key_name' => $key->name,
                 'from_cache' => false,
+                'tokens' => $usedTokens,
+                'duration_ms' => $elapsedMs,
             ];
         } catch (Throwable) {
             return [

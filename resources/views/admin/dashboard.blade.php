@@ -1384,8 +1384,357 @@
             gap: 8px;
         }
 
+        /* Pipeline Notebook Inspector (Colab-style F0 -> F8 · Refactoring UI RUI-015/060/075/122) */
+        .sim-nb-card {
+            margin-top: 18px;
+            overflow: hidden;
+        }
+        .sim-nb-head {
+            padding: 14px 18px;
+            align-items: center;
+            gap: 12px;
+        }
+        .sim-nb-empty {
+            padding: 22px 18px 24px;
+            background: var(--canvas);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            text-align: center;
+            gap: 14px;
+        }
+        .sim-nb-empty[hidden],
+        .sim-nb-loading[hidden],
+        #sim-nb-body[hidden] { display: none !important; }
+        .sim-nb-empty-rail {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+        }
+        .sim-nb-mini-node {
+            padding: 4px 10px;
+            border-radius: 999px;
+            background: var(--surface);
+            border: 1px solid var(--grey-200);
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--grey-700);
+        }
+        .sim-nb-arrow {
+            color: var(--grey-400);
+            font-size: 12px;
+            font-weight: 700;
+        }
+        .sim-nb-empty-desc {
+            margin: 0;
+            max-width: 62ch;
+            font-size: 13px;
+            color: var(--grey-700);
+            line-height: 1.55;
+        }
+        .sim-nb-demo-row {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 8px;
+        }
+        .sim-nb-loading {
+            padding: 20px 18px;
+            background: var(--canvas);
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+        .sim-nb-spinner {
+            width: 18px;
+            height: 18px;
+            border-radius: 50%;
+            border: 2px solid var(--grey-300);
+            border-top-color: var(--primary-500);
+            animation: simNbSpin 700ms linear infinite;
+            flex-shrink: 0;
+        }
+        @keyframes simNbSpin { to { transform: rotate(360deg); } }
+
+        .sim-nb-kpis {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 12px;
+            padding: 14px 18px;
+            background: var(--canvas);
+            border-bottom: 1px solid var(--grey-200);
+        }
+        @media (max-width: 880px) {
+            .sim-nb-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (max-width: 480px) {
+            .sim-nb-kpis { grid-template-columns: 1fr; }
+        }
+        .sim-nb-kpi {
+            background: var(--surface);
+            border-radius: var(--radius-md);
+            padding: 11px 14px;
+            box-shadow: 0 1px 2px hsla(215, 25%, 15%, 0.05);
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            min-width: 0;
+        }
+        .sim-nb-kpi-label {
+            font-size: 11px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: var(--grey-500);
+        }
+        .sim-nb-kpi-val {
+            font-size: 18px;
+            font-weight: 700;
+            letter-spacing: -0.02em;
+            color: var(--grey-900);
+            line-height: 1.25;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .sim-nb-kpi-val.is-ok { color: var(--ok-fg); }
+        .sim-nb-kpi-val.is-err { color: var(--err-fg); }
+        .sim-nb-kpi-val.is-primary { color: var(--primary-700); }
+        .sim-nb-kpi-sub {
+            font-size: 12px;
+            color: var(--grey-500);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .sim-nb-rail-wrap {
+            padding: 12px 18px;
+            background: var(--surface);
+            border-bottom: 1px solid var(--grey-200);
+            overflow-x: auto;
+        }
+        .sim-nb-rail {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            min-width: max-content;
+        }
+        .sim-nb-node {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 10px;
+            border-radius: var(--radius-md);
+            border: 1px solid var(--grey-200);
+            background: var(--canvas);
+            color: var(--grey-700);
+            font-family: inherit;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: transform 120ms ease, border-color 120ms ease, background-color 120ms ease;
+        }
+        .sim-nb-node:hover { border-color: var(--primary-500); }
+        .sim-nb-node:focus-visible { outline: 2px solid var(--primary-500); outline-offset: 1px; }
+        .sim-nb-node.st-passed { background: var(--ok-bg); color: var(--ok-fg); border-color: transparent; }
+        .sim-nb-node.st-hit { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-dot); box-shadow: 0 0 0 1px var(--ok-dot); }
+        .sim-nb-node.st-executed { background: var(--primary-100); color: var(--primary-900); border-color: var(--primary-500); }
+        .sim-nb-node.st-blocked { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-accent); }
+        .sim-nb-node.st-repaired { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-dot); }
+        .sim-nb-node.st-deferred { background: var(--cf-bg); color: var(--cf-fg); border-color: transparent; }
+        .sim-nb-node.st-skipped { background: var(--well); color: var(--grey-400); border-color: var(--grey-200); font-weight: 500; }
+        .sim-nb-node.is-playing { transform: scale(1.04); box-shadow: 0 0 0 2px var(--primary-500); }
+        .sim-nb-node-meta {
+            font-size: 11px;
+            font-weight: 500;
+            opacity: 0.85;
+        }
+
+        .sim-nb-cells {
+            padding: 14px 18px 18px;
+            background: var(--canvas);
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .sim-nb-cell {
+            display: grid;
+            grid-template-columns: 92px minmax(0, 1fr);
+            background: var(--surface);
+            border-radius: var(--radius-md);
+            box-shadow: 0 1px 2px hsla(215, 25%, 15%, 0.05);
+            border-left: 3px solid var(--grey-300);
+            overflow: hidden;
+            transition: opacity 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
+        }
+        @media (max-width: 560px) {
+            .sim-nb-cell { grid-template-columns: 1fr; }
+        }
+        .sim-nb-cell.st-passed { border-left-color: var(--ok-dot); }
+        .sim-nb-cell.st-hit { border-left-color: var(--ok-dot); background: hsl(146, 50%, 99%); }
+        .sim-nb-cell.st-executed { border-left-color: var(--primary-500); }
+        .sim-nb-cell.st-blocked { border-left-color: var(--err-accent); background: hsl(356, 70%, 99%); }
+        .sim-nb-cell.st-repaired { border-left-color: var(--warn-dot); background: hsl(44, 70%, 99%); }
+        .sim-nb-cell.st-deferred { border-left-color: hsl(212, 72%, 52%); }
+        .sim-nb-cell.st-skipped {
+            border-left-color: var(--grey-200);
+            background: var(--well);
+            box-shadow: none;
+        }
+        .sim-nb-cell.is-queued { opacity: 0.32; }
+        .sim-nb-cell.is-playing { box-shadow: 0 0 0 2px var(--primary-500), var(--shadow-card); }
+        .sim-nb-cell.is-focused { box-shadow: 0 0 0 2px var(--primary-500); }
+
+        .sim-nb-gutter {
+            background: var(--well);
+            padding: 10px 10px;
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            justify-content: flex-start;
+            gap: 4px;
+            border-right: 1px solid var(--grey-200);
+        }
+        @media (max-width: 560px) {
+            .sim-nb-gutter {
+                flex-direction: row;
+                align-items: center;
+                justify-content: space-between;
+                border-right: 0;
+                border-bottom: 1px solid var(--grey-200);
+                padding: 7px 12px;
+            }
+        }
+        .sim-nb-in-code {
+            font-size: 12px;
+            font-weight: 700;
+            color: var(--grey-800);
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+        .sim-nb-cell.st-skipped .sim-nb-in-code { color: var(--grey-500); font-weight: 600; }
+        .sim-nb-tier-tag {
+            font-size: 10px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: var(--grey-500);
+        }
+
+        .sim-nb-main {
+            padding: 10px 14px;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        .sim-nb-cell.st-skipped .sim-nb-main {
+            padding: 8px 14px;
+        }
+        .sim-nb-row-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        .sim-nb-title-group {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+            min-width: 0;
+        }
+        .sim-nb-cell-title {
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--grey-900);
+        }
+        .sim-nb-cell.st-skipped .sim-nb-cell-title {
+            color: var(--grey-500);
+            font-weight: 500;
+        }
+        .sim-nb-metrics {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--grey-700);
+            white-space: nowrap;
+        }
+        .sim-nb-tok-pill {
+            padding: 1px 7px;
+            border-radius: 999px;
+            font-size: 11px;
+            font-weight: 700;
+            background: var(--primary-100);
+            color: var(--primary-900);
+        }
+        .sim-nb-tok-pill.is-zero {
+            background: var(--ok-bg);
+            color: var(--ok-fg);
+        }
+        .sim-nb-out {
+            font-size: 13px;
+            color: var(--grey-800);
+            line-height: 1.5;
+            background: var(--canvas);
+            border-radius: var(--radius-sm);
+            padding: 7px 10px;
+        }
+        .sim-nb-cell.st-skipped .sim-nb-out {
+            background: transparent;
+            padding: 0;
+            font-size: 12px;
+            color: var(--grey-500);
+        }
+        .sim-nb-kv-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-top: 6px;
+        }
+        .sim-nb-kv {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 2px 7px;
+            border-radius: 5px;
+            background: var(--surface);
+            border: 1px solid var(--grey-200);
+            font-size: 11px;
+            color: var(--grey-700);
+        }
+        .sim-nb-kv b { color: var(--grey-900); font-weight: 600; }
+
+        .sim-trace-link-btn {
+            border: 1px solid var(--grey-300);
+            background: var(--surface);
+            color: var(--primary-700);
+            border-radius: 999px;
+            padding: 1px 8px;
+            font-family: inherit;
+            font-size: 11px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background-color 120ms ease, border-color 120ms ease;
+        }
+        .sim-trace-link-btn:hover {
+            background: var(--primary-100);
+            border-color: var(--primary-500);
+        }
+        .sim-trace-link-btn:focus-visible {
+            outline: 2px solid var(--primary-500);
+            outline-offset: 1px;
+        }
+
         @media (prefers-reduced-motion: reduce) {
-            *, *::before, *::after { transition: none !important; }
+            *, *::before, *::after { transition: none !important; animation: none !important; }
         }
     </style>
 </head>
@@ -2843,12 +3192,352 @@
                 : 'Summary dài hạn: (chưa cập nhật)';
         }
 
+        var simTraceRuns = [];
+        var simActiveTraceIdx = -1;
+        var simNbFilter = 'all';
+        var simNbReplayTimers = [];
+
+        function simNbClearTimers() {
+            while (simNbReplayTimers.length) {
+                clearTimeout(simNbReplayTimers.pop());
+            }
+        }
+
+        function simNbReset() {
+            simNbClearTimers();
+            simTraceRuns = [];
+            simActiveTraceIdx = -1;
+            var empty = document.getElementById('sim-nb-empty');
+            var loading = document.getElementById('sim-nb-loading');
+            var body = document.getElementById('sim-nb-body');
+            var controls = document.getElementById('sim-nb-controls');
+            var turnBadge = document.getElementById('sim-nb-turn-badge');
+            var exitBadge = document.getElementById('sim-nb-exit-badge');
+            if (empty) empty.hidden = false;
+            if (loading) loading.hidden = true;
+            if (body) body.hidden = true;
+            if (controls) controls.hidden = true;
+            if (turnBadge) turnBadge.hidden = true;
+            if (exitBadge) exitBadge.hidden = true;
+        }
+
+        function simNbShowLoading(queryText) {
+            simNbClearTimers();
+            var empty = document.getElementById('sim-nb-empty');
+            var loading = document.getElementById('sim-nb-loading');
+            var body = document.getElementById('sim-nb-body');
+            var qEl = document.getElementById('sim-nb-loading-query');
+            if (empty) empty.hidden = true;
+            if (body) body.hidden = true;
+            if (loading) loading.hidden = false;
+            if (qEl) qEl.textContent = 'Input: "' + String(queryText || '').slice(0, 120) + '"';
+        }
+
+        function simNbSetFilter(mode) {
+            simNbFilter = mode === 'active' ? 'active' : 'all';
+            var btnAll = document.getElementById('sim-nb-filter-all');
+            var btnAct = document.getElementById('sim-nb-filter-active');
+            if (btnAll) btnAll.setAttribute('aria-pressed', simNbFilter === 'all' ? 'true' : 'false');
+            if (btnAct) btnAct.setAttribute('aria-pressed', simNbFilter === 'active' ? 'true' : 'false');
+            if (simActiveTraceIdx >= 0 && simTraceRuns[simActiveTraceIdx]) {
+                simNbRenderRun(simActiveTraceIdx, false);
+            }
+        }
+
+        function simNbStatusIcon(status) {
+            switch (status) {
+                case 'hit': return '✓';
+                case 'passed': return '✓';
+                case 'executed': return '⚡';
+                case 'blocked': return '⛔';
+                case 'repaired': return '↻';
+                case 'deferred': return '🕒';
+                default: return '—';
+            }
+        }
+
+        function simNbStatusLabel(status) {
+            switch (status) {
+                case 'hit': return 'Trúng & Trả ngay';
+                case 'passed': return 'Đi qua';
+                case 'executed': return 'Đã thực thi';
+                case 'blocked': return 'Đã chặn 0ms';
+                case 'repaired': return 'Đã tự sửa 1 vòng';
+                case 'deferred': return 'Chạy ngầm defer()';
+                default: return 'Bỏ qua';
+            }
+        }
+
+        function simNbFormatExitHeadline(trace) {
+            if (!trace) return 'Hoàn tất';
+            var key = String(trace.key_name || '');
+            if (key.indexOf('shield:') === 0) return trace.exit_step + ' · Chặn 0ms (' + key + ')';
+            if (key.indexOf('cache:') === 0) return trace.exit_step + ' · Trúng Cache 0đ';
+            if (key.indexOf('router:') === 0) return trace.exit_step + ' · Fast-Path 0đ (' + key + ')';
+            var f6 = (trace.steps || []).find(function (s) { return s.id === 'F6'; });
+            if (f6 && f6.details && f6.details.tier === 'system1') return 'F6b · Model nhẹ 20B (Lite)';
+            if (f6 && f6.details && f6.details.tier === 'system2') return 'F6a · Model chính 120B';
+            return trace.exit_step + ' · ' + (key || 'Hoàn tất');
+        }
+
+        function simNbFocusStep(stepId) {
+            var cells = document.querySelectorAll('#sim-nb-cells .sim-nb-cell');
+            cells.forEach(function (el) { el.classList.remove('is-focused'); });
+            var target = document.getElementById('sim-nb-cell-' + stepId);
+            if (!target && simNbFilter === 'active') {
+                simNbSetFilter('all');
+                target = document.getElementById('sim-nb-cell-' + stepId);
+            }
+            if (target) {
+                target.classList.add('is-focused');
+                target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
+        }
+
+        function simNbRenderRun(runIdx, scrollIntoView) {
+            var run = simTraceRuns[runIdx];
+            if (!run || !run.trace) return;
+            simNbClearTimers();
+            simActiveTraceIdx = runIdx;
+
+            var trace = run.trace;
+            var steps = Array.isArray(trace.steps) ? trace.steps : [];
+
+            document.getElementById('sim-nb-empty').hidden = true;
+            document.getElementById('sim-nb-loading').hidden = true;
+            document.getElementById('sim-nb-body').hidden = false;
+            document.getElementById('sim-nb-controls').hidden = false;
+
+            var turnBadge = document.getElementById('sim-nb-turn-badge');
+            turnBadge.hidden = false;
+            turnBadge.textContent = 'Lượt #' + run.turn + ' · "' + String(run.query || '').slice(0, 46) + (String(run.query || '').length > 46 ? '…' : '') + '"';
+
+            var exitBadge = document.getElementById('sim-nb-exit-badge');
+            exitBadge.hidden = false;
+            var exitHeadline = simNbFormatExitHeadline(trace);
+            exitBadge.textContent = exitHeadline;
+            exitBadge.className = 'pill ' + (String(trace.key_name || '').indexOf('shield:') === 0 ? 'pill-err' : (Number(trace.total_tokens || 0) === 0 ? 'pill-ok' : 'pill-cf'));
+
+            // 1. KPI Strip (4 real tabular-nums cards)
+            var tokBreakdown = steps
+                .filter(function (s) { return Number(s.tokens || 0) > 0; })
+                .map(function (s) { return s.id + ': ' + Number(s.tokens).toLocaleString('en-US'); })
+                .join(' · ') || 'Không tốn token LLM nào';
+
+            var savedTitle = Number(trace.total_tokens || 0) === 0
+                ? '100% LLM (0đ)'
+                : (Number(trace.saved_percent || 0) > 0 ? '-' + trace.saved_percent + '% ngữ cảnh' : 'Nạp nguyên văn');
+            var savedSub = Number(trace.total_tokens || 0) === 0
+                ? 'Dừng sớm tại ' + trace.exit_step + ' · bỏ qua gọi AI chính'
+                : (Number(trace.original_context_tokens || 0) > 0
+                    ? Number(trace.original_context_tokens).toLocaleString('en-US') + ' → ' + Number(trace.compressed_context_tokens).toLocaleString('en-US') + ' tok'
+                    : 'KB nhỏ hơn ngưỡng nén RAG');
+
+            var totalMs = Number(run.duration_ms || trace.total_ms || 0);
+            var totalNeu = Number(trace.total_neurons || 0);
+            var activeCount = steps.filter(function (s) { return s.status !== 'skipped'; }).length;
+
+            var kpisEl = document.getElementById('sim-nb-kpis');
+            kpisEl.innerHTML = ''
+                + '<div class="sim-nb-kpi">'
+                + '  <span class="sim-nb-kpi-label">Điểm dừng Pipeline</span>'
+                + '  <span class="sim-nb-kpi-val ' + (String(trace.key_name || '').indexOf('shield:') === 0 ? 'is-err' : (Number(trace.total_tokens || 0) === 0 ? 'is-ok' : 'is-primary')) + '">' + simEscHtml(exitHeadline) + '</span>'
+                + '  <span class="sim-nb-kpi-sub num">Chạy ' + activeCount + '/9 bước · Key: ' + simEscHtml(trace.key_name || 'none') + '</span>'
+                + '</div>'
+                + '<div class="sim-nb-kpi">'
+                + '  <span class="sim-nb-kpi-label">Tổng Token thật</span>'
+                + '  <span class="sim-nb-kpi-val num ' + (Number(trace.total_tokens || 0) === 0 ? 'is-ok' : '') + '" id="sim-nb-live-tok">' + Number(trace.total_tokens || 0).toLocaleString('en-US') + ' tok</span>'
+                + '  <span class="sim-nb-kpi-sub num">' + simEscHtml(tokBreakdown) + '</span>'
+                + '</div>'
+                + '<div class="sim-nb-kpi">'
+                + '  <span class="sim-nb-kpi-label">Hiệu quả tiết kiệm</span>'
+                + '  <span class="sim-nb-kpi-val num is-ok">' + simEscHtml(savedTitle) + '</span>'
+                + '  <span class="sim-nb-kpi-sub num">' + simEscHtml(savedSub) + '</span>'
+                + '</div>'
+                + '<div class="sim-nb-kpi">'
+                + '  <span class="sim-nb-kpi-label">Thời gian &amp; Neurons</span>'
+                + '  <span class="sim-nb-kpi-val num">' + totalMs.toLocaleString('en-US') + ' ms</span>'
+                + '  <span class="sim-nb-kpi-sub num">CF Reranker/Embed: ' + totalNeu.toFixed(3) + ' neu</span>'
+                + '</div>';
+
+            // 2. Interactive 9-Node Visual Rail (mirrors Image 2 F0 -> F8)
+            var railEl = document.getElementById('sim-nb-rail');
+            railEl.innerHTML = '';
+            steps.forEach(function (step, idx) {
+                if (idx > 0) {
+                    var arr = document.createElement('span');
+                    arr.className = 'sim-nb-arrow';
+                    arr.setAttribute('aria-hidden', 'true');
+                    arr.textContent = '→';
+                    railEl.appendChild(arr);
+                }
+                var node = document.createElement('button');
+                node.type = 'button';
+                node.id = 'sim-nb-node-' + step.id;
+                node.className = 'sim-nb-node st-' + step.status;
+                node.setAttribute('role', 'listitem');
+                node.title = step.id + ': ' + step.title + ' (' + simNbStatusLabel(step.status) + ')';
+                node.onclick = function () { simNbFocusStep(step.id); };
+
+                var metaTxt = step.status === 'skipped'
+                    ? '0đ'
+                    : (Number(step.tokens || 0) > 0
+                        ? (Number(step.tokens).toLocaleString('en-US') + 't')
+                        : (Number(step.duration_ms || 0) + 'ms'));
+
+                node.innerHTML = '<span aria-hidden="true">' + simNbStatusIcon(step.status) + '</span>'
+                    + '<span>' + simEscHtml(step.id) + '</span>'
+                    + '<span class="sim-nb-node-meta num">' + simEscHtml(metaTxt) + '</span>';
+                railEl.appendChild(node);
+            });
+
+            // 3. Google Colab / Jupyter Notebook Cells (In [F0] -> In [F8])
+            var cellsEl = document.getElementById('sim-nb-cells');
+            cellsEl.innerHTML = '';
+            steps.forEach(function (step) {
+                if (simNbFilter === 'active' && step.status === 'skipped') {
+                    return;
+                }
+                var cell = document.createElement('article');
+                cell.id = 'sim-nb-cell-' + step.id;
+                cell.className = 'sim-nb-cell st-' + step.status;
+
+                var tokNum = Number(step.tokens || 0);
+                var msNum = Number(step.duration_ms || 0);
+                var neuNum = Number(step.neurons || 0);
+
+                var kvHtml = '';
+                if (step.details && typeof step.details === 'object' && step.status !== 'skipped') {
+                    var kvItems = [];
+                    Object.keys(step.details).forEach(function (k) {
+                        var v = step.details[k];
+                        if (v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0)) return;
+                        var valStr = Array.isArray(v) ? v.join(', ') : (typeof v === 'boolean' ? (v ? 'Có' : 'Không') : String(v));
+                        kvItems.push('<span class="sim-nb-kv mono"><span>' + simEscHtml(k) + ':</span><b>' + simEscHtml(valStr.slice(0, 90)) + '</b></span>');
+                    });
+                    if (kvItems.length) {
+                        kvHtml = '<div class="sim-nb-kv-row">' + kvItems.join('') + '</div>';
+                    }
+                }
+
+                var engineHtml = step.engine
+                    ? '<span class="pill pill-neutral" style="font-size:11px;padding:1px 7px;">' + simEscHtml(step.engine) + '</span>'
+                    : '';
+
+                var statusPillClass = step.status === 'blocked' ? 'pill-err'
+                    : (step.status === 'repaired' ? 'pill-warn'
+                    : ((step.status === 'hit' || step.status === 'passed') ? 'pill-ok'
+                    : (step.status === 'executed' ? 'pill-cf' : 'pill-neutral')));
+
+                var metricsHtml = step.status === 'skipped'
+                    ? '<span style="color:var(--grey-400)">0 ms · 0 tok</span>'
+                    : '<span>' + msNum.toLocaleString('en-US') + ' ms</span>'
+                      + '<span class="sim-nb-tok-pill ' + (tokNum === 0 ? 'is-zero' : '') + '">' + tokNum.toLocaleString('en-US') + ' tok</span>'
+                      + (neuNum > 0 ? '<span style="color:var(--cf-fg)">' + neuNum.toFixed(3) + ' neu</span>' : '');
+
+                cell.innerHTML = ''
+                    + '<div class="sim-nb-gutter">'
+                    + '  <span class="sim-nb-in-code mono"><span aria-hidden="true">' + simNbStatusIcon(step.status) + '</span>In [' + simEscHtml(step.id) + ']</span>'
+                    + '  <span class="sim-nb-tier-tag">' + simEscHtml(step.tier || '') + '</span>'
+                    + '</div>'
+                    + '<div class="sim-nb-main">'
+                    + '  <div class="sim-nb-row-top">'
+                    + '    <div class="sim-nb-title-group">'
+                    + '      <span class="sim-nb-cell-title">' + simEscHtml(step.title) + '</span>'
+                    + '      <span class="pill ' + statusPillClass + '" style="font-size:10px;padding:1px 6px;">' + simEscHtml(simNbStatusLabel(step.status)) + '</span>'
+                    + '      ' + engineHtml
+                    + '    </div>'
+                    + '    <div class="sim-nb-metrics num">' + metricsHtml + '</div>'
+                    + '  </div>'
+                    + '  <div class="sim-nb-out">'
+                    + '    <div>' + simEscHtml(step.summary || '') + '</div>'
+                    + '    ' + kvHtml
+                    + '  </div>'
+                    + '</div>';
+
+                cellsEl.appendChild(cell);
+            });
+
+            if (scrollIntoView) {
+                var card = document.getElementById('sim-notebook-card');
+                if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+        }
+
+        function simNbReplayStepByStep() {
+            if (simActiveTraceIdx < 0 || !simTraceRuns[simActiveTraceIdx]) return;
+            simNbClearTimers();
+
+            var run = simTraceRuns[simActiveTraceIdx];
+            var steps = (run.trace && Array.isArray(run.trace.steps)) ? run.trace.steps : [];
+            if (!steps.length) return;
+
+            var prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            if (prefersReduced) {
+                simNbRenderRun(simActiveTraceIdx, false);
+                return;
+            }
+
+            // Ensure all visible cells start queued and tick through one-by-one like Google Colab
+            var visibleSteps = steps.filter(function (s) { return !(simNbFilter === 'active' && s.status === 'skipped'); });
+            visibleSteps.forEach(function (s) {
+                var c = document.getElementById('sim-nb-cell-' + s.id);
+                if (c) { c.classList.add('is-queued'); c.classList.remove('is-playing', 'is-focused'); }
+                var n = document.getElementById('sim-nb-node-' + s.id);
+                if (n) n.classList.remove('is-playing');
+            });
+
+            var liveTokEl = document.getElementById('sim-nb-live-tok');
+            if (liveTokEl) liveTokEl.textContent = '0 tok';
+
+            var runningTok = 0;
+            var delay = 0;
+            visibleSteps.forEach(function (step, i) {
+                var stepDelay = step.status === 'skipped' ? 95 : 320;
+                delay += (i === 0 ? 60 : stepDelay);
+
+                (function (st, tMs) {
+                    var timer = setTimeout(function () {
+                        document.querySelectorAll('#sim-nb-cells .sim-nb-cell.is-playing, #sim-nb-rail .sim-nb-node.is-playing').forEach(function (el) {
+                            el.classList.remove('is-playing');
+                        });
+                        var c = document.getElementById('sim-nb-cell-' + st.id);
+                        var n = document.getElementById('sim-nb-node-' + st.id);
+                        if (c) {
+                            c.classList.remove('is-queued');
+                            c.classList.add('is-playing');
+                        }
+                        if (n) n.classList.add('is-playing');
+                        runningTok += Number(st.tokens || 0);
+                        if (liveTokEl) liveTokEl.textContent = runningTok.toLocaleString('en-US') + ' tok';
+                    }, tMs);
+                    simNbReplayTimers.push(timer);
+                })(step, delay);
+            });
+
+            var endTimer = setTimeout(function () {
+                document.querySelectorAll('#sim-nb-cells .sim-nb-cell.is-playing, #sim-nb-rail .sim-nb-node.is-playing').forEach(function (el) {
+                    el.classList.remove('is-playing');
+                });
+            }, delay + 450);
+            simNbReplayTimers.push(endTimer);
+        }
+
+        function simEscHtml(s) {
+            return String(s == null ? '' : s)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
         function simResetChat() {
             simHistory = [];
             simRollingSummary = '';
             simLeadName = '';
             simLeadPhone = '';
             simUpdateMemoryBar();
+            simNbReset();
             var box = document.getElementById('sim-messages');
             box.innerHTML = '<div class="sim-empty-chat">Chọn câu mẫu phía trên hoặc gõ tin nhắn bên dưới để test trực tiếp Pipeline thật với Kho kiến thức &amp; cấu hình FE bên trái.</div>';
         }
@@ -2945,6 +3634,16 @@
                     lead.textContent = 'Lead: ' + [meta.parsed.name, meta.parsed.phone].filter(Boolean).join(' · ');
                     metaRow.appendChild(lead);
                 }
+                if (typeof meta._traceRunIdx === 'number' && meta._traceRunIdx >= 0) {
+                    var traceBtn = document.createElement('button');
+                    traceBtn.type = 'button';
+                    traceBtn.className = 'sim-trace-link-btn';
+                    traceBtn.textContent = '▶ Xem Notebook F0→F8';
+                    traceBtn.onclick = (function (idx) {
+                        return function () { simNbRenderRun(idx, true); };
+                    })(meta._traceRunIdx);
+                    metaRow.appendChild(traceBtn);
+                }
                 wrap.appendChild(metaRow);
 
                 if (meta.parsed) {
@@ -2995,6 +3694,7 @@
             simAppendBubble('user', text);
 
             var typing = simAppendBubble('bot', 'Đang chạy qua Gateway Pipeline...');
+            simNbShowLoading(text);
             simBusy = true;
             btn.disabled = true;
 
@@ -3033,6 +3733,7 @@
                 }
 
                 if (!res.ok || !data.ok) {
+                    simNbReset();
                     simAppendBubble('error', 'Lỗi (' + res.status + '): ' + (data.error || data.message || 'Không thể kết nối AI'), data);
                 } else {
                     if (data.parsed && typeof data.parsed === 'object') {
@@ -3043,10 +3744,21 @@
                     simHistory.push({ role: 'assistant', content: data.reply || data.raw_content });
                     simUpdateMemoryBar();
                     data._styleTag = (cfgPayload.tone || 'friendly') + ' · ' + String(cfgPayload.pronoun || '').split('(')[0].trim();
+                    if (data.trace && Array.isArray(data.trace.steps)) {
+                        var runIdx = simTraceRuns.push({
+                            turn: simTraceRuns.length + 1,
+                            query: text,
+                            duration_ms: data.duration_ms || data.trace.total_ms || 0,
+                            trace: data.trace
+                        }) - 1;
+                        data._traceRunIdx = runIdx;
+                        simNbRenderRun(runIdx, false);
+                    }
                     simAppendBubble('bot', data.reply || '(Trống)', data);
                 }
             } catch (err) {
                 typing.remove();
+                simNbReset();
                 simAppendBubble('error', 'Lỗi mạng: ' + (err && err.message ? err.message : String(err)));
             } finally {
                 simBusy = false;

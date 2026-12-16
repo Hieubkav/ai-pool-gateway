@@ -57,6 +57,7 @@ class UpstreamExecutionStage
 
         // F5 Context Builder (F5a Full Hybrid RAG + Top Q&A vs F5b Lite Out-of-Scope Context)
         if ($context->isSatek()) {
+            $f5Start = hrtime(true);
             $context->ragMeta = $isOutOfScope
                 ? $this->cloudRag->buildOutOfScopeLitePayload($context->upstreamPayload, $context->satekCtx)
                 : $this->cloudRag->compressPayload($context->upstreamPayload, $context->satekCtx, $context->gatekeeperHints);
@@ -65,6 +66,25 @@ class UpstreamExecutionStage
                 $context->ragMeta['payload'],
                 $context->satekCtx,
             );
+
+            $origTok = (int) ($context->ragMeta['original_tokens'] ?? 0);
+            $compTok = (int) ($context->ragMeta['compressed_tokens'] ?? 0);
+            $savedPct = $origTok > 0 && $compTok > 0 ? max(0, (int) round((1 - ($compTok / $origTok)) * 100)) : 0;
+            $f5Summary = ! empty($context->ragMeta['compressed'])
+                ? ($isOutOfScope
+                    ? "Lite Context ngoài Scope: nén {$origTok} → {$compTok} tok (-{$savedPct}%) · bỏ qua bge-m3"
+                    : "Full Hybrid RAG ({$context->ragMeta['mode']}): nén {$origTok} → {$compTok} tok (-{$savedPct}%) · {$context->ragMeta['selected_chunks']} chunks · {$context->ragMeta['selected_qna']} Q&A")
+                : 'KB nhỏ gọn — nạp trực tiếp nguyên văn vào ngữ cảnh AI';
+
+            $context->addTrace('F5', 'Tầng 2', 'Xây ngữ cảnh AI theo Scope (RAG + Q&A + Summary)', 'executed', GatewayContext::elapsedMs($f5Start), 0, 0.0, $isOutOfScope ? 'Lite Context (0 embed)' : 'Hybrid RAG (BM25 + bge-m3)', $f5Summary, [
+                'mode' => (string) ($context->ragMeta['mode'] ?? 'none'),
+                'original_tokens' => $origTok,
+                'compressed_tokens' => $compTok,
+                'saved_percent' => $savedPct,
+                'selected_chunks' => (int) ($context->ragMeta['selected_chunks'] ?? 0),
+                'selected_qna' => (int) ($context->ragMeta['selected_qna'] ?? 0),
+                'pruned_files' => $context->ragMeta['pruned_files'] ?? null,
+            ]);
         }
 
         $maxAttempts = max((int) config('cloudflare.max_retries', 3), 1);
@@ -217,6 +237,22 @@ class UpstreamExecutionStage
                 $usage = is_array($body['usage'] ?? null) ? $body['usage'] : null;
                 $this->pool->recordProviderUsage($key, $response, $usage, $keyModel);
 
+                $promptTok = (int) ($usage['prompt_tokens'] ?? 0);
+                $compTok = (int) ($usage['completion_tokens'] ?? 0);
+                $totalTok = (int) ($usage['total_tokens'] ?? ($promptTok + $compTok));
+                $tierTitle = $routing['tier'] === 'system1'
+                    ? 'Model nhẹ (20B / Luna fast · Ngoài Scope)'
+                    : ($routing['tier'] === 'system2' ? 'Model chính (120B / Luna medium · Trong Scope)' : 'Custom Model');
+                $context->addTrace('F6', 'Tầng 3', 'Định tuyến & Gọi não AI theo Scope', 'executed', $durationMs, $totalTok, 0.0, "{$key->name} · {$keyModel}", "{$tierTitle} · {$promptTok} in + {$compTok} out = {$totalTok} tok", [
+                    'tier' => $routing['tier'],
+                    'reason' => $routing['reason'],
+                    'key_name' => $key->name,
+                    'model' => $keyModel,
+                    'prompt_tokens' => $promptTok,
+                    'completion_tokens' => $compTok,
+                    'total_tokens' => $totalTok,
+                ]);
+
                 $hallucinationNote = null;
                 if ($context->isSatek()) {
                     [$body, $hallucinationNote] = $this->applySatekPostGuards($context, $key, $body, $routing, $pipelineStartedAt);
@@ -228,6 +264,9 @@ class UpstreamExecutionStage
                     $this->logger->defer(static function () use ($faqCache, $satekCtx, $payload, $body): void {
                         $faqCache->storeFromResponseBody($satekCtx, $payload, $body);
                     });
+                    $context->addTrace('F8', 'Tầng 3', 'Chạy ngầm defer() sau HTTP 200 (0 Worker · 0 Cron)', 'deferred', 0, 0, 0.0, 'Laravel defer()', 'Ghi Log · Lưu FAQ Cache Widget · Lock 6h dọn DB <= 2.000 dòng/bảng', [
+                        'cache_scheduled' => true,
+                    ]);
                 }
 
                 $assistantMsg = is_array($body['choices'][0]['message'] ?? null) ? $body['choices'][0]['message'] : [];
@@ -404,6 +443,8 @@ class UpstreamExecutionStage
      */
     private function applySatekPostGuards(GatewayContext $context, PoolKey $key, array $body, array $routing, int $pipelineStartedAt): array
     {
+        $f7Start = hrtime(true);
+        $repairTokensUsed = 0;
         $auditNote = null;
         $safeToCache = empty($context->satekCtx['is_out_of_scope']);
 
@@ -477,6 +518,7 @@ class UpstreamExecutionStage
                         $repairBody = $repairRes->json();
                         if (is_array($repairBody) && isset($repairBody['choices'])) {
                             $repairUsage = is_array($repairBody['usage'] ?? null) ? $repairBody['usage'] : null;
+                            $repairTokensUsed += (int) ($repairUsage['total_tokens'] ?? 0);
                             $this->pool->recordProviderUsage($repairKey, $repairRes, $repairUsage, $repairKeyModel);
 
                             $secondHal = $halEnabled
@@ -538,6 +580,16 @@ class UpstreamExecutionStage
         // F7b: 4 ReplyPostProcessors + Lead/Phone/Summary reconciliation
         $body = $this->satekGuard->postProcessResponseBody($body, $context->satekCtx);
 
+        $f7Status = $auditNote !== null ? 'repaired' : 'passed';
+        $f7Summary = $auditNote !== null
+            ? $auditNote.' + 4 Post-Processors (Format/CTA/Recall/Style)'
+            : 'Sạch (0 giá/URL bịa · 0 lấp lửng · 0 hứa ảnh ảo) + 4 Post-Processors + Trí nhớ 7 ô';
+        $context->addTrace('F7', 'Tầng 3', 'Hậu kiểm gộp (F7a Audit + F7b 4 Post-Processors)', $f7Status, GatewayContext::elapsedMs($f7Start), $repairTokensUsed, 0.0, $repairTokensUsed > 0 ? 'Audit + 1-pass Auto-Repair' : '0ms Deterministic', $f7Summary, [
+            'hallucination_ok' => ! $hasHalDefects,
+            'quality_defects' => $hasQualityDefects ? $qualityAudit['defects'] : [],
+            'repair_tokens' => $repairTokensUsed,
+        ]);
+
         // F8: Deferred FAQ Cache store (never blocks user HTTP response)
         if ($safeToCache) {
             $satekCtx = $context->satekCtx;
@@ -547,6 +599,13 @@ class UpstreamExecutionStage
                 $faqCache->storeFromResponseBody($satekCtx, $payload, $body);
             });
         }
+
+        $context->addTrace('F8', 'Tầng 3', 'Chạy ngầm defer() sau HTTP 200 (0 Worker · 0 Cron)', 'deferred', 0, 0, 0.0, 'Laravel defer()', $safeToCache
+            ? 'Ghi Log · Lưu FAQ Cache sạch (+Alias 24h) · Lock 6h dọn DB <= 2.000 dòng/bảng'
+            : 'Ghi Log · Không lưu Cache (Ngoài Scope / Từ chối) · Lock 6h dọn DB <= 2.000 dòng/bảng', [
+                'cache_scheduled' => $safeToCache,
+                'maintenance_lock' => '6h (max 2,000 rows/table)',
+            ]);
 
         return [$body, $auditNote];
     }

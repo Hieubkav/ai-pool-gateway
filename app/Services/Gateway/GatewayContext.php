@@ -27,6 +27,9 @@ class GatewayContext
         'pruned_files' => null,
     ];
 
+    /** @var list<array<string, mixed>> Real F0->F8 step execution trace (populated only when $traceEnabled is true) */
+    public array $traceSteps = [];
+
     /**
      * @param  array<string, mixed>  $payload
      * @param  array<string, mixed>  $satekCtx
@@ -39,9 +42,45 @@ class GatewayContext
         public ?string $tokenName = null,
         public ?WidgetClient $widgetClient = null,
         public ?string $sessionKey = null,
+        public bool $traceEnabled = false,
     ) {
         $this->upstreamPayload = $payload;
         $this->requestMessages = is_array($payload['messages'] ?? null) ? $payload['messages'] : null;
+    }
+
+    /**
+     * Record a real execution step into the F0->F8 pipeline trace when tracing is active (e.g. Admin Simulator).
+     *
+     * @param  array<string, mixed>  $details
+     */
+    public function addTrace(
+        string $id,
+        string $tier,
+        string $title,
+        string $status,
+        int $durationMs,
+        int $tokens = 0,
+        float $neurons = 0.0,
+        ?string $engine = null,
+        ?string $summary = null,
+        array $details = [],
+    ): void {
+        if (! $this->traceEnabled) {
+            return;
+        }
+
+        $this->traceSteps[] = [
+            'id' => $id,
+            'tier' => $tier,
+            'title' => $title,
+            'status' => $status,
+            'duration_ms' => max(0, $durationMs),
+            'tokens' => max(0, $tokens),
+            'neurons' => round(max(0.0, $neurons), 4),
+            'engine' => $engine,
+            'summary' => $summary,
+            'details' => $details,
+        ];
     }
 
     public function isSatek(): bool

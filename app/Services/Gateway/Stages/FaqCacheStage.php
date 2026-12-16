@@ -53,6 +53,11 @@ class FaqCacheStage
                     reasoningText: is_string($det['reason'] ?? null) ? $det['reason'] : null,
                 );
 
+                $context->addTrace('F2', 'Tầng 1', 'Chào·SĐT & Exact/Alias Hash (trước 20B)', 'hit', $durationMs, 0, 0.0, $keyLabel, "Trúng Fast-Path 0ms ({$keyLabel}) → trả ngay 0 tok", [
+                    'route_key' => $keyLabel,
+                    'source' => 'Deterministic PHP Wrapper',
+                ]);
+
                 return [
                     'ok' => true,
                     'status' => 200,
@@ -70,6 +75,11 @@ class FaqCacheStage
             : $this->faqCache->lookupLocalOnly($context->satekCtx, $context->payload);
 
         if ($cached === null) {
+            $context->addTrace('F2', 'Tầng 1', 'Chào·SĐT & Exact/Alias Hash (trước 20B)', 'passed', GatewayContext::elapsedMs($startedAt), 0, 0.0, 'FAQ 7d + Alias', 'Trượt Fast-Path & Exact Hash → đi tiếp sang F3', [
+                'cache_checked' => true,
+                'result' => 'miss',
+            ]);
+
             return null;
         }
 
@@ -92,6 +102,12 @@ class FaqCacheStage
             responseText: $content,
             reasoningText: "F2 FAQ cache hit ({$matchType}) #{$cached['cache_id']} (similarity: {$cached['similarity']})",
         );
+
+        $context->addTrace('F2', 'Tầng 1', 'Chào·SĐT & Exact/Alias Hash (trước 20B)', 'hit', $durationMs, 0, (float) ($body['usage']['neurons'] ?? 0.0), $keyLabel, "Trúng Cache DB #{$cached['cache_id']} ({$matchType}, sim={$cached['similarity']}) → trả ngay 0 LLM tok", [
+            'cache_id' => $cached['cache_id'],
+            'match_type' => $matchType,
+            'similarity' => $cached['similarity'],
+        ]);
 
         return [
             'ok' => true,

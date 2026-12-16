@@ -26,12 +26,31 @@ class FastRouterStage
         // Deterministic fast-paths already ran in F2 (and re-ran after F3 normalization), so F4 runs the unified 1-call Batch Reranker directly.
         $hints = $this->fastRouter->evaluate($context->payload, $context->satekCtx, runDeterministic: false);
         $context->gatekeeperHints = $hints;
+        $durationMs = max(1, GatewayContext::elapsedMs($startedAt));
+        $neurons = (float) ($hints['neurons'] ?? 0.0);
+        $rerankerEngine = '@cf/baai/bge-reranker-base'.(! empty($hints['reranker_key']) ? " ({$hints['reranker_key']})" : '');
 
         if (empty($hints['handled']) || ! is_array($hints['body'] ?? null)) {
+            $scopeScore = (float) ($hints['max_scope_score'] ?? 0.0);
+            $scopeDetermined = ! empty($hints['scope_determined']);
+            $fileCount = count(is_array($hints['file_scores'] ?? null) ? $hints['file_scores'] : []);
+            $qnaCount = count(is_array($hints['qna_scores'] ?? null) ? $hints['qna_scores'] : []);
+            $summary = $scopeDetermined
+                ? sprintf('Trượt Q&A/Cache · Điểm Scope=%.3f (%d file · %d Q&A) → chuyển F5/F6', $scopeScore, $fileCount, $qnaCount)
+                : 'Reranker fail-open / bỏ qua → chuyển thẳng F5/F6 (Model chính)';
+
+            $context->addTrace('F4', 'Tầng 2', '1-Call Batch Reranker (Q&A · Semantic Cache · File)', $scopeDetermined ? 'executed' : 'skipped', $durationMs, 0, $neurons, $rerankerEngine, $summary, [
+                'max_scope_score' => round($scopeScore, 4),
+                'scope_determined' => $scopeDetermined,
+                'scored_files' => $fileCount,
+                'scored_qna' => $qnaCount,
+                'kb_overlap' => ! empty($hints['has_kb_overlap']),
+                'business_cue' => ! empty($hints['has_business_cue']),
+            ]);
+
             return null;
         }
 
-        $durationMs = max(1, GatewayContext::elapsedMs($startedAt));
         $keyLabel = (string) ($hints['route_key'] ?? 'router:fast');
         $body = $hints['body'];
         $content = is_string($body['choices'][0]['message']['content'] ?? null)
@@ -49,6 +68,11 @@ class FastRouterStage
             responseText: $content,
             reasoningText: is_string($hints['reason'] ?? null) ? $hints['reason'] : null,
         );
+
+        $context->addTrace('F4', 'Tầng 2', '1-Call Batch Reranker (Q&A · Semantic Cache · File)', 'hit', $durationMs, 0, $neurons, "{$rerankerEngine} → {$keyLabel}", (string) ($hints['reason'] ?? "Trúng {$keyLabel} (0 LLM tok)"), [
+            'route_key' => $keyLabel,
+            'max_scope_score' => round((float) ($hints['max_scope_score'] ?? 0.0), 4),
+        ]);
 
         return [
             'ok' => true,

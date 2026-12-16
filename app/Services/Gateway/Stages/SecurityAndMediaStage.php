@@ -27,8 +27,15 @@ class SecurityAndMediaStage
      */
     public function handle(GatewayContext $context): ?array
     {
+        $t0 = hrtime(true);
+
         // 1. Hard Security Attack / Prompt Injection Guardrail (0ms, 0 tokens)
         if (config('cloudflare.fast_path_injection_shield', true) && ! empty($context->satekCtx['is_hard_security_attack'])) {
+            $context->addTrace('F1', 'Tầng 1', 'Chặn 0ms (Hack / Quá dài / Spam / Chỉ ảnh)', 'blocked', GatewayContext::elapsedMs($t0), 0, 0.0, '0ms PHP Guardrail', 'Phát hiện Prompt Injection / Exploit → chặn ngay 0 tok', [
+                'shield' => 'shield:injection',
+                'rule' => 'SecurityGuardrailPatterns (có dấu + không dấu)',
+            ]);
+
             return $this->refuse(
                 $context,
                 reasonType: 'security',
@@ -39,6 +46,14 @@ class SecurityAndMediaStage
 
         // 2. Prompt Length / Garbage Repetition DoS Guard (0ms, 0 tokens)
         if (! empty($context->satekCtx['is_too_long'])) {
+            $maxChars = (int) config('cloudflare.max_user_message_chars', 1500);
+            $len = mb_strlen((string) ($context->satekCtx['latest_user_message'] ?? ''), 'UTF-8');
+            $context->addTrace('F1', 'Tầng 1', 'Chặn 0ms (Hack / Quá dài / Spam / Chỉ ảnh)', 'blocked', GatewayContext::elapsedMs($t0), 0, 0.0, '0ms Length Guard', "Tin nhắn dài {$len} ký tự (vượt giới hạn {$maxChars}) → từ chối lịch sự 0 tok", [
+                'shield' => 'shield:too_long',
+                'chars' => $len,
+                'limit' => $maxChars,
+            ]);
+
             return $this->refuse(
                 $context,
                 reasonType: 'too_long',
@@ -51,6 +66,11 @@ class SecurityAndMediaStage
         // Strictly scoped to end-user sessionKey (widget:{id}:chat:{chatId} or explicit API user/X-Session-Id)
         // so server-to-server CRM callers sharing one IP are NEVER falsely throttled.
         if ($this->isSessionRateLimited($context)) {
+            $context->addTrace('F1', 'Tầng 1', 'Chặn 0ms (Hack / Quá dài / Spam / Chỉ ảnh)', 'blocked', GatewayContext::elapsedMs($t0), 0, 0.0, 'RateLimiter 6/10s', 'Vượt hạn mức tốc độ gửi tin theo phiên → chặn 0 tok', [
+                'shield' => 'shield:rate_limit',
+                'session' => $context->sessionKey,
+            ]);
+
             return $this->refuse(
                 $context,
                 reasonType: 'rate_limited',
@@ -61,6 +81,10 @@ class SecurityAndMediaStage
 
         // 4. Text-Only Media Guard (ONLY when message is media-only; multi-part text + image passes through!)
         if (config('cloudflare.text_only_media_guard', true) && ! empty($context->satekCtx['is_media_only'])) {
+            $context->addTrace('F1', 'Tầng 1', 'Chặn 0ms (Hack / Quá dài / Spam / Chỉ ảnh)', 'blocked', GatewayContext::elapsedMs($t0), 0, 0.0, '0ms Media Guard', 'Tin nhắn chỉ đính kèm ảnh/tệp (< 12 ký tự) → hướng dẫn gửi chữ 0 tok', [
+                'shield' => 'shield:media',
+            ]);
+
             return $this->refuse(
                 $context,
                 reasonType: 'media',
@@ -68,6 +92,11 @@ class SecurityAndMediaStage
                 note: '[F1 MediaShield redirected media-only upload on text-only channel (0 tokens)]',
             );
         }
+
+        $context->addTrace('F1', 'Tầng 1', 'Chặn 0ms (Hack / Quá dài / Spam / Chỉ ảnh)', 'passed', GatewayContext::elapsedMs($t0), 0, 0.0, '0ms PHP', 'Sạch (Không hack · <= 1.5K ký tự · Không spam · Có chữ)', [
+            'chars' => mb_strlen((string) ($context->satekCtx['latest_user_message'] ?? ''), 'UTF-8'),
+            'has_media' => ! empty($context->satekCtx['has_media']),
+        ]);
 
         return null;
     }

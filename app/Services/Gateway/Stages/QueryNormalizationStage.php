@@ -51,18 +51,30 @@ class QueryNormalizationStage
         $startedAt = hrtime(true);
         $result = $this->normalizer->normalizeIfNeeded($context->satekCtx);
         if (! $result['suspected_typo']) {
+            $context->addTrace('F3', 'Tầng 1', 'Chuẩn hóa tiếng Việt chọn lọc (20B / Luna fast)', 'skipped', GatewayContext::elapsedMs($startedAt), 0, 0.0, 'Gate 0ms', 'Bỏ qua 0ms — câu hỏi đã chuẩn tiếng Việt có dấu / tiếng Anh', [
+                'suspected_typo' => false,
+            ]);
+
             return null;
         }
 
         $context->satekCtx['suspected_typo'] = true;
         $context->satekCtx['typo_repaired'] = $result['repaired'];
         $context->satekCtx['typo_normalizer_key'] = $result['key_name'];
+        $normTokens = (int) ($result['tokens'] ?? 0);
+        $normKey = (string) ($result['key_name'] ?? 'gpt-oss-20b');
 
         if (! $result['repaired'] || $result['normalized'] === '') {
+            $context->addTrace('F3', 'Tầng 1', 'Chuẩn hóa tiếng Việt chọn lọc (20B / Luna fast)', 'passed', GatewayContext::elapsedMs($startedAt), $normTokens, 0.0, $normKey, 'Đã kiểm tra lỗi gõ nhưng giữ nguyên câu gốc (fail-open)', [
+                'raw' => (string) ($context->satekCtx['latest_user_message'] ?? ''),
+                'from_cache' => ! empty($result['from_cache']),
+            ]);
+
             return null;
         }
 
         $normalized = $result['normalized'];
+        $rawOriginal = (string) ($context->satekCtx['latest_user_message'] ?? '');
         $context->satekCtx['normalized_user_message'] = $normalized;
 
         // 1. 0.05ms Post-Normalization Security Guardrail Re-lint (catches obfuscated/typo prompt injections)
@@ -74,6 +86,7 @@ class QueryNormalizationStage
             $content = is_string($body['choices'][0]['message']['content'] ?? null)
                 ? $body['choices'][0]['message']['content']
                 : null;
+            $elapsed = max(1, GatewayContext::elapsedMs($startedAt));
 
             $this->logger->record(
                 context: $context,
@@ -81,11 +94,16 @@ class QueryNormalizationStage
                 model: $context->resolvedModel,
                 statusCode: 200,
                 usage: is_array($body['usage'] ?? null) ? $body['usage'] : null,
-                durationMs: max(1, GatewayContext::elapsedMs($startedAt)),
+                durationMs: $elapsed,
                 errorMessage: null,
                 responseText: $content,
                 reasoningText: "[F3 Post-Norm SecurityShield blocked obfuscated injection after normalizing to: \"{$normalized}\"]",
             );
+
+            $context->addTrace('F3', 'Tầng 1', 'Chuẩn hóa tiếng Việt chọn lọc (20B / Luna fast)', 'blocked', $elapsed, $normTokens, 0.0, $normKey, "Dịch xong phát hiện Injection ẩn → chặn ngay sau Re-lint", [
+                'raw' => $rawOriginal,
+                'normalized' => $normalized,
+            ]);
 
             return [
                 'ok' => true,
@@ -103,6 +121,7 @@ class QueryNormalizationStage
             $content = is_string($body['choices'][0]['message']['content'] ?? null)
                 ? $body['choices'][0]['message']['content']
                 : null;
+            $elapsed = max(1, GatewayContext::elapsedMs($startedAt));
 
             $this->logger->record(
                 context: $context,
@@ -110,11 +129,17 @@ class QueryNormalizationStage
                 model: $context->resolvedModel,
                 statusCode: 200,
                 usage: is_array($body['usage'] ?? null) ? $body['usage'] : null,
-                durationMs: max(1, GatewayContext::elapsedMs($startedAt)),
+                durationMs: $elapsed,
                 errorMessage: null,
                 responseText: $content,
                 reasoningText: "[F3 Post-Norm {$keyLabel}: \"{$normalized}\"]",
             );
+
+            $context->addTrace('F3', 'Tầng 1', 'Chuẩn hóa tiếng Việt chọn lọc (20B / Luna fast)', 'hit', $elapsed, $normTokens, 0.0, "{$normKey} → {$keyLabel}", "Chuẩn hóa \"{$rawOriginal}\" → \"{$normalized}\" và khớp Fast-Path {$keyLabel}", [
+                'raw' => $rawOriginal,
+                'normalized' => $normalized,
+                'route_key' => $keyLabel,
+            ]);
 
             return [
                 'ok' => true,
@@ -133,6 +158,7 @@ class QueryNormalizationStage
                 : null;
             $matchType = (string) ($cached['match_type'] ?? 'exact');
             $keyLabel = $matchType === 'semantic' ? 'cache:faq_semantic' : 'cache:faq';
+            $elapsed = max(1, GatewayContext::elapsedMs($startedAt));
 
             $this->logger->record(
                 context: $context,
@@ -140,11 +166,17 @@ class QueryNormalizationStage
                 model: $context->resolvedModel,
                 statusCode: 200,
                 usage: is_array($body['usage'] ?? null) ? $body['usage'] : null,
-                durationMs: max(1, GatewayContext::elapsedMs($startedAt)),
+                durationMs: $elapsed,
                 errorMessage: null,
                 responseText: $content,
                 reasoningText: "F3 Post-Norm FAQ cache hit ({$matchType}) #{$cached['cache_id']} (similarity: {$cached['similarity']}) · normalized: \"{$normalized}\"",
             );
+
+            $context->addTrace('F3', 'Tầng 1', 'Chuẩn hóa tiếng Việt chọn lọc (20B / Luna fast)', 'hit', $elapsed, $normTokens, 0.0, "{$normKey} → {$keyLabel}", "Chuẩn hóa \"{$rawOriginal}\" → \"{$normalized}\" → trúng Cache #{$cached['cache_id']} (+lưu Alias)", [
+                'raw' => $rawOriginal,
+                'normalized' => $normalized,
+                'cache_id' => $cached['cache_id'],
+            ]);
 
             return [
                 'ok' => true,
@@ -153,6 +185,12 @@ class QueryNormalizationStage
                 'key_name' => $keyLabel,
             ];
         }
+
+        $context->addTrace('F3', 'Tầng 1', 'Chuẩn hóa tiếng Việt chọn lọc (20B / Luna fast)', 'executed', max(1, GatewayContext::elapsedMs($startedAt)), $normTokens, 0.0, ! empty($result['from_cache']) ? 'cache:norm (10p)' : "Model nhẹ 20B ({$normKey})", "Đã sửa: \"{$rawOriginal}\" → \"{$normalized}\"", [
+            'raw' => $rawOriginal,
+            'normalized' => $normalized,
+            'from_cache' => ! empty($result['from_cache']),
+        ]);
 
         return null;
     }
