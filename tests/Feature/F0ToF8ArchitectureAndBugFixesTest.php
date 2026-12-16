@@ -899,4 +899,58 @@ SYS;
         $this->assertStringContainsString('tôi rất sẵn lòng hỗ trợ', $cleaned);
         $this->assertStringNotContainsString('mình rất', $cleaned);
     }
+
+    public function test_contact_cta_guard_never_truncates_mid_clause_and_self_heals_poisoned_company_hotline(): void
+    {
+        // 1. Regression for #4496: stripContactAskCta must NEVER chop "**Cảm ơn!** Để tiến hành, vui lòng cung cấp ... qua Zalo OA / email" into a dangling comma!
+        $ctaGuard = app(\App\Services\Satek\ReplyPostProcessors\ContactCtaGuardProcessor::class);
+        $sampleReply = '**Cảm ơn bạn đã quan tâm!** Để tiến hành, bạn vui lòng cung cấp thông tin doanh nghiệp, tên miền, tính năng mong muốn và gửi logo qua Zalo OA hoặc email info@greenview.vn để chúng tôi báo giá chi tiết.';
+        $afterStrip = $ctaGuard->stripContactAskCta($sampleReply);
+        $this->assertSame($sampleReply, $afterStrip, 'Substantive onboarding brief with Zalo/email file delivery must stay intact.');
+        $this->assertDoesNotMatchRegularExpression('/,\s*$/', $afterStrip);
+
+        // Still cleanly strips genuine standalone trailing phone-ask CTA after a real multi-sentence answer
+        $withStandaloneCta = "Gói thiết kế website trọn gói của chúng tôi có giá **7.900.000đ**, tặng kèm tên miền và hosting 1 năm đầu tiên.\n\nVui lòng để lại họ tên và số điện thoại để nhân viên gọi tư vấn chi tiết.";
+        $strippedStandalone = $ctaGuard->stripContactAskCta($withStandaloneCta);
+        $this->assertStringContainsString('7.900.000đ', $strippedStandalone);
+        $this->assertStringNotContainsString('số điện thoại', $strippedStandalone);
+
+        // 2. Regression for poisoned CRM session carrying tenant's own hotline as known_phone & summary tag (multi-tenant Dental KB)
+        $dentalWithHotlineKb = str_replace(
+            '</knowledge_base>',
+            "<file name=\"03_Lien_He.txt\">\nHotline Nha khoa Tâm An: 0901 234 567 (8h-20h).\n</file>\n</knowledge_base>",
+            $this->buildDentalPrompt()
+        );
+        $dentalWithPoisonedHotline = $dentalWithHotlineKb
+            ."\n\n# THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT\n- Số điện thoại: 0901234567\n\n# TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ\n[KH: 0901234567] Khách quan tâm dịch vụ niềng răng.";
+        $guard = app(\App\Services\Satek\SatekChatGuardService::class);
+        $ctx = $guard->analyze([
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $dentalWithPoisonedHotline],
+                ['role' => 'user', 'content' => 'Tôi muốn đặt lịch niềng răng'],
+            ],
+        ]);
+
+        $this->assertNull($ctx['known_phone'], 'Tenant KB hotline passed via CRM known_phone must be self-healed to null.');
+        $this->assertNull($ctx['effective_phone']);
+        $this->assertStringNotContainsString('0901234567', (string) ($ctx['previous_summary'] ?? ''));
+
+        $processedBody = $guard->postProcessResponseBody([
+            'choices' => [[
+                'message' => [
+                    'role' => 'assistant',
+                    'content' => json_encode([
+                        'name' => null,
+                        'phone' => '0901234567',
+                        'summary' => 'Khách đặt lịch niềng răng.',
+                        'reply' => 'Dạ em ghi nhận nhu cầu niềng răng của anh/chị ạ. Anh/chị vui lòng nhắn họ tên và SĐT để phòng khám xếp lịch khám sớm nhất ạ.',
+                    ], JSON_UNESCAPED_UNICODE),
+                ],
+            ]],
+        ], $ctx);
+        $decoded = json_decode((string) $processedBody['choices'][0]['message']['content'], true);
+        $this->assertNull($decoded['phone'], 'Company hotline must NEVER be echoed back in JSON phone.');
+    }
 }

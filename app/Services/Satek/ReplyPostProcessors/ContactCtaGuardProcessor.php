@@ -40,8 +40,13 @@ class ContactCtaGuardProcessor implements ReplyPostProcessorInterface
         while (count($paragraphs) > 1) {
             $last = trim($paragraphs[count($paragraphs) - 1]);
             if ($last !== '' && $this->isContactAskCtaBlock($last)) {
-                array_pop($paragraphs);
-                continue;
+                $next = trim(implode("\n\n", array_slice($paragraphs, 0, -1)));
+                if ($this->isSafeStrippedResult($candidate, $next)) {
+                    array_pop($paragraphs);
+                    $candidate = $next;
+
+                    continue;
+                }
             }
             break;
         }
@@ -52,23 +57,31 @@ class ContactCtaGuardProcessor implements ReplyPostProcessorInterface
         while (count($lines) > 1) {
             $lastLine = trim($lines[count($lines) - 1]);
             if ($lastLine !== '' && $this->isContactAskCtaBlock($lastLine)) {
-                array_pop($lines);
-                continue;
+                $next = trim(implode("\n", array_slice($lines, 0, -1)));
+                if ($this->isSafeStrippedResult($candidate, $next)) {
+                    array_pop($lines);
+                    $candidate = $next;
+
+                    continue;
+                }
             }
             break;
         }
         $candidate = trim(implode("\n", $lines));
 
-        // 3. Strip trailing inline CTA sentence
+        // 3. Strip trailing standalone inline CTA sentence (strictly after a sentence boundary `.!?`, NEVER after a comma `,`!)
         $inlinePatterns = [
-            '/\s+(?:[*_`]+)?(?:Vui\s+lòng|Bạn\s+vui\s+lòng|Anh\/chị\s+vui\s+lòng|Quý\s+khách\s+vui\s+lòng|Xin\s+vui\s+lòng|Hãy|Mời\s+bạn)\s+(?:để\s+lại|cung\s+cấp|gửi(?:\s+lại)?|nhắn(?:\s+giúp)?|cho\s+(?:mình|chúng\s+tôi|em)\s+xin)\b[^\r\n]*?(?:sđt|số\s+điện\s+thoại|điện\s+thoại|email|zalo|thông\s+tin\s+liên\s+hệ|họ\s*(?:và\s*)?tên|tên\s*\+)[^\r\n]*$/ui',
-            '/\s+(?:[*_`]+)?(?:Please|Kindly)\s+(?:share|provide|leave|send|give)\b[^\r\n]*?(?:phone(?:\s+number)?|email|contact(?:\s+info|\s+details)?|full\s+name)[^\r\n]*$/ui',
+            '/(?<=[.!?])\s+(?:[*_`]+)?(?:Vui\s+lòng|Bạn\s+vui\s+lòng|Anh\/chị\s+vui\s+lòng|Quý\s+khách\s+vui\s+lòng|Xin\s+vui\s+lòng|Hãy|Mời\s+bạn)\s+(?:để\s+lại|cung\s+cấp|gửi(?:\s+lại)?|nhắn(?:\s+giúp)?|cho\s+(?:mình|chúng\s+tôi|em)\s+xin)\b[^\r\n]*?(?:sđt|số\s+điện\s+thoại|điện\s+thoại|thông\s+tin\s+liên\s+hệ|họ\s*(?:và\s*)?tên|tên\s*\+)[^\r\n]*$/ui',
+            '/(?<=[.!?])\s+(?:[*_`]+)?(?:Please|Kindly)\s+(?:share|provide|leave|send|give)\b[^\r\n]*?(?:phone(?:\s+number)?|contact(?:\s+info|\s+details)?|full\s+name)[^\r\n]*$/ui',
         ];
 
         foreach ($inlinePatterns as $pattern) {
             $stripped = preg_replace($pattern, '', $candidate);
-            if (is_string($stripped) && trim($stripped) !== '') {
-                $candidate = trim($stripped);
+            if (is_string($stripped) && $stripped !== $candidate) {
+                $trimmed = trim($stripped);
+                if ($this->isSafeStrippedResult($candidate, $trimmed)) {
+                    $candidate = $trimmed;
+                }
             }
         }
 
@@ -76,21 +89,53 @@ class ContactCtaGuardProcessor implements ReplyPostProcessorInterface
         if (! preg_match('/(?:CCCD|CMND|giấy\s+tờ|hồ\s+sơ|quy\s+định|VNNIC)/ui', $candidate)) {
             $midPatterns = [
                 '/\s*(?:,|;)?\s*hoặc\s+(?:để\s+lại|cung\s+cấp|gửi)\b[^.!?\r\n]{0,80}(?:sđt|số\s+điện\s+thoại|điện\s+thoại)[^.!?\r\n]{0,80}/ui',
-                '/\s*(?:Vui\s+lòng|Bạn\s+vui\s+lòng|Quý\s+khách\s+vui\s+lòng|Hãy)\s+(?:để\s+lại|cung\s+cấp|gửi(?:\s+lại)?)\b[^.!?\r\n]{0,80}(?:sđt|số\s+điện\s+thoại|điện\s+thoại)[^.!?\r\n]{0,80}[.!]?/ui',
+                '/(?:^|(?<=[.!?])\s+)(?:Vui\s+lòng|Bạn\s+vui\s+lòng|Quý\s+khách\s+vui\s+lòng|Hãy)\s+(?:để\s+lại|cung\s+cấp|gửi(?:\s+lại)?)\b[^.!?\r\n]{0,80}(?:sđt|số\s+điện\s+thoại|điện\s+thoại)[^.!?\r\n]{0,80}[.!]?/ui',
             ];
             foreach ($midPatterns as $midPattern) {
                 $stripped = preg_replace($midPattern, '', $candidate);
-                if (is_string($stripped) && $stripped !== $candidate && trim($stripped) !== '') {
-                    $candidate = trim(preg_replace('/[ \t]{2,}/u', ' ', $stripped) ?? $stripped);
+                if (is_string($stripped) && $stripped !== $candidate) {
+                    $trimmed = trim(preg_replace('/[ \t]{2,}/u', ' ', $stripped) ?? $stripped);
+                    if ($this->isSafeStrippedResult($candidate, $trimmed)) {
+                        $candidate = $trimmed;
+                    }
                 }
             }
         }
 
-        if (mb_strlen($candidate, 'UTF-8') < 10) {
+        if (! $this->isSafeStrippedResult($original, $candidate)) {
             return $original;
         }
 
         return $candidate;
+    }
+
+    /**
+     * Guard against truncating a reply into a broken dangling clause (e.g. "**Cảm ơn!** Để tiến hành,")
+     * or wiping out >65% of a substantive message.
+     */
+    private function isSafeStrippedResult(string $original, string $stripped): bool
+    {
+        $clean = trim($stripped);
+        if ($clean === '' || mb_strlen($clean, 'UTF-8') < 12) {
+            return false;
+        }
+
+        // Never leave dangling punctuation or an unfinished lead-in clause
+        if (preg_match('/[,;:(\-\x{2013}\x{2014}]\s*$/u', $clean) === 1) {
+            return false;
+        }
+        if (preg_match('/\b(?:để\s+tiến\s+hành|để\s+được|để\s+báo\s+giá|bao\s+gồm|gồm\s+có|và|hoặc|như|qua|tại|to\s+proceed|in\s+order\s+to)\s*$/ui', $clean) === 1) {
+            return false;
+        }
+
+        // Never chop a substantive reply (>= 75 chars) down to a tiny greeting stub (< 45 chars)
+        $origLen = mb_strlen(trim($original), 'UTF-8');
+        $cleanLen = mb_strlen($clean, 'UTF-8');
+        if ($origLen >= 75 && $cleanLen < 45) {
+            return false;
+        }
+
+        return true;
     }
 
     /**
@@ -165,9 +210,11 @@ class ContactCtaGuardProcessor implements ReplyPostProcessorInterface
         $hasViTrigger = (bool) preg_match('/^(?:[-*•]\s*)?(?:Vui\s+lòng|Bạn\s+vui\s+lòng|Anh\/chị\s+vui\s+lòng|Quý\s+khách\s+vui\s+lòng|Xin\s+vui\s+lòng|Hãy|Mời\s+bạn|Để\s+nhận\s+báo\s+giá|Để\s+biết\s+[^\r\n]{0,40},\s*vui\s+lòng|Nếu\s+(?:bạn\s+|anh\/chị\s+)?cần\s+báo\s+giá)/ui', $plain)
             || (bool) preg_match('/(?:để\s+lại|cung\s+cấp|gửi(?:\s+lại)?|nhắn(?:\s+giúp(?:\s+em|\s+mình)?)?|cho\s+(?:mình|chúng\s+tôi|em)\s+xin)\s+(?:thông\s+tin|họ\s*(?:và\s*)?tên|tên|sđt|số\s+điện\s+thoại)/ui', $plain);
 
-        $hasViContact = (bool) preg_match('/(?:sđt|số\s+điện\s+thoại|điện\s+thoại|email|zalo|thông\s+tin\s+liên\s+hệ|họ\s*(?:và\s*)?tên|tên\s*\+)/ui', $plain);
+        $hasViContact = (bool) preg_match('/(?:sđt|số\s+điện\s+thoại|điện\s+thoại|thông\s+tin\s+liên\s+hệ|họ\s*(?:và\s*)?tên|tên\s*\+)/ui', $plain);
+        $hasEmailOrZaloAsk = (bool) preg_match('/(?:để\s+lại|cung\s+cấp|cho\s+(?:mình|chúng\s+tôi|em)\s+xin)\s+[^\r\n]{0,40}(?:email|zalo)/ui', $plain)
+            && ! preg_match('/\bqua\s+(?:zalo|email)\b/ui', $plain);
 
-        if ($hasViTrigger && $hasViContact) {
+        if ($hasViTrigger && ($hasViContact || $hasEmailOrZaloAsk)) {
             return true;
         }
 

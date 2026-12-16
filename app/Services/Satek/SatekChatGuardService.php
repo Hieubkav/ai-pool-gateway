@@ -65,6 +65,13 @@ class SatekChatGuardService
             ? trim($parsed['previous_summary'])
             : null;
 
+        // Strip `# THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT` section before computing company-only digits so tenant's own hotline is NEVER treated as a customer's phone
+        $kbOnlyPrompt = preg_replace('/#\s*THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT.*$/us', '', (string) ($parsed['system_prompt'] ?? ''))
+            ?? (string) ($parsed['system_prompt'] ?? '');
+        $systemPromptDigits = $kbOnlyPrompt !== ''
+            ? (preg_replace('/\D+/u', '', $kbOnlyPrompt) ?? '')
+            : '';
+
         $rawKnownName = $this->normalizeOptionalString($parsed['known_name'] ?? null);
         $knownName = ($rawKnownName !== null && $this->lead->isValidPersonName($rawKnownName))
             ? $rawKnownName
@@ -74,12 +81,19 @@ class SatekChatGuardService
             ? ($this->lead->sanitizeModelPhone($rawKnownPhone) ?? $rawKnownPhone)
             : null;
 
-        // Strip `# THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT` section before computing company-only digits so customer's known phone is never treated as company hotline
-        $kbOnlyPrompt = preg_replace('/#\s*THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT.*$/us', '', (string) ($parsed['system_prompt'] ?? ''))
-            ?? (string) ($parsed['system_prompt'] ?? '');
-        $systemPromptDigits = $kbOnlyPrompt !== ''
-            ? (preg_replace('/\D+/u', '', $kbOnlyPrompt) ?? '')
-            : '';
+        // Self-heal poisoned sessions where a tenant's own KB hotline was previously stored in CRM `known_phone` / `summary`
+        if ($knownPhone !== null && $systemPromptDigits !== '') {
+            $knownDigits = preg_replace('/\D+/u', '', $knownPhone) ?? '';
+            if (strlen($knownDigits) >= 8 && str_contains($systemPromptDigits, $knownDigits)) {
+                $knownPhone = null;
+                if ($previousSummary !== null && $previousSummary !== '') {
+                    $escapedDigits = preg_quote($knownDigits, '/');
+                    $cleanedSummary = preg_replace('/\[KH:\s*'.$escapedDigits.'\]\s*/u', '', $previousSummary) ?? $previousSummary;
+                    $cleanedSummary = preg_replace('/(\[KH:[^\]\r\n]*?)\s*[·,]\s*'.$escapedDigits.'\b/u', '$1', $cleanedSummary) ?? $cleanedSummary;
+                    $previousSummary = trim($cleanedSummary);
+                }
+            }
+        }
 
         if ($knownName === null && $previousSummary !== null && $previousSummary !== '') {
             $knownName = $this->lead->extractCustomerNameFromSummary($previousSummary);
