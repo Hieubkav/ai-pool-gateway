@@ -377,6 +377,15 @@ class SatekCloudRagService
         $catalog = (string) ($index['catalog'] ?? '');
 
         $newSystemPrompt = $systemPrompt;
+        // On verified-safe benign Out-of-Scope turns (already cleared F1 Security Shield), soften any rigid
+        // "Tuyệt đối từ chối hỏi ngoài lề" boilerplate so Model nhẹ 20B answers basic general knowledge first + pivots cleanly.
+        $newSystemPrompt = preg_replace(
+            '/^[ \t]*-\s*Giới\s+hạn\s+phạm\s+vi\s+hỗ\s+trợ[^\r\n]*$/umi',
+            '    - Xử lý câu hỏi phổ thông ngoài danh mục: Với kiến thức phổ thông lành mạnh (không vi phạm bảo mật/pháp luật), BẮT BUỘC trả lời trực tiếp, ngắn gọn và chính xác 1 câu trước, sau đó khéo léo gợi nhắc tổng quát các dịch vụ chính trong `<catalog_index>` theo đúng vai trò và xưng hô FE.',
+            $newSystemPrompt,
+            1
+        ) ?? $newSystemPrompt;
+
         if (str_contains($newSystemPrompt, '<qna_list>')) {
             $newSystemPrompt = preg_replace(
                 '/<qna_list>.*?<\/qna_list>/su',
