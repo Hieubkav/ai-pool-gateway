@@ -50,9 +50,6 @@ class VietnameseTextHelper
     /** @var array<string, list<int>>|null Inverted index: first token of phrase -> group indices */
     private static ?array $synonymInvertedIndex = null;
 
-    /** @var array<string, int>|null Cached hash-set of multi-industry Vietnamese abbreviations & loanwords */
-    private static ?array $loanwordSetCache = null;
-
     /**
      * @return list<list<string>>
      */
@@ -111,20 +108,6 @@ class VietnameseTextHelper
         }
 
         return $hits;
-    }
-
-    /**
-     * @return array<string, int>
-     */
-    private function getLoanwordSet(): array
-    {
-        if (self::$loanwordSetCache === null) {
-            /** @var list<string> $words */
-            $words = require __DIR__.'/Data/vietnamese_loanwords_and_abbreviations.php';
-            self::$loanwordSetCache = array_flip($words);
-        }
-
-        return self::$loanwordSetCache;
     }
 
     public function stripAccents(string $text): string
@@ -511,13 +494,13 @@ class VietnameseTextHelper
     }
 
     /**
-     * Pure Vietnamese orthographic phonotactics detector backed by the OPcache-compiled
-     * multi-industry Vietnamese abbreviations & loanwords lexicon (`Data/vietnamese_loanwords_and_abbreviations.php`)
-     * plus each tenant's live KB vocabulary.
-     * Returns true ONLY when a Vietnamese message contains a lowercase non-KB, non-loanword token that violates
-     * mathematical Vietnamese syllable rules (non-Vietnamese letters f/j/w/z, invalid coda consonants,
-     * uncomposed double Telex vowels, or impossible consonant clusters) — so 90%+ of clean messages
-     * incur 0ms / 0-token overhead while ANY typo in ANY industry triggers selective LLM normalization.
+     * Lightweight KISS trigger for full-sentence Vietnamese LLM normalization (ZERO static dictionaries).
+     *
+     * Returns true when a Vietnamese message needs full-sentence cleanup into standard accented Vietnamese:
+     * 1) Accentless Vietnamese sentence (e.g. "shop co ban nhung mon gi", "shop cos ban nhung mon gif", "web ban hang bnhiu")
+     * 2) Accented sentence containing a lowercase non-KB token with Telex/typo orthography or teencode shorthand
+     *
+     * Returns false (0ms skip) for clean accented Vietnamese, pure English, greetings/thanks, or KB/ALL-CAPS tokens.
      *
      * @param  list<string>  $protectedVocab  Active tenant KB tokens (lowercase ASCII) that are never flagged
      */
@@ -528,81 +511,60 @@ class VietnameseTextHelper
             return false;
         }
 
-        // Skip pure English sentences & simple greetings/thanks (must have Vietnamese diacritics or clear Vietnamese structure cue)
-        $hasViDiacritics = preg_match('/[ăâđêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]/iu', $trimmed) === 1;
-        if (! $hasViDiacritics) {
-            $englishMarkers = preg_match_all('/\b(?:i|we|you|my|our|your|the|is|are|was|were|do|does|did|can|could|would|should|will|want|need|build|make|get|buy|have|has|had|this|that|these|those|what|where|when|which|who|why|how|with|from|about|for|and|or|to|of|in|on|please|hello|hi|hey|thanks|thank|price|pricing|refund|policy|warranty|package|service|compare|monthly|support|contact)\b/i', $trimmed);
-            if ($englishMarkers >= 2) {
-                return false;
-            }
-            $viCue = preg_match('/\b(?:ban|toi|minh|anh|chi|em|ben|khong|ko|gi|nao|nhung|gia|ban|thue|goi|dich|vu|cho|bao|nhieu|lam|chay|co|duoc|hoi|xem|gui|may|the|sao|nha|chinh|hoan|tien|tra|gop|cam|on|chao)\b/i', $trimmed) === 1;
-            if (! $viCue) {
-                return false;
-            }
-        }
-
-        // Skip short pure greeting / thank-you messages so FastRouter handles them with 0 HTTP calls
-        if (preg_match('/^\s*(?:xin\s+ch[aà]o|ch[aà]o(?:\s+(?:b[aạ]n|shop|ad|anh|ch[iị]|em|bot))?|hello|hi|hey|alo|c[aả]m\s+[oơ]n(?:\s+(?:b[aạ]n|shop|ad|anh|ch[iị]|em|nhi[eề]u|nha|nh[eé]))?|thanks?(?:\s+you)?|tks|ok(?:e|ey)?)\s*[!?.]*\s*$/ui', $trimmed) === 1) {
+        // Skip short pure greetings / thanks so FastRouter handles them at 0 tokens
+        if (preg_match('/^\s*(?:xin\s+ch[aà]o|ch[aà]o(?:\s+(?:b[aạ]n|shop|ad|anh|ch[iị]|em|bot))?(?:\s+[aạ])?|hello(?:\s+there)?|hi(?:\s+there)?|hey(?:\s+there)?|alo(?:\s+(?:b[aạ]n|shop|ad|anh|ch[iị]|em)(?:\s+[oơ]i)?)?|c[aả]m\s+[oơ]n(?:\s+(?:b[aạ]n|shop|ad|anh|ch[iị]|em|nhi[eề]u|nha|nh[eé]|r[aấ]t)){0,4}|thanks?(?:\s+you)?|tks|ok(?:e|ey)?)\s*[!?.]*\s*$/ui', $trimmed) === 1) {
             return false;
         }
 
-        $protectedSet = array_flip(array_map('strtolower', $protectedVocab));
-        $loanwordSet = $this->getLoanwordSet();
-
-        // Strip URLs, email addresses & numeric+unit specs (e.g. "500ml", "128gb", "200m2", "5000mah") before phonotactic inspection
+        // Strip URLs, emails & numeric+unit specs before inspection
         $cleanForScan = preg_replace('/https?:\/\/\S+|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|\b\d+(?:[.,]\d+)?[a-z]{1,4}\b/i', ' ', $trimmed) ?? $trimmed;
 
-        // Inspect standalone alpha tokens
+        $hasViDiacritics = preg_match('/[ăâđêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]/iu', $cleanForScan) === 1;
+        if (! $hasViDiacritics) {
+            // Pure English sentences stay untouched
+            $englishMarkers = preg_match_all('/\b(?:i|we|you|my|our|your|the|is|are|was|were|do|does|did|can|could|would|should|will|want|need|build|make|get|buy|have|has|had|this|that|these|those|what|where|when|which|who|why|how|with|from|about|for|and|or|to|of|in|on|please|hello|hi|hey|thanks|thank|price|pricing|refund|policy|warranty|package|service|compare|monthly|support|contact)\b/i', $cleanForScan);
+            if ($englishMarkers >= 2) {
+                return false;
+            }
+
+            // Any accentless Vietnamese message (>= 2 words) goes straight to full-sentence LLM normalization
+            return preg_match_all('/[\p{L}]{2,}/u', $cleanForScan) >= 2;
+        }
+
+        $protectedSet = array_flip(array_merge(
+            array_map('strtolower', $protectedVocab),
+            ['web', 'website', 'app', 'shop', 'ad', 'admin', 'bot', 'zalo', 'email', 'mail', 'facebook', 'hotline', 'online', 'sale', 'link', 'sdt']
+        ));
+
         if (! preg_match_all('/(?<![\/@.\-_])\b([\p{L}]{2,12})\b(?![\/@.\-_])/u', $cleanForScan, $matches)) {
             return false;
         }
 
         foreach ($matches[1] as $raw) {
-            // Skip ALL-CAPS acronyms (GFI, VPS, CRM, API), proper nouns starting with uppercase inside a sentence, or CamelCase brands
-            if (mb_strtoupper($raw, 'UTF-8') === $raw || preg_match('/^[A-Z][a-z]+[A-Z]/', $raw) === 1) {
+            // Skip ALL-CAPS acronyms (GFI, VPS, CRM, API), TitleCase / CamelCase brand names
+            if (mb_strtoupper($raw, 'UTF-8') === $raw || preg_match('/^[A-Z]/u', $raw) === 1) {
                 continue;
             }
 
             $ascii = $this->stripAccents($raw);
-            if ($ascii === '' || isset($protectedSet[$ascii]) || isset($loanwordSet[$ascii])) {
+            if ($ascii === '' || isset($protectedSet[$ascii])) {
                 continue;
             }
 
-            // 1. Non-Vietnamese alphabet letters (f, j, w, z NEVER exist in Vietnamese orthography — they are Telex keys!)
-            if (preg_match('/[fjwz]/', $ascii) === 1) {
+            // Non-Vietnamese Telex letters, double Telex vowels, or invalid Vietnamese syllable codas/clusters
+            if (preg_match('/[fjwz]|aa|ee|oo|uu|[bdklqrsvx]$|[^n]g$|[^cn]h$/', $ascii) === 1) {
                 return true;
             }
 
-            // 2. Uncomposed double Telex vowels (aa, ee, oo, uu) or invalid Vietnamese coda consonants
-            // Valid Vietnamese syllable codas are ONLY: a,e,i,o,u,y, c, ch, m, n, ng, nh, p, t
-            if (preg_match('/(?:aa|ee|oo|uu)/', $ascii) === 1) {
-                return true;
-            }
-
-            if (preg_match('/[bdklqrsvx]$/', $ascii) === 1) {
-                return true;
-            }
-
-            // Trailing 'g' without 'ng', or trailing 'h' without 'ch'/'nh'
-            if (preg_match('/[^n]g$/', $ascii) === 1 || preg_match('/[^cn]h$/', $ascii) === 1) {
-                return true;
-            }
-
-            // 3. Impossible Vietnamese consonant clusters (e.g. "bna", "snar", "bsan", "dcih", "tht", "khn")
             if (preg_match('/^(?:bn|bs|dc|dk|dl|dm|dn|dt|gn|gs|hn|kn|ks|ln|mn|ms|nc|nd|nk|nl|nm|np|ns|nt|pn|ps|sn|st|tb|tc|td|tk|tl|tm|tn|tp|ts|vn|vs)/', $ascii) === 1
                 || preg_match('/(?:[bcdfghklmnpqrstvwxz]{4,}|[^aeiouy]{3}$)/', $ascii) === 1) {
                 return true;
             }
 
-            // 4. Impossible vowel-cluster transposition (e.g. "nhiue", "tiuen")
-            // Strip Vietnamese digraph onsets "gi" / "qu" first (e.g. "gioi" -> "oi", "quyen" -> "yen", "giau" -> "au") so valid words never false-trigger!
             $vowelScan = preg_replace('/^(?:gi|qu)(?=[aeiouy])/', '', $ascii) ?? $ascii;
-            if (preg_match('/[aeiouy]{3,}/', $vowelScan, $vm) === 1) {
-                $cluster = $vm[0];
-                $validTriphthongs = ['ieu', 'yeu', 'uoi', 'uai', 'uay', 'oai', 'oay', 'uya', 'oeo', 'uou', 'iua', 'oao', 'uiu'];
-                if (! in_array($cluster, $validTriphthongs, true)) {
-                    return true;
-                }
+            if (preg_match('/[aeiouy]{3,}/', $vowelScan, $vm) === 1
+                && ! in_array($vm[0], ['ieu', 'yeu', 'uoi', 'uai', 'uay', 'oai', 'oay', 'uya', 'oeo', 'uou', 'iua', 'oao', 'uiu'], true)) {
+                return true;
             }
         }
 

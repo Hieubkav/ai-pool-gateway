@@ -2590,25 +2590,26 @@ EOT;
         $fixed = $guard->enforceStyleAndRegisterPostGuard($drifted, $ctx);
         $this->assertSame('Nếu bạn muốn biết thêm về các dịch vụ như niềng răng hay bọc sứ, bạn cứ cho tôi biết!', $fixed);
 
-        // 5. Peak-ROI multi-industry loanword lexicon & ~175-cluster O(1) synonym taxonomy verification
-        $loanwords = array_unique(require base_path('app/Services/Nlp/Data/vietnamese_loanwords_and_abbreviations.php'));
+        // 5. KISS zero-static-loanword-list verification + full-sentence accentless/Telex routing + O(1) synonym taxonomy
+        $this->assertFileDoesNotExist(base_path('app/Services/Nlp/Data/vietnamese_loanwords_and_abbreviations.php'));
         $synGroups = require base_path('app/Services/Nlp/Data/vietnamese_synonym_groups.php');
         $synTermCount = array_sum(array_map('count', $synGroups));
-        $this->assertGreaterThanOrEqual(1500, count($loanwords));
         $this->assertGreaterThanOrEqual(170, count($synGroups));
         $this->assertGreaterThanOrEqual(1500, $synTermCount);
 
-        // Normal multi-industry abbreviations, loanwords & numeric+unit specs incur 0ms / 0 LLM calls
-        $this->assertFalse($text->hasSuspectedVietnameseTypo('Bên shop có freeship đơn 500ml và xuất hóa đơn gpkd không?'));
-        $this->assertFalse($text->hasSuspectedVietnameseTypo('Căn shophouse 200m2 có hỗ trợ vay ngân hàng không?'));
-        $this->assertFalse($text->hasSuspectedVietnameseTypo('Phòng khám có làm invisalign và bọc sứ zirconia không?'));
-        $this->assertFalse($text->hasSuspectedVietnameseTypo('Khóa học ielts online có cam kết đầu ra không?'));
-        $this->assertFalse($text->hasSuspectedVietnameseTypo('Xe suv bản hybrid có trang bị dashcam và pin 128gb không?'));
-        $this->assertFalse($text->hasSuspectedVietnameseTypo('Sản phẩm này hsd còn bao lâu và mua sll có chiết khấu không?'));
-
-        // Ambiguous teencode/typos ("bnhiu", "ntn", "gfi") are NOT skipped by whitelist -> routed cleanly to 20B Normalizer
+        // Accentless Vietnamese & Telex homographs ("shop cos ban nhung mon gif", "shop co ban gi") go to full-sentence LLM normalizer
+        $this->assertTrue($text->hasSuspectedVietnameseTypo('shop cos ban nhung mon gif'));
+        $this->assertTrue($text->hasSuspectedVietnameseTypo('shop co ban nhung mon gi'));
+        $this->assertTrue($text->hasSuspectedVietnameseTypo('web ban hang gia bnhiu'));
         $this->assertTrue($text->hasSuspectedVietnameseTypo('Gói này giá bnhiu vậy?'));
         $this->assertTrue($text->hasSuspectedVietnameseTypo('Chính sách trả góp ntn bạn?'));
+
+        // Tenant KB vocabulary + ALL-CAPS + numeric/unit specs + clean accented Vietnamese incur 0ms / 0 LLM calls
+        $this->assertFalse($text->hasSuspectedVietnameseTypo('Bên shop có freeship đơn 500ml và xuất hóa đơn GPKD không?', ['freeship']));
+        $this->assertFalse($text->hasSuspectedVietnameseTypo('Căn shophouse 200m2 có hỗ trợ vay ngân hàng không?', ['shophouse']));
+        $this->assertFalse($text->hasSuspectedVietnameseTypo('Phòng khám có làm Invisalign và bọc sứ Zirconia không?'));
+        $this->assertFalse($text->hasSuspectedVietnameseTypo('Khóa học IELTS online có cam kết đầu ra không?', ['online']));
+        $this->assertFalse($text->hasSuspectedVietnameseTypo('Xe SUV bản hybrid có trang bị dashcam và pin 128gb không?', ['hybrid', 'dashcam']));
 
         // Cross-industry EN<->VI & VN-shorthand O(1) synonym scoring across Dental, E-commerce, Real Estate, Hotel, Education & Auto
         $this->assertGreaterThan(0.0, $text->scoreDocument('installment plan for braces', 'Chính sách trả góp 0% niềng răng trong 12 tháng.', 'Niềng răng'));

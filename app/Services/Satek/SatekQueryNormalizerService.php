@@ -10,12 +10,12 @@ use Illuminate\Support\Facades\Cache;
 use Throwable;
 
 /**
- * Selective System-1 LLM Query Normalizer (Zero Static Wordlist / 100% Multi-Tenant):
- * - Triggered ONLY when Vietnamese phonotactics detects a suspected typo/Telex glitch outside tenant KB vocab
- *   (~3-5% of messages -> 0ms / 0-token overhead on clean messages).
- * - Uses fast System-1 LLM (Groq preferred ~250ms, CF fallback, cached 10m) to normalize ANY misspelled word
- *   in ANY industry ("bạn có bán những gfi" -> "bạn có bán những gì", "nha khfoa trả gops" -> "nha khoa trả góp").
- * - Strictly safety-gated & fail-open: never invents new digits/URLs, never alters tenant KB vocab or ALL-CAPS acronyms.
+ * KISS Full-Sentence Vietnamese Query Normalizer powered by System-1 LLM (lightweight model):
+ * - Zero static teencode/loanword dictionaries.
+ * - Converts accentless Vietnamese, Telex glitches, typos, and teencode into clean standard accented Vietnamese
+ *   based on FULL-SENTENCE context ("shop cos ban nhung mon gif" -> "Shop có bán những món gì?",
+ *   while "gui anh gif duoc ko" -> "Gửi ảnh GIF được không?").
+ * - Cached 10m per (role, catalog, query); strictly safety-gated & fail-open.
  */
 class SatekQueryNormalizerService
 {
@@ -53,7 +53,8 @@ class SatekQueryNormalizerService
         if ($raw === ''
             || ($ctx['language'] ?? 'vi') === 'en'
             || ! empty($ctx['is_prompt_injection'])
-            || ! empty($ctx['is_hard_security_attack'])) {
+            || ! empty($ctx['is_hard_security_attack'])
+            || ((! empty($ctx['extracted_phone']) || ! empty($ctx['extracted_name'])) && mb_strlen($raw, 'UTF-8') < 42)) {
             return $noop;
         }
 
@@ -74,7 +75,7 @@ class SatekQueryNormalizerService
 
         $roleHint = trim((string) ($ctx['parsed']['role'] ?? ''));
         $catalogHint = $this->extractCompactCatalogHint($ctx);
-        $cacheKey = 'satek_query_norm:v3:'.hash('sha256', mb_strtolower($roleHint.'||'.$catalogHint.'||'.$raw, 'UTF-8'));
+        $cacheKey = 'satek_query_norm:v4:'.hash('sha256', mb_strtolower($roleHint.'||'.$catalogHint.'||'.$raw, 'UTF-8'));
         try {
             $cached = Cache::get($cacheKey);
             if (is_array($cached) && is_string($cached['normalized'] ?? null)) {
@@ -109,7 +110,7 @@ class SatekQueryNormalizerService
             'messages' => [
                 [
                     'role' => 'system',
-                    'content' => 'Bạn là bộ chuẩn hóa chính tả và lỗi gõ phím Telex tiếng Việt cho chatbot CSKH.'.$roleContext.' Hãy sửa chính xác lỗi gõ phím/Telex tiếng Việt theo đúng ngữ cảnh ngành (nhớ quy tắc Telex: s=sắc, f=huyền, r=hỏi, x=ngã, j=nặng; VD: "gfi"->"gì", "hoanf tienf"->"hoàn tiền", "gois naof"->"gói nào", "khfoa"->"khoa", "gops"->"góp", "nhiue"->"nhiêu"). Giữ nguyên mọi tên riêng, số điện thoại, mã gói, đơn vị tiền tệ và thuật ngữ tiếng Anh hợp lệ. Nếu câu đã đúng nghĩa thì giữ nguyên. CHỈ xuất duy nhất 1 dòng là câu đã chuẩn hóa, tuyệt đối không giải thích hay thêm ngoặc kép.',
+                    'content' => 'Bạn là bộ chuẩn hóa câu hỏi khách hàng sang tiếng Việt có dấu chuẩn mực.'.$roleContext.' Hãy phân tích NGHĨA NGUYÊN CÂU để chuyển toàn bộ câu sang tiếng Việt có dấu tự nhiên, đúng chính tả (sửa hết lỗi thiếu dấu, lỗi gõ Telex s/f/r/x/j/w/aa/ee/oo/dd, gõ nhầm phím và viết tắt/teencode như ko/k/bnhiu/dc/ntn). QUY TẮC QUAN TRỌNG: Trong câu tiếng Việt không dấu hoặc dính Telex, các từ ngắn trùng mặt chữ tiếng Anh như `gif`/`gfi` (= `gì`), `cos` (= `có`), `nos` (= `nó`), `laf` (= `là`), `banj` (= `bạn`) PHẢI sửa theo nghĩa tiếng Việt của cả câu (VD: "shop cos ban nhung mon gif" -> "Shop có bán những món gì?"); CHỈ giữ từ tiếng Anh khi nghĩa cả câu thật sự nói về khái niệm đó (VD: "gui anh gif duoc ko" -> "Gửi ảnh GIF được không?") hoặc tên sản phẩm/mã gói/tên riêng/số/URL. CHỈ xuất duy nhất 1 dòng câu đã chuẩn hóa, tuyệt đối không giải thích hay thêm ngoặc kép.',
                 ],
                 [
                     'role' => 'user',
@@ -244,7 +245,7 @@ class SatekQueryNormalizerService
 
         $rawLen = mb_strlen($raw, 'UTF-8');
         $candLen = mb_strlen($candidate, 'UTF-8');
-        if ($candLen < max(2, (int) floor($rawLen * 0.45)) || $candLen > max($rawLen + 30, (int) ceil($rawLen * 2.0))) {
+        if ($candLen < max(2, (int) floor($rawLen * 0.45)) || $candLen > max($rawLen + 36, (int) ceil($rawLen * 2.3))) {
             return false;
         }
 
