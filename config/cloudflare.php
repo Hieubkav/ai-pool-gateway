@@ -132,6 +132,19 @@ return [
 
     'luna_daily_tokens_per_key' => (int) env('LUNA_DAILY_TOKENS_PER_KEY', 1000000),
 
+    // Prepaid OpenAI Luna budget & exact token pricing (USD -> VND) for transparent admin cost tracking
+    'luna_budget_usd' => max((float) env('LUNA_BUDGET_USD', 5.0), 0.01),
+
+    'luna_usd_to_vnd' => max((int) env('LUNA_USD_TO_VND', 25500), 1),
+
+    'luna_price_input_per_1m' => max((float) env('LUNA_PRICE_INPUT_PER_1M', 0.10), 0.0),
+
+    'luna_price_cached_input_per_1m' => max((float) env('LUNA_PRICE_CACHED_INPUT_PER_1M', 0.01), 0.0),
+
+    'luna_price_output_per_1m' => max((float) env('LUNA_PRICE_OUTPUT_PER_1M', 0.50), 0.0),
+
+    'luna_budget_since' => trim((string) env('LUNA_BUDGET_SINCE', '')),
+
     'groq_max_input_tokens_per_call' => (int) env('GROQ_MAX_INPUT_TOKENS_PER_CALL', 5500),
 
     'satek_guard_enabled' => filter_var(env('CF_AI_SATEK_GUARD_ENABLED', true), FILTER_VALIDATE_BOOL),

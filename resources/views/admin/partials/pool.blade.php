@@ -3,16 +3,21 @@
         <div>
             <h2>Danh sách Pool Keys (Cloudflare, Groq &amp; Luna)</h2>
             <p class="card-sub">
+                @if (($poolUsage['luna_keys'] ?? 0) > 0)
+                    @php
+                        $pLunaUsd = (float) ($poolUsage['luna_cost_usd'] ?? 0.0);
+                        $pLunaUsdStr = $pLunaUsd < 0.01 ? number_format($pLunaUsd, 4) : number_format($pLunaUsd, 2);
+                        $pBudgetUsdStr = rtrim(rtrim(number_format((float) ($poolUsage['luna_budget_usd'] ?? 5.0), 2, '.', ''), '0'), '.');
+                    @endphp
+                    Luna (Trả phí): <strong class="num">~{{ number_format((int) ($poolUsage['luna_cost_vnd'] ?? 0), 0, ',', '.') }}đ</strong> (${{ $pLunaUsdStr }}) / {{ number_format((int) ($poolUsage['luna_budget_vnd'] ?? 127500), 0, ',', '.') }}đ (${{ $pBudgetUsdStr }}) · <strong class="num">{{ $poolUsage['luna_percent'] }}%</strong>
+                @endif
                 @if ($poolUsage['cloudflare_keys'] > 0)
-                    CF (<strong class="num">{{ $poolUsage['cloudflare_percent'] }}%</strong>): <strong class="num">{{ number_format($poolUsage['neurons_used'], 1) }}</strong> / {{ number_format($poolUsage['neurons_limit']) }} neu
+                    @if (($poolUsage['luna_keys'] ?? 0) > 0) · @endif
+                    CF Free (<strong class="num">{{ $poolUsage['cloudflare_percent'] }}%</strong>): <strong class="num">{{ number_format($poolUsage['neurons_used'], 1) }}</strong> / {{ number_format($poolUsage['neurons_limit']) }} neu
                 @endif
                 @if ($poolUsage['groq_keys'] > 0)
-                    @if ($poolUsage['cloudflare_keys'] > 0) · @endif
-                    Groq (<strong class="num">{{ $poolUsage['groq_percent'] }}%</strong>): <strong class="num">{{ number_format($poolUsage['groq_used']) }}</strong> / {{ number_format($poolUsage['groq_limit']) }} req · <strong class="num">{{ number_format($poolUsage['groq_tokens_used']) }}</strong> / {{ number_format($poolUsage['groq_tokens_limit']) }} tok
-                @endif
-                @if (($poolUsage['luna_keys'] ?? 0) > 0)
-                    @if ($poolUsage['cloudflare_keys'] > 0 || $poolUsage['groq_keys'] > 0) · @endif
-                    Luna (<strong class="num">{{ $poolUsage['luna_percent'] }}%</strong>): <strong class="num">{{ number_format($poolUsage['luna_used']) }}</strong> / {{ number_format($poolUsage['luna_limit']) }} req · <strong class="num">{{ number_format($poolUsage['luna_tokens_used']) }}</strong> / {{ number_format($poolUsage['luna_tokens_limit']) }} tok
+                    @if ($poolUsage['cloudflare_keys'] > 0 || ($poolUsage['luna_keys'] ?? 0) > 0) · @endif
+                    Groq Free (<strong class="num">{{ $poolUsage['groq_percent'] }}%</strong>): <strong class="num">{{ number_format($poolUsage['groq_used']) }}</strong> req · <strong class="num">{{ number_format($poolUsage['groq_tokens_used']) }}</strong> tok
                 @endif
             </p>
         </div>
@@ -60,7 +65,7 @@
                     <tr>
                         <th>Key &amp; Nhà cung cấp</th>
                         <th>Trạng thái</th>
-                        <th style="min-width:210px">Hạn mức hôm nay (UTC)</th>
+                        <th style="min-width:230px">Chi phí (Trả phí) / Hạn mức (UTC)</th>
                         <th class="th-num">OK / Lỗi</th>
                     </tr>
                 </thead>
@@ -93,22 +98,43 @@
                                 @endif
                             </td>
                             <td>
-                                <div style="display:flex;justify-content:space-between;gap:8px;font-size:12px" class="num">
-                                    @if ($k['unit'] === 'requests')
-                                        <span><strong>{{ number_format($k['used']) }}</strong> / {{ number_format($k['limit']) }} req</span>
-                                    @else
-                                        <span><strong>{{ number_format($k['used'], 1) }}</strong> / {{ number_format($k['limit']) }} n</span>
+                                @if ($k['provider'] === 'luna')
+                                    @php
+                                        $kUsd = (float) ($k['cost_usd'] ?? 0.0);
+                                        $kUsdStr = $kUsd < 0.01 ? number_format($kUsd, 4) : number_format($kUsd, 2);
+                                        $kBudUsdStr = rtrim(rtrim(number_format((float) ($k['budget_usd'] ?? 5.0), 2, '.', ''), '0'), '.');
+                                    @endphp
+                                    <div style="display:flex;justify-content:space-between;gap:8px;font-size:12px" class="num">
+                                        <span><strong>~{{ number_format((int) ($k['cost_vnd'] ?? 0), 0, ',', '.') }}đ</strong> / {{ number_format((int) ($k['budget_vnd'] ?? 127500), 0, ',', '.') }}đ (${{ $kBudUsdStr }})</span>
+                                        <span style="font-weight:700;color:var(--luna-fg)">{{ $k['usage_percent'] }}%</span>
+                                    </div>
+                                    <div class="prog-track">
+                                        <div
+                                            class="prog-fill {{ $k['usage_percent'] >= 100 ? 'is-full' : ($k['usage_percent'] >= 75 ? 'is-warn' : '') }}"
+                                            style="width: {{ $k['usage_percent'] > 0 ? max(1.5, min(100, $k['usage_percent'])) : 0 }}%"
+                                        ></div>
+                                    </div>
+                                    <div class="cell-meta num">
+                                        {{ number_format($k['used']) }} lượt · {{ number_format($k['tokens_used']) }} tok · ${{ $kUsdStr }} · Còn ~{{ number_format((int) ($k['remaining_vnd'] ?? 0), 0, ',', '.') }}đ
+                                    </div>
+                                @else
+                                    <div style="display:flex;justify-content:space-between;gap:8px;font-size:12px" class="num">
+                                        @if ($k['unit'] === 'requests')
+                                            <span><strong>{{ number_format($k['used']) }}</strong> / {{ number_format($k['limit']) }} req</span>
+                                        @else
+                                            <span><strong>{{ number_format($k['used'], 1) }}</strong> / {{ number_format($k['limit']) }} n</span>
+                                        @endif
+                                        <span style="font-weight:700;color:var(--grey-900)">{{ $k['usage_percent'] }}%</span>
+                                    </div>
+                                    <div class="prog-track">
+                                        <div
+                                            class="prog-fill {{ $k['usage_percent'] >= 100 ? 'is-full' : ($k['usage_percent'] >= 75 ? 'is-warn' : '') }}"
+                                            style="width: {{ max(0, min(100, $k['usage_percent'])) }}%"
+                                        ></div>
+                                    </div>
+                                    @if ($k['provider'] === 'groq')
+                                        <div class="cell-meta num">{{ number_format($k['tokens_used']) }} / {{ number_format($k['tokens_limit']) }} tok</div>
                                     @endif
-                                    <span style="font-weight:700;color:var(--grey-900)">{{ $k['usage_percent'] }}%</span>
-                                </div>
-                                <div class="prog-track">
-                                    <div
-                                        class="prog-fill {{ $k['usage_percent'] >= 100 ? 'is-full' : ($k['usage_percent'] >= 75 ? 'is-warn' : '') }}"
-                                        style="width: {{ max(0, min(100, $k['usage_percent'])) }}%"
-                                    ></div>
-                                </div>
-                                @if (in_array($k['provider'], ['groq', 'luna'], true))
-                                    <div class="cell-meta num">{{ number_format($k['tokens_used']) }} / {{ number_format($k['tokens_limit']) }} tok</div>
                                 @endif
                             </td>
                             <td class="td-num">

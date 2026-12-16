@@ -257,27 +257,43 @@ class CfKeyPoolService
         if ($key->isLuna()) {
             $reqLimit = max((int) config('cloudflare.luna_daily_requests_per_key', 5000), 1);
             $tokenLimit = max((int) config('cloudflare.luna_daily_tokens_per_key', 1000000), 1);
-            $reqUsed = (float) $cache->get($this->lunaUsedCacheKey($fp, $utcDate), 0);
-            $tokenUsed = (int) $cache->get($this->lunaTokensCacheKey($fp, $utcDate), 0);
+            $budgetUsd = max((float) config('cloudflare.luna_budget_usd', 5.0), 0.01);
+            $usdToVnd = max((int) config('cloudflare.luna_usd_to_vnd', 25500), 1);
+            $budgetVnd = (int) round($budgetUsd * $usdToVnd);
+
+            $reqUsed = (float) $cache->get($this->lunaTotalUsedCacheKey($fp), 0);
+            $tokenUsed = (int) $cache->get($this->lunaTotalTokensCacheKey($fp), 0);
+            $microUsd = (int) $cache->get($this->lunaTotalMicroUsdCacheKey($fp), 0);
+            $costUsd = round($microUsd / 1_000_000, 6);
+            $costVnd = (int) round(($microUsd / 1_000_000) * $usdToVnd);
+            $remainingVnd = max(0, $budgetVnd - $costVnd);
 
             if ($this->statusOf($key) === 'exhausted') {
                 return [
                     'unit' => 'requests',
-                    'used' => max($reqUsed, (float) $reqLimit),
+                    'used' => $reqUsed,
                     'limit' => $reqLimit,
                     'tokens_used' => $tokenUsed,
                     'tokens_limit' => $tokenLimit,
                     'neurons_used' => 0.0,
                     'neurons_limit' => 0,
+                    'cost_usd' => max($costUsd, $budgetUsd),
+                    'cost_vnd' => max($costVnd, $budgetVnd),
+                    'budget_usd' => $budgetUsd,
+                    'budget_vnd' => $budgetVnd,
+                    'remaining_vnd' => 0,
                     'percent' => 100.0,
                     'state' => 'full',
                 ];
             }
 
-            $reqPercent = ($reqUsed / $reqLimit) * 100;
-            $tokenPercent = ($tokenUsed / $tokenLimit) * 100;
-            $percent = min(100.0, round(max($reqPercent, $tokenPercent), 2));
-            $state = ($reqUsed <= 0.0 && $tokenUsed <= 0) ? 'unused' : ($percent >= 100.0 ? 'full' : 'partial');
+            $rawPercent = ($costUsd / $budgetUsd) * 100;
+            $percent = min(100.0, $rawPercent > 0 && $rawPercent < 0.01
+                ? round($rawPercent, 4)
+                : round($rawPercent, 2));
+            $state = ($reqUsed <= 0.0 && $tokenUsed <= 0 && $microUsd <= 0)
+                ? 'unused'
+                : ($percent >= 100.0 ? 'full' : 'partial');
 
             return [
                 'unit' => 'requests',
@@ -287,6 +303,11 @@ class CfKeyPoolService
                 'tokens_limit' => $tokenLimit,
                 'neurons_used' => 0.0,
                 'neurons_limit' => 0,
+                'cost_usd' => $costUsd,
+                'cost_vnd' => $costVnd,
+                'budget_usd' => $budgetUsd,
+                'budget_vnd' => $budgetVnd,
+                'remaining_vnd' => $remainingVnd,
                 'percent' => $percent,
                 'state' => $state,
             ];
@@ -461,16 +482,17 @@ class CfKeyPoolService
         $totalLunaLimit = 0;
         $totalLunaTokensUsed = 0;
         $totalLunaTokensLimit = 0;
+        $totalLunaCostUsd = 0.0;
+        $totalLunaBudgetUsd = 0.0;
         $cfKeys = 0;
         $groqKeys = 0;
         $lunaKeys = 0;
         $active = 0;
         $exhausted = 0;
         $partial = 0;
-        $percentSum = 0.0;
+        $freePercentSum = 0.0;
         $cfPercentSum = 0.0;
         $groqPercentSum = 0.0;
-        $lunaPercentSum = 0.0;
 
         foreach ($keys as $key) {
             $status = $this->statusOf($key);
@@ -485,18 +507,18 @@ class CfKeyPoolService
                 $partial++;
             }
 
-            $percentSum += $usage['percent'];
-
             if ($key->isLuna()) {
                 $lunaKeys++;
-                $lunaPercentSum += $usage['percent'];
                 $totalLunaUsed += (int) $usage['used'];
                 $totalLunaLimit += $usage['limit'];
                 $totalLunaTokensUsed += $usage['tokens_used'];
                 $totalLunaTokensLimit += $usage['tokens_limit'];
+                $totalLunaCostUsd += (float) ($usage['cost_usd'] ?? 0.0);
+                $totalLunaBudgetUsd += (float) ($usage['budget_usd'] ?? config('cloudflare.luna_budget_usd', 5.0));
             } elseif ($key->isGroq()) {
                 $groqKeys++;
                 $groqPercentSum += $usage['percent'];
+                $freePercentSum += $usage['percent'];
                 $totalGroqUsed += (int) $usage['used'];
                 $totalGroqLimit += $usage['limit'];
                 $totalGroqTokensUsed += $usage['tokens_used'];
@@ -504,21 +526,39 @@ class CfKeyPoolService
             } else {
                 $cfKeys++;
                 $cfPercentSum += $usage['percent'];
+                $freePercentSum += $usage['percent'];
                 $totalNeuronsUsed += $usage['neurons_used'];
                 $totalNeuronsLimit += $usage['neurons_limit'];
             }
         }
 
         $totalNeuronsUsed = round($totalNeuronsUsed, 2);
-        $overallPercent = $keys->isNotEmpty()
-            ? min(100.0, round($percentSum / $keys->count(), 2))
+        $freeKeyCount = $cfKeys + $groqKeys;
+        $freePercent = $freeKeyCount > 0
+            ? min(100.0, round($freePercentSum / $freeKeyCount, 2))
             : 0.0;
         $cfPercent = $cfKeys > 0 ? min(100.0, round($cfPercentSum / $cfKeys, 2)) : 0.0;
         $groqPercent = $groqKeys > 0 ? min(100.0, round($groqPercentSum / $groqKeys, 2)) : 0.0;
-        $lunaPercent = $lunaKeys > 0 ? min(100.0, round($lunaPercentSum / $lunaKeys, 2)) : 0.0;
+
+        $usdToVnd = max((int) config('cloudflare.luna_usd_to_vnd', 25500), 1);
+        $effectiveBudgetUsd = $totalLunaBudgetUsd > 0 ? $totalLunaBudgetUsd : max((float) config('cloudflare.luna_budget_usd', 5.0), 0.01);
+        $lunaCostUsd = round($totalLunaCostUsd, 6);
+        $lunaCostVnd = (int) round($totalLunaCostUsd * $usdToVnd);
+        $lunaBudgetVnd = (int) round($effectiveBudgetUsd * $usdToVnd);
+        $lunaRemainingVnd = max(0, $lunaBudgetVnd - $lunaCostVnd);
+        $lunaVndPerReq = $totalLunaUsed > 0 ? (int) round($lunaCostVnd / $totalLunaUsed) : 0;
+        $rawLunaPercent = $lunaKeys > 0 ? (($totalLunaCostUsd / $effectiveBudgetUsd) * 100) : 0.0;
+        $lunaPercent = min(100.0, $rawLunaPercent > 0 && $rawLunaPercent < 0.01
+            ? round($rawLunaPercent, 4)
+            : round($rawLunaPercent, 2));
+
+        // Keep `percent` clean: in Free modes it is the Free Pool % (never diluted by paid Luna);
+        // if ONLY Luna keys exist, fallback to lunaPercent.
+        $overallPercent = $freeKeyCount > 0 ? $freePercent : $lunaPercent;
 
         return [
             'strategy' => $this->activeStrategy(),
+            'is_prod_luna' => $this->isProdLunaMode(),
             'total_keys' => $keys->count(),
             'active_keys' => $active,
             'exhausted_keys' => $exhausted,
@@ -536,9 +576,17 @@ class CfKeyPoolService
             'luna_limit' => $totalLunaLimit,
             'luna_tokens_used' => $totalLunaTokensUsed,
             'luna_tokens_limit' => $totalLunaTokensLimit,
+            'luna_cost_usd' => $lunaCostUsd,
+            'luna_cost_vnd' => $lunaCostVnd,
+            'luna_budget_usd' => round($effectiveBudgetUsd, 2),
+            'luna_budget_vnd' => $lunaBudgetVnd,
+            'luna_remaining_vnd' => $lunaRemainingVnd,
+            'luna_vnd_per_request' => $lunaVndPerReq,
+            'luna_usd_to_vnd' => $usdToVnd,
             'cloudflare_percent' => $cfPercent,
             'groq_percent' => $groqPercent,
             'luna_percent' => $lunaPercent,
+            'free_percent' => $freePercent,
             'percent' => $overallPercent,
         ];
     }
@@ -552,19 +600,23 @@ class CfKeyPoolService
     {
         if ($key->isLuna()) {
             $now = CarbonImmutable::now('UTC');
-            $nextUtcReset = $now->addDay()->startOfDay();
-            $utcDate = $now->toDateString();
+            $cumulativeTtl = $now->addDays(30);
             $cache = $this->cache();
             $fp = $key->fingerprint();
 
-            $this->incrementCounter($cache, $this->lunaUsedCacheKey($fp, $utcDate), $nextUtcReset, 1);
+            $this->incrementCounter($cache, $this->lunaTotalUsedCacheKey($fp), $cumulativeTtl, 1);
 
             $totalTokens = (int) ($usage['total_tokens'] ?? 0);
             if ($totalTokens <= 0) {
                 $totalTokens = (int) ($usage['prompt_tokens'] ?? 0) + (int) ($usage['completion_tokens'] ?? 0);
             }
             if ($totalTokens > 0) {
-                $this->incrementCounter($cache, $this->lunaTokensCacheKey($fp, $utcDate), $nextUtcReset, $totalTokens);
+                $this->incrementCounter($cache, $this->lunaTotalTokensCacheKey($fp), $cumulativeTtl, $totalTokens);
+            }
+
+            $microUsd = $this->computeLunaCostMicroUsd($usage);
+            if ($microUsd > 0) {
+                $this->incrementCounter($cache, $this->lunaTotalMicroUsdCacheKey($fp), $cumulativeTtl, $microUsd);
             }
 
             $remTokens = $response->header('x-ratelimit-remaining-tokens');
@@ -789,6 +841,59 @@ class CfKeyPoolService
             $utcStartLocal = $now->startOfDay()->setTimezone((string) config('app.timezone', 'UTC'));
             $keyNames = array_keys($keysByName);
 
+            // Hydrate cumulative prepaid Luna spend across all days (or since LUNA_BUDGET_SINCE)
+            $lunaKeyNames = array_values(array_map(
+                static fn (PoolKey $k): string => $k->name,
+                array_filter($keysByName, static fn (PoolKey $k): bool => $k->isLuna())
+            ));
+            if ($lunaKeyNames !== []) {
+                $lunaQuery = CfRequestLog::query()
+                    ->whereIn('cf_key_label', $lunaKeyNames)
+                    ->where('status_code', '>=', 200)
+                    ->where('status_code', '<', 300);
+                $budgetSince = trim((string) config('cloudflare.luna_budget_since', ''));
+                if ($budgetSince !== '') {
+                    try {
+                        $lunaQuery->where('created_at', '>=', CarbonImmutable::parse($budgetSince));
+                    } catch (Throwable) {
+                        // Ignore malformed date
+                    }
+                }
+                $lunaRows = $lunaQuery
+                    ->selectRaw('cf_key_label, COUNT(*) as cnt, SUM(COALESCE(prompt_tokens, 0)) as sum_in, SUM(COALESCE(completion_tokens, 0)) as sum_out, SUM(COALESCE(total_tokens, 0)) as sum_tokens')
+                    ->groupBy('cf_key_label')
+                    ->get();
+
+                $cumulativeTtl = $now->addDays(30);
+                foreach ($lunaRows as $lRow) {
+                    $label = (string) $lRow->cf_key_label;
+                    if (! isset($keysByName[$label])) {
+                        continue;
+                    }
+                    $fp = $keysByName[$label]->fingerprint();
+                    $cnt = (int) $lRow->cnt;
+                    $tok = (int) $lRow->sum_tokens;
+                    $microUsd = $this->computeLunaCostMicroUsd([
+                        'prompt_tokens' => (int) $lRow->sum_in,
+                        'completion_tokens' => (int) $lRow->sum_out,
+                        'total_tokens' => $tok,
+                    ]);
+
+                    $usedKey = $this->lunaTotalUsedCacheKey($fp);
+                    if ($cnt > (int) $cache->get($usedKey, 0)) {
+                        $cache->put($usedKey, $cnt, $cumulativeTtl);
+                    }
+                    $tokKey = $this->lunaTotalTokensCacheKey($fp);
+                    if ($tok > (int) $cache->get($tokKey, 0)) {
+                        $cache->put($tokKey, $tok, $cumulativeTtl);
+                    }
+                    $costKey = $this->lunaTotalMicroUsdCacheKey($fp);
+                    if ($microUsd > (int) $cache->get($costKey, 0)) {
+                        $cache->put($costKey, $microUsd, $cumulativeTtl);
+                    }
+                }
+            }
+
             $rows = CfRequestLog::query()
                 ->where('created_at', '>=', $utcStartLocal)
                 ->whereIn('cf_key_label', $keyNames)
@@ -802,7 +907,6 @@ class CfKeyPoolService
 
             $cfNeuronsByKey = [];
             $groqBucketsByKey = [];
-            $lunaStatsByKey = [];
             $okCountByKey = [];
             $failCountByKey = [];
             $maxOkIdByKey = [];
@@ -822,8 +926,7 @@ class CfKeyPoolService
                     $okCountByKey[$label] = ($okCountByKey[$label] ?? 0) + $cnt;
                     $maxOkIdByKey[$label] = max($maxOkIdByKey[$label] ?? 0, $maxId);
                     if ($poolKey->isLuna()) {
-                        $lunaStatsByKey[$label]['req'] = ($lunaStatsByKey[$label]['req'] ?? 0) + $cnt;
-                        $lunaStatsByKey[$label]['tok'] = ($lunaStatsByKey[$label]['tok'] ?? 0) + (int) $row->sum_tokens;
+                        // Cumulative Luna spend & counters already hydrated above
                     } elseif ($poolKey->isGroq()) {
                         $bucket = $this->normalizeGroqModelBucket((string) $row->model);
                         $kbKey = $label.'|'.$bucket;
@@ -851,21 +954,6 @@ class CfKeyPoolService
                 }
                 if ($sumNeurons >= $cfLimit) {
                     $cache->put($this->exhaustedCacheKey($fp, ''), 1, $nextUtcReset);
-                }
-            }
-
-            foreach ($lunaStatsByKey as $label => $stats) {
-                $poolKey = $keysByName[$label];
-                $fp = $poolKey->fingerprint();
-
-                $usedKey = $this->lunaUsedCacheKey($fp, $utcDate);
-                if ($stats['req'] > (int) $cache->get($usedKey, 0)) {
-                    $cache->put($usedKey, $stats['req'], $nextUtcReset);
-                }
-
-                $tokKey = $this->lunaTokensCacheKey($fp, $utcDate);
-                if ($stats['tok'] > (int) $cache->get($tokKey, 0)) {
-                    $cache->put($tokKey, $stats['tok'], $nextUtcReset);
                 }
             }
 
@@ -1085,14 +1173,48 @@ class CfKeyPoolService
         return "cf_pool:groq_tokens:{$fp}{$suffix}:{$utcDate}";
     }
 
-    private function lunaUsedCacheKey(string $fp, string $utcDate): string
+    /**
+     * Compute exact OpenAI Luna API cost in micro-USD (1 USD = 1,000,000 micro-USD).
+     *
+     * @param  array<string, mixed>|null  $usage
+     */
+    private function computeLunaCostMicroUsd(?array $usage): int
     {
-        return "cf_pool:luna_used:{$fp}:{$utcDate}";
+        if (! is_array($usage)) {
+            return 0;
+        }
+
+        $prompt = max(0, (int) ($usage['prompt_tokens'] ?? 0));
+        $cached = max(0, min($prompt, (int) ($usage['prompt_tokens_details']['cached_tokens'] ?? 0)));
+        $billablePrompt = max(0, $prompt - $cached);
+        $completion = max(0, (int) ($usage['completion_tokens'] ?? 0));
+
+        if ($prompt === 0 && $completion === 0) {
+            $billablePrompt = max(0, (int) ($usage['total_tokens'] ?? 0));
+        }
+
+        $inRate = max((float) config('cloudflare.luna_price_input_per_1m', 0.10), 0.0);
+        $cachedRate = max((float) config('cloudflare.luna_price_cached_input_per_1m', 0.01), 0.0);
+        $outRate = max((float) config('cloudflare.luna_price_output_per_1m', 0.50), 0.0);
+
+        $microUsd = ($billablePrompt * $inRate) + ($cached * $cachedRate) + ($completion * $outRate);
+
+        return (int) round($microUsd);
     }
 
-    private function lunaTokensCacheKey(string $fp, string $utcDate): string
+    private function lunaTotalUsedCacheKey(string $fp): string
     {
-        return "cf_pool:luna_tokens:{$fp}:{$utcDate}";
+        return "cf_pool:luna_total_used:{$fp}";
+    }
+
+    private function lunaTotalTokensCacheKey(string $fp): string
+    {
+        return "cf_pool:luna_total_tokens:{$fp}";
+    }
+
+    private function lunaTotalMicroUsdCacheKey(string $fp): string
+    {
+        return "cf_pool:luna_total_micro_usd:{$fp}";
     }
 
     private function cache(): CacheRepository

@@ -1121,25 +1121,37 @@ SYS;
         $this->assertTrue($freeCandidates->every(static fn (\App\Services\Cloudflare\PoolKey $k): bool => ! $k->isLuna()), 'Free mode must never pick paid Luna keys.');
         $pool->setStrategy('prod');
 
-        // 4. Verify per-provider quota percentages in poolUsageSummary() and Admin Dashboard UI
+        // 4. Verify real USD/VND prepaid budget cost & per-provider percentages in poolUsageSummary() and Admin Dashboard UI
         $summary = $pool->poolUsageSummary();
         $this->assertSame('prod', $summary['strategy']);
+        $this->assertTrue($summary['is_prod_luna']);
         $this->assertSame(1, $summary['cloudflare_keys']);
         $this->assertSame(1, $summary['groq_keys']);
         $this->assertSame(1, $summary['luna_keys']);
         $this->assertSame(3, $summary['luna_used']);
         $this->assertSame(1245, $summary['luna_tokens_used']);
+        // 3 calls: (110+500+500)=1110 in @ $0.10/1M = $0.000111 + (15+60+60)=135 out @ $0.50/1M = $0.0000675 => ~$0.000179 (~5đ on 127.500đ/$5)
+        $this->assertGreaterThan(0.0, $summary['luna_cost_usd']);
+        $this->assertGreaterThan(0, $summary['luna_cost_vnd']);
+        $this->assertSame(5.0, $summary['luna_budget_usd']);
+        $this->assertSame(127500, $summary['luna_budget_vnd']);
+        $this->assertSame(127500 - $summary['luna_cost_vnd'], $summary['luna_remaining_vnd']);
         $this->assertArrayHasKey('cloudflare_percent', $summary);
         $this->assertArrayHasKey('groq_percent', $summary);
         $this->assertArrayHasKey('luna_percent', $summary);
+        $this->assertArrayHasKey('free_percent', $summary);
         $this->assertGreaterThan(0.0, $summary['luna_percent']);
+        $this->assertLessThan(0.1, $summary['luna_percent'], 'Real $5 budget percentage for 1,245 tokens must be ~0.0036%, never misleading 1%.');
 
-        // Verify Admin Dashboard renders Prod option + separate % widgets for CF, Groq, and Luna
+        // Verify Admin Dashboard renders Prod option, VND/USD Luna budget widget, and separate free % widgets
         $this->withSession(['admin_authenticated' => true, 'admin_email' => 'admin@admin.com'])
             ->get('/admin?tab=pool')
             ->assertOk()
             ->assertSee('Prod (Luna + CF Reranker)')
             ->assertSee('Luna (1)')
+            ->assertSee('Chi phí Luna')
+            ->assertSee('127.500đ ($5)')
+            ->assertSee('id="sq-luna-vnd"', false)
             ->assertSee('id="sq-luna-pct"', false)
             ->assertSee('id="sq-groq-pct"', false)
             ->assertSee('id="sq-cf-pct"', false)

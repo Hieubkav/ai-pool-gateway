@@ -288,6 +288,65 @@
             color: var(--grey-900);
             font-weight: 600;
         }
+        .sq-badge {
+            display: inline-flex;
+            align-items: center;
+            padding: 1px 6px;
+            border-radius: 999px;
+            font-size: 10px;
+            font-weight: 700;
+            line-height: 1.4;
+        }
+        .sq-badge-live {
+            background: var(--luna-bg);
+            color: var(--luna-fg);
+        }
+        .sq-badge-idle {
+            background: var(--grey-100);
+            color: var(--grey-500);
+        }
+        .sq-hero-row {
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 6px;
+        }
+        .sq-hero-vnd {
+            font-size: 17px;
+            font-weight: 700;
+            letter-spacing: -0.025em;
+            color: var(--grey-900);
+            line-height: 1.2;
+        }
+        .sq-hero-usd {
+            font-size: 11px;
+            font-weight: 500;
+            color: var(--grey-500);
+            margin-left: 3px;
+        }
+        .sq-sub-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            font-size: 11px;
+            color: var(--grey-500);
+        }
+        .sq-mini-track {
+            width: 100%;
+            height: 4px;
+            border-radius: 999px;
+            background: var(--grey-200);
+            overflow: hidden;
+            margin-top: 3px;
+        }
+        .sq-mini-fill {
+            height: 100%;
+            border-radius: 999px;
+        }
+        .sq-is-dim {
+            opacity: 0.62;
+        }
 
         .sidebar-footer {
             margin-top: 12px;
@@ -1703,50 +1762,98 @@
                 $groqPctVal = $poolUsage['groq_percent'] ?? 0;
                 $lunaPctVal = $poolUsage['luna_percent'] ?? 0;
                 $lunaKeysCount = $poolUsage['luna_keys'] ?? 0;
+                $isProdMode = ($poolStrategy ?? '') === 'prod';
+                $lunaCostUsd = (float) ($poolUsage['luna_cost_usd'] ?? 0.0);
+                $lunaCostVnd = (int) ($poolUsage['luna_cost_vnd'] ?? 0);
+                $lunaBudgetUsd = (float) ($poolUsage['luna_budget_usd'] ?? 5.0);
+                $lunaBudgetVnd = (int) ($poolUsage['luna_budget_vnd'] ?? 127500);
+                $lunaRemainVnd = (int) ($poolUsage['luna_remaining_vnd'] ?? max(0, $lunaBudgetVnd - $lunaCostVnd));
+                $lunaVndPerReq = (int) ($poolUsage['luna_vnd_per_request'] ?? 0);
+                $lunaCostUsdFmt = $lunaCostUsd < 0.01 ? number_format($lunaCostUsd, 4) : number_format($lunaCostUsd, 2);
+                $lunaBudgetUsdFmt = rtrim(rtrim(number_format($lunaBudgetUsd, 2, '.', ''), '0'), '.');
+                $freePctVal = $poolUsage['free_percent'] ?? $poolUsage['percent'];
             @endphp
-            <button type="button" class="sidebar-quota" onclick="switchTab('pool')" title="Xem chi tiết hạn mức từng key trong AI Key Pool">
-                <div class="sq-head">
-                    <span class="sq-title">Hạn mức Pool (UTC)</span>
-                    <span class="sq-pct num" id="sq-overall-pct">{{ $poolUsage['percent'] }}%</span>
-                </div>
-                <div class="prog-track" style="margin-top:0" aria-hidden="true">
-                    <div
-                        id="sq-overall-bar"
-                        class="prog-fill {{ $poolUsage['percent'] >= 100 ? 'is-full' : ($poolUsage['percent'] >= 75 ? 'is-warn' : '') }}"
-                        style="width: {{ max(0, min(100, $poolUsage['percent'])) }}%"
-                    ></div>
-                </div>
+            <button type="button" class="sidebar-quota" onclick="switchTab('pool')">
+                @if ($lunaKeysCount > 0)
+                    <div class="sq-metric {{ $isProdMode ? '' : 'sq-is-dim' }}" id="sq-luna-block" style="gap:5px">
+                        <div class="sq-head" style="align-items:center">
+                            <span style="display:inline-flex;align-items:center;gap:5px">
+                                <span style="font-size:12px;font-weight:700;color:var(--grey-900)">Chi phí Luna</span>
+                                <span class="sq-badge {{ $isProdMode ? 'sq-badge-live' : 'sq-badge-idle' }}">{{ $isProdMode ? 'Đang chạy' : 'Tạm nghỉ' }}</span>
+                            </span>
+                            <span style="font-size:11px;color:var(--grey-500)">Chi tiết ›</span>
+                        </div>
+
+                        <div class="sq-hero-row">
+                            <div class="num">
+                                <span class="sq-hero-vnd" id="sq-luna-vnd">~{{ number_format($lunaCostVnd, 0, ',', '.') }}đ</span>
+                                <span class="sq-hero-usd" id="sq-luna-usd">(${{ $lunaCostUsdFmt }})</span>
+                            </div>
+                            <span class="num" style="font-size:12px;font-weight:700;color:var(--luna-fg)" id="sq-luna-pct">{{ $lunaPctVal }}%</span>
+                        </div>
+
+                        <div class="prog-track" style="margin-top:0" aria-hidden="true">
+                            <div
+                                id="sq-luna-bar"
+                                class="prog-fill {{ $lunaPctVal >= 100 ? 'is-full' : ($lunaPctVal >= 75 ? 'is-warn' : '') }}"
+                                style="width: {{ $lunaPctVal > 0 ? max(1.5, min(100, $lunaPctVal)) : 0 }}%"
+                            ></div>
+                        </div>
+
+                        <div class="sq-sub-row num">
+                            <span id="sq-luna-remain">Còn ~{{ number_format($lunaRemainVnd, 0, ',', '.') }}đ / {{ number_format($lunaBudgetVnd, 0, ',', '.') }}đ (${{ $lunaBudgetUsdFmt }})</span>
+                        </div>
+                        <div class="sq-sub-row num" id="sq-luna-tok">
+                            <span>{{ number_format($poolUsage['luna_used'] ?? 0) }} lượt · {{ number_format($poolUsage['luna_tokens_used'] ?? 0) }} tok</span>
+                            <span>{{ $lunaVndPerReq > 0 ? ('~'.number_format($lunaVndPerReq, 0, ',', '.').'đ/lượt') : '0đ' }}</span>
+                        </div>
+                    </div>
+                @else
+                    <div class="sq-head">
+                        <span class="sq-title">Hạn mức Miễn phí (UTC)</span>
+                        <span class="sq-pct num" id="sq-overall-pct">{{ $freePctVal }}%</span>
+                    </div>
+                    <div class="prog-track" style="margin-top:0" aria-hidden="true">
+                        <div
+                            id="sq-overall-bar"
+                            class="prog-fill {{ $freePctVal >= 100 ? 'is-full' : ($freePctVal >= 75 ? 'is-warn' : '') }}"
+                            style="width: {{ max(0, min(100, $freePctVal)) }}%"
+                        ></div>
+                    </div>
+                @endif
+
                 <div class="sq-rows">
                     @if ($lunaKeysCount > 0)
-                        <div class="sq-metric">
-                            <div class="sq-metric-top">
-                                <span>Luna Token</span>
-                                <span class="num" style="font-weight:700;color:var(--luna-fg)" id="sq-luna-pct">{{ $lunaPctVal }}%</span>
-                            </div>
-                            <div class="sq-metric-val num" id="sq-luna-tok">
-                                <strong>{{ number_format($poolUsage['luna_tokens_used'] ?? 0) }}</strong> / {{ number_format($poolUsage['luna_tokens_limit'] ?? 0) }} tok · {{ number_format($poolUsage['luna_used'] ?? 0) }} req
-                            </div>
-                        </div>
-                    @endif
-                    @if ($poolUsage['groq_keys'] > 0)
-                        <div class="sq-metric">
-                            <div class="sq-metric-top">
-                                <span>Groq Token</span>
-                                <span class="num" style="font-weight:700;color:var(--groq-fg)" id="sq-groq-pct">{{ $groqPctVal }}%</span>
-                            </div>
-                            <div class="sq-metric-val num" id="sq-groq-tok">
-                                <strong>{{ number_format($poolUsage['groq_tokens_used']) }}</strong> / {{ number_format($poolUsage['groq_tokens_limit']) }} tok · {{ number_format($poolUsage['groq_used']) }} req
-                            </div>
+                        <div class="sq-sub-row" style="margin-bottom:2px">
+                            <span style="font-weight:700;color:var(--grey-700)">Miễn phí (0đ · UTC)</span>
+                            <span class="num" id="sq-overall-pct" style="color:var(--grey-500)">Reset 07:00 VN</span>
                         </div>
                     @endif
                     @if ($poolUsage['cloudflare_keys'] > 0)
                         <div class="sq-metric">
                             <div class="sq-metric-top">
-                                <span>CF Neurons</span>
+                                <span style="color:var(--grey-800);font-weight:600">CF Neurons <span style="font-weight:400;color:var(--grey-500)">· {{ $isProdMode ? 'Reranker' : 'LLM/Rerank' }}</span></span>
                                 <span class="num" style="font-weight:700;color:var(--cf-fg)" id="sq-cf-pct">{{ $cfPctVal }}%</span>
                             </div>
-                            <div class="sq-metric-val num" id="sq-cf-neu">
+                            <div class="sq-mini-track" aria-hidden="true">
+                                <div id="sq-cf-bar" class="sq-mini-fill" style="width:{{ max(0, min(100, $cfPctVal)) }}%;background:var(--primary-500)"></div>
+                            </div>
+                            <div class="sq-metric-val num" id="sq-cf-neu" style="font-size:11px;margin-top:2px">
                                 <strong>{{ number_format($poolUsage['neurons_used'], 1) }}</strong> / {{ number_format($poolUsage['neurons_limit']) }} neu
+                            </div>
+                        </div>
+                    @endif
+                    @if ($poolUsage['groq_keys'] > 0)
+                        <div class="sq-metric {{ $isProdMode ? 'sq-is-dim' : '' }}">
+                            <div class="sq-metric-top">
+                                <span style="color:var(--grey-800);font-weight:600">Groq <span style="font-weight:400;color:var(--grey-500)">· {{ $isProdMode ? 'Dự phòng' : 'LLM chính' }}</span></span>
+                                <span class="num" style="font-weight:700;color:var(--groq-fg)" id="sq-groq-pct">{{ $groqPctVal }}%</span>
+                            </div>
+                            <div class="sq-mini-track" aria-hidden="true">
+                                <div id="sq-groq-bar" class="sq-mini-fill" style="width:{{ max(0, min(100, $groqPctVal)) }}%;background:var(--warn-dot)"></div>
+                            </div>
+                            <div class="sq-metric-val num" id="sq-groq-tok" style="font-size:11px;margin-top:2px">
+                                <strong>{{ number_format($poolUsage['groq_tokens_used']) }}</strong> / {{ number_format($poolUsage['groq_tokens_limit']) }} tok · {{ number_format($poolUsage['groq_used']) }} req
                             </div>
                         </div>
                     @endif
@@ -1808,24 +1915,39 @@
                     </button>
 
                     <button type="button" class="kpi-card is-clickable" onclick="switchTab('pool')">
-                        <span class="kpi-label">Hạn mức Pool (UTC)</span>
-                        <span class="kpi-value num" id="kpi-pool-pct">{{ $poolUsage['percent'] }}%</span>
-                        <div class="prog-track" aria-hidden="true">
-                            <div
-                                id="kpi-pool-bar"
-                                class="prog-fill {{ $poolUsage['percent'] >= 100 ? 'is-full' : ($poolUsage['percent'] >= 75 ? 'is-warn' : '') }}"
-                                style="width: {{ max(0, min(100, $poolUsage['percent'])) }}%"
-                            ></div>
-                        </div>
-                        @php
-                            $kpiPctParts = [];
-                            if ($poolUsage['cloudflare_keys'] > 0) $kpiPctParts[] = 'CF '.$cfPctVal.'%';
-                            if ($poolUsage['groq_keys'] > 0) $kpiPctParts[] = 'Groq '.$groqPctVal.'%';
-                            if ($lunaKeysCount > 0) $kpiPctParts[] = 'Luna '.$lunaPctVal.'%';
-                        @endphp
-                        <span class="kpi-sub num" id="kpi-pool-sub">
-                            {{ $kpiPctParts !== [] ? implode(' · ', $kpiPctParts) : 'Chưa cấu hình key' }}
-                        </span>
+                        @if ($lunaKeysCount > 0 && $isProdMode)
+                            <span class="kpi-label">Chi phí Luna (Ngân sách ${{ $lunaBudgetUsdFmt }})</span>
+                            <span class="kpi-value num" id="kpi-pool-pct">~{{ number_format($lunaCostVnd, 0, ',', '.') }}đ <span class="kpi-unit">({{ $lunaPctVal }}%)</span></span>
+                            <div class="prog-track" aria-hidden="true">
+                                <div
+                                    id="kpi-pool-bar"
+                                    class="prog-fill {{ $lunaPctVal >= 100 ? 'is-full' : ($lunaPctVal >= 75 ? 'is-warn' : '') }}"
+                                    style="width: {{ $lunaPctVal > 0 ? max(1.5, min(100, $lunaPctVal)) : 0 }}%"
+                                ></div>
+                            </div>
+                            <span class="kpi-sub num" id="kpi-pool-sub">
+                                Còn ~{{ number_format($lunaRemainVnd, 0, ',', '.') }}đ · Free: CF {{ $cfPctVal }}% · Groq {{ $groqPctVal }}%
+                            </span>
+                        @else
+                            <span class="kpi-label">Hạn mức Miễn phí (UTC)</span>
+                            <span class="kpi-value num" id="kpi-pool-pct">{{ $freePctVal }}%</span>
+                            <div class="prog-track" aria-hidden="true">
+                                <div
+                                    id="kpi-pool-bar"
+                                    class="prog-fill {{ $freePctVal >= 100 ? 'is-full' : ($freePctVal >= 75 ? 'is-warn' : '') }}"
+                                    style="width: {{ max(0, min(100, $freePctVal)) }}%"
+                                ></div>
+                            </div>
+                            @php
+                                $kpiPctParts = [];
+                                if ($poolUsage['cloudflare_keys'] > 0) $kpiPctParts[] = 'CF '.$cfPctVal.'%';
+                                if ($poolUsage['groq_keys'] > 0) $kpiPctParts[] = 'Groq '.$groqPctVal.'%';
+                                if ($lunaKeysCount > 0) $kpiPctParts[] = 'Luna ~'.number_format($lunaCostVnd, 0, ',', '.').'đ';
+                            @endphp
+                            <span class="kpi-sub num" id="kpi-pool-sub">
+                                {{ $kpiPctParts !== [] ? implode(' · ', $kpiPctParts) : 'Chưa cấu hình key' }}
+                            </span>
+                        @endif
                     </button>
 
                     <button type="button" class="kpi-card is-clickable" onclick="switchTab('widgets')">
@@ -4035,67 +4157,105 @@
             }
         }
 
+        function fmtVnd(n) {
+            return Math.round(Number(n || 0)).toLocaleString('vi-VN') + 'đ';
+        }
+
         function updatePoolQuotaWidgets(usage) {
             if (!usage || typeof usage !== 'object') return;
-            var pct = Number(usage.percent || 0);
-            var clamped = Math.max(0, Math.min(100, pct));
-            var barClass = 'prog-fill' + (pct >= 100 ? ' is-full' : (pct >= 75 ? ' is-warn' : ''));
+            var freePct = Number(usage.free_percent !== undefined ? usage.free_percent : (usage.percent || 0));
+            var clampedFree = Math.max(0, Math.min(100, freePct));
+            var freeBarClass = 'prog-fill' + (freePct >= 100 ? ' is-full' : (freePct >= 75 ? ' is-warn' : ''));
+            var hasLuna = Number(usage.luna_keys || 0) > 0;
+            var isProd = usage.strategy === 'prod' || Boolean(usage.is_prod_luna);
 
-            var sqPct = document.getElementById('sq-overall-pct');
-            if (sqPct) sqPct.textContent = pct + '%';
-            var sqBar = document.getElementById('sq-overall-bar');
-            if (sqBar) { sqBar.style.width = clamped + '%'; sqBar.className = barClass; }
+            if (!hasLuna) {
+                var sqPct = document.getElementById('sq-overall-pct');
+                if (sqPct) sqPct.textContent = freePct + '%';
+                var sqBar = document.getElementById('sq-overall-bar');
+                if (sqBar) { sqBar.style.width = clampedFree + '%'; sqBar.className = freeBarClass; }
+            }
 
-            var kpiPct = document.getElementById('kpi-pool-pct');
-            if (kpiPct) kpiPct.textContent = pct + '%';
-            var kpiBar = document.getElementById('kpi-pool-bar');
-            if (kpiBar) { kpiBar.style.width = clamped + '%'; kpiBar.className = barClass; }
-
-            var mobilePill = document.getElementById('mobile-pool-pill');
-            if (mobilePill) mobilePill.textContent = 'Pool ' + pct + '%';
-
-            var kpiParts = [];
-
+            var cfPct = 0;
             if (Number(usage.cloudflare_keys || 0) > 0) {
                 var neuUsed = Number(usage.neurons_used || 0);
                 var neuLimit = Number(usage.neurons_limit || 0);
-                var cfPct = usage.cloudflare_percent !== undefined
+                cfPct = usage.cloudflare_percent !== undefined
                     ? Number(usage.cloudflare_percent || 0)
                     : (neuLimit > 0 ? Math.min(100, Math.round((neuUsed / neuLimit) * 10000) / 100) : 0);
                 var sqCfNeu = document.getElementById('sq-cf-neu');
                 if (sqCfNeu) sqCfNeu.innerHTML = '<strong>' + neuUsed.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '</strong> / ' + neuLimit.toLocaleString('en-US') + ' neu';
                 var sqCfPct = document.getElementById('sq-cf-pct');
                 if (sqCfPct) sqCfPct.textContent = cfPct + '%';
-                kpiParts.push('CF ' + cfPct + '%');
+                var sqCfBar = document.getElementById('sq-cf-bar');
+                if (sqCfBar) sqCfBar.style.width = Math.max(0, Math.min(100, cfPct)) + '%';
             }
 
+            var groqPct = 0;
             if (Number(usage.groq_keys || 0) > 0) {
                 var tokUsed = Number(usage.groq_tokens_used || 0).toLocaleString('en-US');
                 var tokLimit = Number(usage.groq_tokens_limit || 0).toLocaleString('en-US');
                 var reqUsed = Number(usage.groq_used || 0).toLocaleString('en-US');
-                var groqPct = Number(usage.groq_percent || 0);
+                groqPct = Number(usage.groq_percent || 0);
                 var sqGroqTok = document.getElementById('sq-groq-tok');
                 if (sqGroqTok) sqGroqTok.innerHTML = '<strong>' + tokUsed + '</strong> / ' + tokLimit + ' tok · ' + reqUsed + ' req';
                 var sqGroqPct = document.getElementById('sq-groq-pct');
                 if (sqGroqPct) sqGroqPct.textContent = groqPct + '%';
-                kpiParts.push('Groq ' + groqPct + '%');
+                var sqGroqBar = document.getElementById('sq-groq-bar');
+                if (sqGroqBar) sqGroqBar.style.width = Math.max(0, Math.min(100, groqPct)) + '%';
             }
 
-            if (Number(usage.luna_keys || 0) > 0) {
-                var lunaTokUsed = Number(usage.luna_tokens_used || 0).toLocaleString('en-US');
-                var lunaTokLimit = Number(usage.luna_tokens_limit || 0).toLocaleString('en-US');
-                var lunaReqUsed = Number(usage.luna_used || 0).toLocaleString('en-US');
-                var lunaPct = Number(usage.luna_percent || 0);
-                var sqLunaTok = document.getElementById('sq-luna-tok');
-                if (sqLunaTok) sqLunaTok.innerHTML = '<strong>' + lunaTokUsed + '</strong> / ' + lunaTokLimit + ' tok · ' + lunaReqUsed + ' req';
+            var lunaPct = Number(usage.luna_percent || 0);
+            var lunaCostVnd = Number(usage.luna_cost_vnd || 0);
+            var lunaCostUsd = Number(usage.luna_cost_usd || 0);
+            var lunaBudgetVnd = Number(usage.luna_budget_vnd || 127500);
+            var lunaBudgetUsd = Number(usage.luna_budget_usd || 5);
+            var lunaRemainVnd = Number(usage.luna_remaining_vnd || Math.max(0, lunaBudgetVnd - lunaCostVnd));
+            var lunaVndPerReq = Number(usage.luna_vnd_per_request || 0);
+
+            if (hasLuna) {
+                var lunaUsdStr = lunaCostUsd < 0.01 ? lunaCostUsd.toFixed(4) : lunaCostUsd.toFixed(2);
+                var lunaClamped = lunaPct > 0 ? Math.max(1.5, Math.min(100, lunaPct)) : 0;
+                var lunaBarClass = 'prog-fill' + (lunaPct >= 100 ? ' is-full' : (lunaPct >= 75 ? ' is-warn' : ''));
+
+                var sqLunaVnd = document.getElementById('sq-luna-vnd');
+                if (sqLunaVnd) sqLunaVnd.textContent = '~' + fmtVnd(lunaCostVnd);
+                var sqLunaUsd = document.getElementById('sq-luna-usd');
+                if (sqLunaUsd) sqLunaUsd.textContent = '($' + lunaUsdStr + ')';
                 var sqLunaPct = document.getElementById('sq-luna-pct');
                 if (sqLunaPct) sqLunaPct.textContent = lunaPct + '%';
-                kpiParts.push('Luna ' + lunaPct + '%');
+                var sqLunaBar = document.getElementById('sq-luna-bar');
+                if (sqLunaBar) { sqLunaBar.style.width = lunaClamped + '%'; sqLunaBar.className = lunaBarClass; }
+                var sqLunaRemain = document.getElementById('sq-luna-remain');
+                if (sqLunaRemain) sqLunaRemain.textContent = 'Còn ~' + fmtVnd(lunaRemainVnd) + ' / ' + fmtVnd(lunaBudgetVnd) + ' ($' + lunaBudgetUsd + ')';
+                var sqLunaTok = document.getElementById('sq-luna-tok');
+                if (sqLunaTok) {
+                    var reqLabel = Number(usage.luna_used || 0).toLocaleString('en-US') + ' lượt · ' + Number(usage.luna_tokens_used || 0).toLocaleString('en-US') + ' tok';
+                    var perReqLabel = lunaVndPerReq > 0 ? ('~' + fmtVnd(lunaVndPerReq) + '/lượt') : '0đ';
+                    sqLunaTok.innerHTML = '<span>' + reqLabel + '</span><span>' + perReqLabel + '</span>';
+                }
             }
 
+            var kpiPct = document.getElementById('kpi-pool-pct');
+            var kpiBar = document.getElementById('kpi-pool-bar');
             var kpiSub = document.getElementById('kpi-pool-sub');
-            if (kpiSub && kpiParts.length > 0) {
-                kpiSub.textContent = kpiParts.join(' · ');
+            var mobilePill = document.getElementById('mobile-pool-pill');
+
+            if (hasLuna && isProd) {
+                var lunaBarW = lunaPct > 0 ? Math.max(1.5, Math.min(100, lunaPct)) : 0;
+                if (kpiPct) kpiPct.innerHTML = '~' + fmtVnd(lunaCostVnd) + ' <span class="kpi-unit">(' + lunaPct + '%)</span>';
+                if (kpiBar) { kpiBar.style.width = lunaBarW + '%'; kpiBar.className = 'prog-fill' + (lunaPct >= 100 ? ' is-full' : (lunaPct >= 75 ? ' is-warn' : '')); }
+                if (kpiSub) kpiSub.textContent = 'Còn ~' + fmtVnd(lunaRemainVnd) + ' · Free: CF ' + cfPct + '% · Groq ' + groqPct + '%';
+                if (mobilePill) mobilePill.textContent = 'Luna ~' + fmtVnd(lunaCostVnd);
+            } else {
+                if (kpiPct) kpiPct.textContent = freePct + '%';
+                if (kpiBar) { kpiBar.style.width = clampedFree + '%'; kpiBar.className = freeBarClass; }
+                var parts = [];
+                if (Number(usage.cloudflare_keys || 0) > 0) parts.push('CF ' + cfPct + '%');
+                if (Number(usage.groq_keys || 0) > 0) parts.push('Groq ' + groqPct + '%');
+                if (hasLuna) parts.push('Luna ~' + fmtVnd(lunaCostVnd));
+                if (kpiSub && parts.length > 0) kpiSub.textContent = parts.join(' · ');
+                if (mobilePill) mobilePill.textContent = 'Pool ' + freePct + '%';
             }
         }
 
