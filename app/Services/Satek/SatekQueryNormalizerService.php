@@ -105,7 +105,7 @@ class SatekQueryNormalizerService
         $normPayload = [
             'model' => $targetModel,
             'temperature' => 0,
-            'max_tokens' => 120,
+            'max_tokens' => 320,
             'reasoning_effort' => 'low',
             'messages' => [
                 [
