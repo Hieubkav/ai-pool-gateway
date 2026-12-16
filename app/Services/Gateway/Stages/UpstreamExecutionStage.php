@@ -112,11 +112,21 @@ class UpstreamExecutionStage
      */
     private function executeTierAttempts(GatewayContext $context, array $routing, int $maxAttempts, mixed $originalEffort, int $pipelineStartedAt): array
     {
+        $isProdLuna = $this->pool->isProdLunaMode();
         $targetModel = $routing['model'];
         if ($routing['tier'] !== 'custom' && $targetModel !== '') {
-            $context->upstreamPayload['model'] = $targetModel;
-            if ($routing['tier'] === 'system1') {
-                // Model nhẹ (System-1 / Luna không thinking) always runs at low reasoning effort
+            $context->upstreamPayload['model'] = $isProdLuna
+                ? (string) config('cloudflare.luna_default_model', 'gpt-6-luna')
+                : $targetModel;
+
+            if ($isProdLuna) {
+                $lunaFastEffort = (string) config('cloudflare.luna_fast_reasoning_effort', 'none');
+                $lunaMainEffort = (string) config('cloudflare.luna_main_reasoning_effort', 'low');
+                $context->upstreamPayload['reasoning_effort'] = $routing['tier'] === 'system1'
+                    ? $lunaFastEffort
+                    : $lunaMainEffort;
+            } elseif ($routing['tier'] === 'system1') {
+                // Model nhẹ (System-1 / 20B) always runs at low reasoning effort
                 $context->upstreamPayload['reasoning_effort'] = 'low';
             } elseif ($originalEffort !== null && $originalEffort !== '') {
                 $context->upstreamPayload['reasoning_effort'] = $originalEffort;
@@ -240,14 +250,20 @@ class UpstreamExecutionStage
                 $promptTok = (int) ($usage['prompt_tokens'] ?? 0);
                 $compTok = (int) ($usage['completion_tokens'] ?? 0);
                 $totalTok = (int) ($usage['total_tokens'] ?? ($promptTok + $compTok));
-                $tierTitle = $routing['tier'] === 'system1'
-                    ? 'Model nhẹ (20B / Luna fast · Ngoài Scope)'
-                    : ($routing['tier'] === 'system2' ? 'Model chính (120B / Luna medium · Trong Scope)' : 'Custom Model');
+                $usedEffort = (string) ($context->upstreamPayload['reasoning_effort'] ?? '');
+                $tierTitle = $key->isLuna()
+                    ? ($routing['tier'] === 'system1'
+                        ? "GPT-6 Luna ({$usedEffort} · Ngoài Scope)"
+                        : "GPT-6 Luna ({$usedEffort} · Trong Scope)")
+                    : ($routing['tier'] === 'system1'
+                        ? 'Model nhẹ (20B / Luna fast · Ngoài Scope)'
+                        : ($routing['tier'] === 'system2' ? 'Model chính (120B / Luna medium · Trong Scope)' : 'Custom Model'));
                 $context->addTrace('F6', 'Tầng 3', 'Định tuyến & Gọi não AI theo Scope', 'executed', $durationMs, $totalTok, 0.0, "{$key->name} · {$keyModel}", "{$tierTitle} · {$promptTok} in + {$compTok} out = {$totalTok} tok", [
                     'tier' => $routing['tier'],
                     'reason' => $routing['reason'],
                     'key_name' => $key->name,
                     'model' => $keyModel,
+                    'reasoning_effort' => $usedEffort !== '' ? $usedEffort : null,
                     'prompt_tokens' => $promptTok,
                     'completion_tokens' => $compTok,
                     'total_tokens' => $totalTok,
@@ -491,25 +507,34 @@ class UpstreamExecutionStage
                     $context->satekCtx,
                 );
 
+                $isProdLuna = $this->pool->isProdLunaMode();
                 $system1Model = (string) config('cloudflare.system1_model', '@cf/openai/gpt-oss-20b');
                 $system2Model = (string) config('cloudflare.default_model', '@cf/openai/gpt-oss-120b');
 
-                if ($routing['tier'] === 'system1') {
+                if ($isProdLuna) {
+                    $repairTargetModel = (string) config('cloudflare.luna_default_model', 'gpt-6-luna');
+                    $repairLabel = 'GPT-6 Luna (none)';
+                    $repairPayload['reasoning_effort'] = (string) config('cloudflare.luna_fast_reasoning_effort', 'none');
+                } elseif ($routing['tier'] === 'system1') {
                     $repairTargetModel = $system2Model;
                     $repairLabel = 'escalated System-2';
+                    $repairPayload['reasoning_effort'] = 'low';
                 } elseif (config('cloudflare.repair_use_system1', true)) {
                     $repairTargetModel = $system1Model;
                     $repairLabel = 'System-1';
+                    $repairPayload['reasoning_effort'] = 'low';
                 } else {
                     $repairTargetModel = $routing['model'];
                     $repairLabel = 'same-tier';
+                    $repairPayload['reasoning_effort'] = 'low';
                 }
 
                 $repairPayload['model'] = $repairTargetModel;
-                $repairPayload['reasoning_effort'] = 'low';
 
                 $repairCandidates = $this->pool->pickCandidates(4, $repairPayload, $repairTargetModel);
-                $repairKey = $repairCandidates->sortByDesc(static fn (PoolKey $k): int => $k->isGroq() ? 1 : 0)->first() ?? $key;
+                $repairKey = $isProdLuna
+                    ? ($repairCandidates->first() ?? $key)
+                    : ($repairCandidates->sortByDesc(static fn (PoolKey $k): int => $k->isGroq() ? 1 : 0)->first() ?? $key);
                 $repairKeyModel = $this->client->resolveModelForKey($repairKey, $repairTargetModel);
                 $repairTimeout = max(6, min($configuredTimeout, $remainingBudget));
 

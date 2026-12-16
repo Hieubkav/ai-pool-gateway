@@ -98,7 +98,10 @@ class SatekQueryNormalizerService
             // Non-fatal cache failure
         }
 
-        $targetModel = (string) config('cloudflare.system1_model', '@cf/openai/gpt-oss-20b');
+        $isProdLuna = $this->pool->isProdLunaMode();
+        $targetModel = $isProdLuna
+            ? (string) config('cloudflare.luna_default_model', 'gpt-6-luna')
+            : (string) config('cloudflare.system1_model', '@cf/openai/gpt-oss-20b');
         $contextParts = [];
         if ($roleHint !== '') {
             $contextParts[] = "Vai trò CSKH: {$roleHint}";
@@ -111,7 +114,9 @@ class SatekQueryNormalizerService
             'model' => $targetModel,
             'temperature' => 0,
             'max_tokens' => 320,
-            'reasoning_effort' => 'low',
+            'reasoning_effort' => $isProdLuna
+                ? (string) config('cloudflare.luna_fast_reasoning_effort', 'none')
+                : 'low',
             'messages' => [
                 [
                     'role' => 'system',
@@ -135,10 +140,12 @@ class SatekQueryNormalizerService
             ];
         }
 
-        // Prefer fast Groq (~250ms) ahead of Cloudflare for ultra-low pre-normalization latency
-        $key = $candidates
-            ->sortByDesc(static fn (PoolKey $k): int => $k->isGroq() ? 1 : 0)
-            ->first();
+        // In Prod mode pick Luna; otherwise prefer fast Groq (~250ms) ahead of Cloudflare for ultra-low latency
+        $key = $isProdLuna
+            ? $candidates->first()
+            : $candidates
+                ->sortByDesc(static fn (PoolKey $k): int => $k->isGroq() ? 1 : 0)
+                ->first();
 
         if (! $key instanceof PoolKey) {
             return [

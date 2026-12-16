@@ -77,9 +77,13 @@
                                 || str_starts_with($keyLabel, 'cache:')
                                 || str_starts_with($keyLabel, 'router:')
                             );
+                            $isLunaLog = str_starts_with(strtoupper($keyLabel), 'LUNA')
+                                || ($log->model && str_contains(strtolower((string) $log->model), 'luna'));
                             $providerTag = $isFastPath
                                 ? '0-TOK'
-                                : ($log->model && ! str_starts_with($log->model, '@cf/') ? 'GROQ' : ($keyLabel !== '' ? 'CF' : ''));
+                                : ($isLunaLog
+                                    ? 'LUNA'
+                                    : ($log->model && ! str_starts_with($log->model, '@cf/') ? 'GROQ' : ($keyLabel !== '' ? 'CF' : '')));
                             $logPayload = [
                                 'id' => $log->id,
                                 'time_vn' => $log->created_at?->timezone('Asia/Ho_Chi_Minh')->format('Y-m-d H:i:s'),

@@ -269,7 +269,7 @@ class CloudflareRerankerService
     {
         try {
             $cfKeys = $this->pool->allKeys()
-                ->filter(fn (PoolKey $key): bool => ! $key->isGroq() && $this->pool->isAvailable($key))
+                ->filter(fn (PoolKey $key): bool => $key->isCloudflare() && $this->pool->isAvailable($key))
                 ->values();
 
             if ($cfKeys->isEmpty()) {

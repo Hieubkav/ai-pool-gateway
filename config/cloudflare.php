@@ -13,6 +13,17 @@ foreach ($rawEnv as $envName => $rawValue) {
         continue;
     }
 
+    if (preg_match('/^(?:LUNA_KEY_|LUNA)(\d+)$/i', $envName)) {
+        $envKeys[$envName] = [
+            'provider' => 'luna',
+            'name' => $envName,
+            'account_id' => 'luna',
+            'api_token' => $trimmed,
+        ];
+
+        continue;
+    }
+
     if (preg_match('/^(?:GROQ_KEY_|GROQ)(\d+)$/i', $envName)) {
         $envKeys[$envName] = [
             'provider' => 'groq',
@@ -67,9 +78,17 @@ return [
 
     'groq_base_url' => env('GROQ_BASE_URL', 'https://api.groq.com/openai/v1'),
 
+    'luna_base_url' => env('LUNA_BASE_URL', 'https://api.openai.com/v1'),
+
     'default_model' => env('CF_AI_DEFAULT_MODEL', '@cf/openai/gpt-oss-120b'),
 
     'groq_default_model' => env('GROQ_DEFAULT_MODEL', 'openai/gpt-oss-120b'),
+
+    'luna_default_model' => env('LUNA_DEFAULT_MODEL', 'gpt-6-luna'),
+
+    'luna_main_reasoning_effort' => env('LUNA_MAIN_REASONING_EFFORT', 'low'),
+
+    'luna_fast_reasoning_effort' => env('LUNA_FAST_REASONING_EFFORT', 'none'),
 
     'system1_model' => env('CF_AI_SYSTEM1_MODEL', '@cf/openai/gpt-oss-20b'),
 
@@ -87,6 +106,8 @@ return [
         'default' => '@cf/openai/gpt-oss-120b',
         'gpt-oss-120b' => '@cf/openai/gpt-oss-120b',
         'gpt-oss-20b' => '@cf/openai/gpt-oss-20b',
+        'gpt-6-luna' => 'gpt-6-luna',
+        'luna' => 'gpt-6-luna',
     ],
 
     'default_reasoning_effort' => env('CF_AI_DEFAULT_REASONING_EFFORT', 'low'),
@@ -106,6 +127,10 @@ return [
     'groq_daily_requests_per_key' => (int) env('GROQ_DAILY_REQUESTS_PER_KEY', 1000),
 
     'groq_daily_tokens_per_key' => (int) env('GROQ_DAILY_TOKENS_PER_KEY', 200000),
+
+    'luna_daily_requests_per_key' => (int) env('LUNA_DAILY_REQUESTS_PER_KEY', 5000),
+
+    'luna_daily_tokens_per_key' => (int) env('LUNA_DAILY_TOKENS_PER_KEY', 1000000),
 
     'groq_max_input_tokens_per_call' => (int) env('GROQ_MAX_INPUT_TOKENS_PER_CALL', 5500),
 

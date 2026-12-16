@@ -1,14 +1,18 @@
 <section class="card">
     <div class="card-head">
         <div>
-            <h2>Danh sách Pool Keys (Cloudflare &amp; Groq)</h2>
+            <h2>Danh sách Pool Keys (Cloudflare, Groq &amp; Luna)</h2>
             <p class="card-sub">
                 @if ($poolUsage['cloudflare_keys'] > 0)
-                    CF: <strong class="num">{{ number_format($poolUsage['neurons_used'], 1) }}</strong> / {{ number_format($poolUsage['neurons_limit']) }} neurons
+                    CF (<strong class="num">{{ $poolUsage['cloudflare_percent'] }}%</strong>): <strong class="num">{{ number_format($poolUsage['neurons_used'], 1) }}</strong> / {{ number_format($poolUsage['neurons_limit']) }} neu
                 @endif
                 @if ($poolUsage['groq_keys'] > 0)
                     @if ($poolUsage['cloudflare_keys'] > 0) · @endif
-                    Groq: <strong class="num">{{ number_format($poolUsage['groq_used']) }}</strong> / {{ number_format($poolUsage['groq_limit']) }} req · <strong class="num">{{ number_format($poolUsage['groq_tokens_used']) }}</strong> / {{ number_format($poolUsage['groq_tokens_limit']) }} tok
+                    Groq (<strong class="num">{{ $poolUsage['groq_percent'] }}%</strong>): <strong class="num">{{ number_format($poolUsage['groq_used']) }}</strong> / {{ number_format($poolUsage['groq_limit']) }} req · <strong class="num">{{ number_format($poolUsage['groq_tokens_used']) }}</strong> / {{ number_format($poolUsage['groq_tokens_limit']) }} tok
+                @endif
+                @if (($poolUsage['luna_keys'] ?? 0) > 0)
+                    @if ($poolUsage['cloudflare_keys'] > 0 || $poolUsage['groq_keys'] > 0) · @endif
+                    Luna (<strong class="num">{{ $poolUsage['luna_percent'] }}%</strong>): <strong class="num">{{ number_format($poolUsage['luna_used']) }}</strong> / {{ number_format($poolUsage['luna_limit']) }} req · <strong class="num">{{ number_format($poolUsage['luna_tokens_used']) }}</strong> / {{ number_format($poolUsage['luna_tokens_limit']) }} tok
                 @endif
             </p>
         </div>
@@ -19,12 +23,14 @@
                     <button type="button" class="seg-btn" data-pool-filter="all" aria-pressed="true" onclick="filterPoolProvider('all')">Tất cả</button>
                     <button type="button" class="seg-btn" data-pool-filter="cloudflare" aria-pressed="false" onclick="filterPoolProvider('cloudflare')">CF ({{ $poolUsage['cloudflare_keys'] }})</button>
                     <button type="button" class="seg-btn" data-pool-filter="groq" aria-pressed="false" onclick="filterPoolProvider('groq')">Groq ({{ $poolUsage['groq_keys'] }})</button>
+                    <button type="button" class="seg-btn" data-pool-filter="luna" aria-pressed="false" onclick="filterPoolProvider('luna')">Luna ({{ $poolUsage['luna_keys'] ?? 0 }})</button>
                 </div>
             @endif
 
             <form method="POST" action="{{ route('admin.pool.strategy') }}" style="margin:0;">
                 @csrf
                 <select name="strategy" class="input-well" style="width:auto;padding:6px 10px;font-size:12px;" onchange="this.form.submit()" aria-label="Chiến lược chia tải pool">
+                    <option value="prod" @selected($poolStrategy === 'prod')>Prod (Luna + CF Reranker)</option>
                     <option value="smart_balance" @selected($poolStrategy === 'smart_balance')>Smart Balance</option>
                     <option value="groq_first" @selected($poolStrategy === 'groq_first')>Groq First</option>
                     <option value="cloudflare_first" @selected($poolStrategy === 'cloudflare_first')>Cloudflare First</option>
@@ -45,7 +51,7 @@
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
             </div>
             <h3>Chưa có key trong .env</h3>
-            <p>Thêm <code class="inline-code">KEY1=ACCOUNT_ID|API_TOKEN</code> hoặc <code class="inline-code">GROQ1=gsk_...</code> vào file <code class="inline-code">.env</code> để kích hoạt pool.</p>
+            <p>Thêm <code class="inline-code">KEY1=ACCOUNT_ID|API_TOKEN</code>, <code class="inline-code">GROQ1=gsk_...</code> hoặc <code class="inline-code">LUNA1=sk-...</code> vào file <code class="inline-code">.env</code> để kích hoạt pool.</p>
         </div>
     @else
         <div class="table-wrap">
@@ -64,10 +70,10 @@
                             <td>
                                 <div class="cell-title">
                                     <span>{{ $k['name'] }}</span>
-                                    <span class="pill {{ $k['provider'] === 'groq' ? 'pill-groq' : 'pill-cf' }}">{{ $k['provider_label'] }}</span>
+                                    <span class="pill {{ $k['provider'] === 'luna' ? 'pill-luna' : ($k['provider'] === 'groq' ? 'pill-groq' : 'pill-cf') }}">{{ $k['provider_label'] }}</span>
                                 </div>
                                 <div class="cell-meta mono">
-                                    @if ($k['provider'] === 'groq')
+                                    @if (in_array($k['provider'], ['groq', 'luna'], true))
                                         {{ $k['token_masked'] }}
                                     @else
                                         {{ $k['account_id_masked'] }} · {{ $k['token_masked'] }}
@@ -101,7 +107,7 @@
                                         style="width: {{ max(0, min(100, $k['usage_percent'])) }}%"
                                     ></div>
                                 </div>
-                                @if ($k['provider'] === 'groq')
+                                @if (in_array($k['provider'], ['groq', 'luna'], true))
                                     <div class="cell-meta num">{{ number_format($k['tokens_used']) }} / {{ number_format($k['tokens_limit']) }} tok</div>
                                 @endif
                             </td>

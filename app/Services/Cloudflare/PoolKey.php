@@ -18,9 +18,23 @@ readonly class PoolKey
         return $this->provider === 'groq';
     }
 
+    public function isLuna(): bool
+    {
+        return $this->provider === 'luna';
+    }
+
+    public function isCloudflare(): bool
+    {
+        return $this->provider === 'cloudflare';
+    }
+
     public function providerLabel(): string
     {
-        return $this->isGroq() ? 'GROQ' : 'CLOUDFLARE';
+        return match ($this->provider) {
+            'luna' => 'LUNA',
+            'groq' => 'GROQ',
+            default => 'CLOUDFLARE',
+        };
     }
 
     public function fingerprint(): string
@@ -30,6 +44,10 @@ readonly class PoolKey
 
     public function maskedAccountId(): string
     {
+        if ($this->isLuna()) {
+            return 'openai-luna';
+        }
+
         if ($this->isGroq()) {
             return 'groq-api';
         }

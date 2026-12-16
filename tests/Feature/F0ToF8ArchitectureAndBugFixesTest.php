@@ -953,4 +953,196 @@ SYS;
         $decoded = json_decode((string) $processedBody['choices'][0]['message']['content'], true);
         $this->assertNull($decoded['phone'], 'Company hotline must NEVER be echoed back in JSON phone.');
     }
+
+    public function test_prod_luna_mode_uses_luna_low_and_none_with_cf_reranker_zero_groq_and_reports_per_provider_percentages(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.env_keys' => [
+                ['provider' => 'cloudflare', 'name' => 'KEY1', 'account_id' => '99999999999999999999999999999999', 'api_token' => 'cf_prod_test'],
+                ['provider' => 'groq', 'name' => 'GROQ1', 'account_id' => 'groq', 'api_token' => 'gsk_prod_test'],
+                ['provider' => 'luna', 'name' => 'LUNA1', 'account_id' => 'luna', 'api_token' => 'sk-proj-test-luna-key-123456'],
+            ],
+            'cloudflare.pool_strategy' => 'prod',
+            'cloudflare.luna_base_url' => 'https://api.openai.com/v1',
+            'cloudflare.luna_default_model' => 'gpt-6-luna',
+            'cloudflare.luna_main_reasoning_effort' => 'low',
+            'cloudflare.luna_fast_reasoning_effort' => 'none',
+            'cloudflare.luna_daily_requests_per_key' => 5000,
+            'cloudflare.luna_daily_tokens_per_key' => 1000000,
+            'cloudflare.scope_routing_enabled' => true,
+            'cloudflare.query_normalizer_enabled' => true,
+            'cloudflare.faq_cache_enabled' => false,
+        ]);
+
+        $recorded = [];
+        Http::fake(function (Request $request) use (&$recorded) {
+            $url = $request->url();
+            $data = $request->data();
+            $recorded[] = [
+                'url' => $url,
+                'model' => $data['model'] ?? null,
+                'reasoning_effort' => $data['reasoning_effort'] ?? null,
+                'has_max_tokens' => array_key_exists('max_tokens', $data),
+                'has_max_completion_tokens' => array_key_exists('max_completion_tokens', $data),
+                'has_temperature' => array_key_exists('temperature', $data),
+            ];
+
+            if (str_contains($url, 'api.groq.com')) {
+                $this->fail('Prod mode must NEVER call Groq API!');
+            }
+
+            if (str_contains($url, '/ai/run/@cf/baai/bge-reranker-base')) {
+                $query = (string) ($data['query'] ?? '');
+                $isInScope = str_contains(mb_strtolower($query, 'UTF-8'), 'niềng')
+                    || str_contains(mb_strtolower($query, 'UTF-8'), 'dịch vụ');
+
+                return Http::response([
+                    'result' => [
+                        'response' => [
+                            ['id' => 0, 'score' => $isInScope ? 0.88 : 0.01],
+                        ],
+                    ],
+                    'success' => true,
+                ], 200);
+            }
+
+            if (str_contains($url, 'api.openai.com/v1/chat/completions')) {
+                // F3 normalizer call (plain text, no response_format)
+                if (! isset($data['response_format'])) {
+                    return Http::response([
+                        'id' => 'chatcmpl-luna-norm',
+                        'object' => 'chat.completion',
+                        'created' => time(),
+                        'model' => 'gpt-6-luna',
+                        'choices' => [[
+                            'index' => 0,
+                            'message' => ['role' => 'assistant', 'content' => 'Giá niềng răng mắc cài sứ bao nhiêu?'],
+                            'finish_reason' => 'stop',
+                        ]],
+                        'usage' => ['prompt_tokens' => 110, 'completion_tokens' => 15, 'total_tokens' => 125],
+                    ], 200);
+                }
+
+                $effort = (string) ($data['reasoning_effort'] ?? '');
+                $reply = $effort === 'none'
+                    ? 'Dạ con voi nặng hơn con thỏ rất nhiều ạ! Ngoài ra nếu anh/chị cần tư vấn dịch vụ nha khoa, em luôn sẵn sàng hỗ trợ ạ.'
+                    : 'Dạ gói niềng răng mắc cài sứ tại Nha khoa Tâm An có giá 28.000.000đ trọn gói ạ.';
+
+                return Http::response([
+                    'id' => 'chatcmpl-luna-chat',
+                    'object' => 'chat.completion',
+                    'created' => time(),
+                    'model' => 'gpt-6-luna',
+                    'choices' => [[
+                        'index' => 0,
+                        'message' => [
+                            'role' => 'assistant',
+                            'content' => json_encode([
+                                'name' => null,
+                                'phone' => null,
+                                'summary' => $effort === 'none' ? 'Khách hỏi kiến thức phổ thông.' : 'Khách hỏi giá niềng răng.',
+                                'reply' => $reply,
+                            ], JSON_UNESCAPED_UNICODE),
+                        ],
+                        'finish_reason' => 'stop',
+                    ]],
+                    'usage' => ['prompt_tokens' => 500, 'completion_tokens' => 60, 'total_tokens' => 560],
+                ], 200);
+            }
+
+            $this->fail('Unexpected upstream URL in prod mode: '.$url);
+        });
+
+        // 1. Typo + In-Scope query: F3 Luna(none) + F4 CF Reranker + F6a Luna(low), even when caller passes reasoning_effort=medium & temperature=0.3!
+        $inScopeRes = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'temperature' => 0.3,
+            'reasoning_effort' => 'medium',
+            'max_tokens' => 1200,
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildDentalPrompt()],
+                ['role' => 'user', 'content' => 'gia nieng rang mac cai su bnhiu'],
+            ],
+        ])->assertOk()->assertHeader('X-CF-Pool-Key', 'LUNA1');
+
+        $inScopeJson = json_decode((string) $inScopeRes->json('choices.0.message.content'), true);
+        $this->assertStringContainsString('28.000.000đ', (string) ($inScopeJson['reply'] ?? ''));
+
+        // 2. Out-of-Scope query: F4 CF Reranker + F6b Luna(none)
+        $outScopeRes = $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'temperature' => 0.3,
+            'reasoning_effort' => 'medium',
+            'max_tokens' => 1200,
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildDentalPrompt()],
+                ['role' => 'user', 'content' => 'Con voi với con thỏ con nào nặng hơn?'],
+            ],
+        ])->assertOk()->assertHeader('X-CF-Pool-Key', 'LUNA1');
+
+        $outScopeJson = json_decode((string) $outScopeRes->json('choices.0.message.content'), true);
+        $this->assertStringContainsString('voi', mb_strtolower((string) ($outScopeJson['reply'] ?? ''), 'UTF-8'));
+
+        $lunaCalls = array_values(array_filter($recorded, static fn (array $r): bool => str_contains($r['url'], 'api.openai.com')));
+        $cfRerankCalls = array_values(array_filter($recorded, static fn (array $r): bool => str_contains($r['url'], 'bge-reranker-base')));
+        $groqCalls = array_values(array_filter($recorded, static fn (array $r): bool => str_contains($r['url'], 'api.groq.com')));
+
+        $this->assertCount(0, $groqCalls, 'Prod mode must make ZERO Groq calls.');
+        $this->assertGreaterThanOrEqual(2, count($cfRerankCalls), 'F4 Reranker must run on Cloudflare.');
+        $this->assertCount(3, $lunaCalls, 'Expected 3 Luna calls: F3 normalizer (none), F6a In-Scope (low), F6b Out-of-Scope (none).');
+
+        // Verify F3 normalizer -> Luna none, max_completion_tokens
+        $this->assertSame('gpt-6-luna', $lunaCalls[0]['model']);
+        $this->assertSame('none', $lunaCalls[0]['reasoning_effort']);
+        $this->assertFalse($lunaCalls[0]['has_max_tokens']);
+        $this->assertTrue($lunaCalls[0]['has_max_completion_tokens']);
+
+        // Verify F6a In-Scope -> Luna low (overrides FE medium!), NO temperature, max_completion_tokens
+        $this->assertSame('gpt-6-luna', $lunaCalls[1]['model']);
+        $this->assertSame('low', $lunaCalls[1]['reasoning_effort']);
+        $this->assertFalse($lunaCalls[1]['has_max_tokens']);
+        $this->assertTrue($lunaCalls[1]['has_max_completion_tokens']);
+        $this->assertFalse($lunaCalls[1]['has_temperature'], 'OpenAI rejects non-default temperature when reasoning_effort != none.');
+
+        // Verify F6b Out-of-Scope -> Luna none, max_completion_tokens
+        $this->assertSame('gpt-6-luna', $lunaCalls[2]['model']);
+        $this->assertSame('none', $lunaCalls[2]['reasoning_effort']);
+        $this->assertFalse($lunaCalls[2]['has_max_tokens']);
+        $this->assertTrue($lunaCalls[2]['has_max_completion_tokens']);
+
+        // 3. Verify free strategy (groq_first) NEVER selects Luna keys!
+        $pool = app(\App\Services\Cloudflare\CfKeyPoolService::class);
+        $pool->setStrategy('groq_first');
+        $freeCandidates = $pool->pickCandidates(5, ['messages' => [['role' => 'user', 'content' => 'hi']]]);
+        $this->assertTrue($freeCandidates->every(static fn (\App\Services\Cloudflare\PoolKey $k): bool => ! $k->isLuna()), 'Free mode must never pick paid Luna keys.');
+        $pool->setStrategy('prod');
+
+        // 4. Verify per-provider quota percentages in poolUsageSummary() and Admin Dashboard UI
+        $summary = $pool->poolUsageSummary();
+        $this->assertSame('prod', $summary['strategy']);
+        $this->assertSame(1, $summary['cloudflare_keys']);
+        $this->assertSame(1, $summary['groq_keys']);
+        $this->assertSame(1, $summary['luna_keys']);
+        $this->assertSame(3, $summary['luna_used']);
+        $this->assertSame(1245, $summary['luna_tokens_used']);
+        $this->assertArrayHasKey('cloudflare_percent', $summary);
+        $this->assertArrayHasKey('groq_percent', $summary);
+        $this->assertArrayHasKey('luna_percent', $summary);
+        $this->assertGreaterThan(0.0, $summary['luna_percent']);
+
+        // Verify Admin Dashboard renders Prod option + separate % widgets for CF, Groq, and Luna
+        $this->withSession(['admin_authenticated' => true, 'admin_email' => 'admin@admin.com'])
+            ->get('/admin?tab=pool')
+            ->assertOk()
+            ->assertSee('Prod (Luna + CF Reranker)')
+            ->assertSee('Luna (1)')
+            ->assertSee('id="sq-luna-pct"', false)
+            ->assertSee('id="sq-groq-pct"', false)
+            ->assertSee('id="sq-cf-pct"', false)
+            ->assertSee('LUNA1');
+    }
 }

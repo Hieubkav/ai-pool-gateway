@@ -19,7 +19,7 @@ class CloudflareAiClient
             return ['model' => '', 'effort' => null];
         }
 
-        if (preg_match('/^(.+):(low|medium|high)$/i', $raw, $matches)) {
+        if (preg_match('/^(.+):(none|low|medium|high)$/i', $raw, $matches)) {
             return [
                 'model' => trim($matches[1]),
                 'effort' => strtolower($matches[2]),
@@ -45,11 +45,23 @@ class CloudflareAiClient
     }
 
     /**
-     * Resolve model ID specifically for the selected provider (Cloudflare vs Groq).
+     * Resolve model ID specifically for the selected provider (Cloudflare vs Groq vs OpenAI Luna).
      */
     public function resolveModelForKey(PoolKey $key, ?string $requestedModel): string
     {
         $cfResolved = $this->resolveModel($requestedModel);
+
+        if ($key->isLuna()) {
+            if (in_array($cfResolved, ['default', 'luna', 'gpt-6-luna', '@cf/openai/gpt-oss-120b', '@cf/openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'gpt-oss-120b', 'gpt-oss-20b'], true)) {
+                return (string) config('cloudflare.luna_default_model', 'gpt-6-luna');
+            }
+
+            if (str_starts_with($cfResolved, '@cf/')) {
+                return (string) config('cloudflare.luna_default_model', 'gpt-6-luna');
+            }
+
+            return $cfResolved;
+        }
 
         if (! $key->isGroq()) {
             if ($cfResolved === 'openai/gpt-oss-120b') {
@@ -84,7 +96,10 @@ class CloudflareAiClient
      */
     public function chatCompletions(PoolKey $key, array $inputPayload, ?int $timeoutSeconds = null): Response
     {
-        if ($key->isGroq()) {
+        if ($key->isLuna()) {
+            $baseUrl = rtrim((string) config('cloudflare.luna_base_url', 'https://api.openai.com/v1'), '/');
+            $url = "{$baseUrl}/chat/completions";
+        } elseif ($key->isGroq()) {
             $baseUrl = rtrim((string) config('cloudflare.groq_base_url', 'https://api.groq.com/openai/v1'), '/');
             $url = "{$baseUrl}/chat/completions";
         } else {
@@ -116,6 +131,25 @@ class CloudflareAiClient
         $errorCode = $this->extractErrorCode($json, $status);
         $message = $this->extractErrorMessage($json, $rawBody, $status);
         $haystack = strtolower($errorCode.' '.$message.' '.$rawBody);
+
+        if ($provider === 'luna') {
+            $retryAfter = (int) ($response->header('retry-after') ?: 0);
+
+            if ($status === 429) {
+                $isQuotaExhausted = $errorCode === 'insufficient_quota'
+                    || str_contains($haystack, 'insufficient_quota')
+                    || str_contains($haystack, 'exceeded your current quota')
+                    || str_contains($haystack, 'billing');
+
+                return [
+                    'category' => $isQuotaExhausted ? 'exhausted' : 'rate_limited',
+                    'code' => $errorCode ?: '429',
+                    'message' => $message,
+                    'retryable' => true,
+                    'retry_after' => $retryAfter > 0 ? $retryAfter : null,
+                ];
+            }
+        }
 
         if ($provider === 'groq') {
             $retryAfter = (int) ($response->header('retry-after') ?: 0);
@@ -257,13 +291,30 @@ class CloudflareAiClient
 
         $defaultMaxTokens = (int) config('cloudflare.default_max_tokens', 2048);
         $maxTokens = $input['max_tokens'] ?? $input['max_completion_tokens'] ?? ($defaultMaxTokens > 0 ? $defaultMaxTokens : null);
-        if ($maxTokens !== null) {
-            $payload['max_tokens'] = (int) $maxTokens;
-        }
 
-        $effort = $input['reasoning_effort'] ?? $modelEffort ?? config('cloudflare.default_reasoning_effort');
-        if ($effort !== null && $effort !== '' && str_contains($model, 'gpt-oss')) {
-            $payload['reasoning_effort'] = $effort;
+        if ($key->isLuna()) {
+            if ($maxTokens !== null) {
+                $payload['max_completion_tokens'] = (int) $maxTokens;
+            }
+
+            $effort = $input['reasoning_effort'] ?? $modelEffort ?? config('cloudflare.luna_main_reasoning_effort', 'low');
+            if ($effort !== null && $effort !== '') {
+                $payload['reasoning_effort'] = strtolower((string) $effort);
+            }
+
+            // OpenAI gpt-6-luna rejects non-default temperature/sampling params whenever reasoning_effort != 'none'
+            if (($payload['reasoning_effort'] ?? 'low') !== 'none') {
+                unset($payload['temperature'], $payload['top_p'], $payload['presence_penalty'], $payload['frequency_penalty']);
+            }
+        } else {
+            if ($maxTokens !== null) {
+                $payload['max_tokens'] = (int) $maxTokens;
+            }
+
+            $effort = $input['reasoning_effort'] ?? $modelEffort ?? config('cloudflare.default_reasoning_effort');
+            if ($effort !== null && $effort !== '' && str_contains($model, 'gpt-oss')) {
+                $payload['reasoning_effort'] = $effort;
+            }
         }
 
         return $payload;
