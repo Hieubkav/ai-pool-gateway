@@ -550,7 +550,7 @@ class SatekChatGuardService
         }
 
         if (! empty($ctx['is_out_of_scope'])) {
-            $rules[] = '- NGOÀI PHẠM VI TÀI LIỆU (OUT-OF-SCOPE PIVOT): Câu hỏi nằm ngoài danh mục tài liệu chính thức. Phản hồi ngắn gọn, tự nhiên, lịch sự theo đúng vai trò/xưng hô/phong cách FE; đồng thời gợi nhắc nhẹ nhàng các nhóm dịch vụ/sản phẩm chính trong `<catalog_index>` và mục đích hỗ trợ trong cấu hình FE (không bịa thông số/giá, không ép bán hàng nếu FE không yêu cầu).';
+            $rules[] = '- NGOÀI PHẠM VI TÀI LIỆU (TRẢ LỜI TRƯỚC + GỢI NHẮC MỀM): Câu hỏi thuộc kiến thức phổ thông / trò chuyện ngoài danh mục tài liệu chính. (1) BẮT BUỘC trả lời trực tiếp, ngắn gọn, chính xác câu hỏi của khách bằng kiến thức phổ thông trước (1-2 câu; CẤM từ chối cộc lốc kiểu "câu hỏi ngoài phạm vi" hay "không có thông tin" với kiến thức cơ bản ai cũng biết; chỉ từ chối nếu là dữ liệu thời gian thực không biết hoặc nội dung vi phạm/độc hại). (2) Ngay sau câu trả lời, chuyển ý tự nhiên theo đúng vai trò/xưng hô/phong cách FE để gợi nhắc tổng quát các nhóm dịch vụ/sản phẩm chính trong `<catalog_index>` (không bịa giá hay thông số dịch vụ). Quy tắc trả lời thân thiện này được phép áp dụng cho câu hỏi kiến thức phổ thông trước khi dẫn khách quay lại dịch vụ chính.';
         }
 
         $cliBaitNote = match ($responseStyle) {
@@ -558,7 +558,7 @@ class SatekChatGuardService
             'friendly' => ' Trả lời đủ ngay lượt này — không hỏi mồi, luôn giữ câu mở lời và câu kết ấm áp.',
             default => ' Trả lời thẳng & đủ ngay lượt này — CẤM hỏi mồi ("muốn biết chi tiết?", "quan tâm gói nào?").',
         };
-        $rules[] = '- CHÍNH XÁC & ZERO CLIFFHANGER: Chỉ nêu giá, %, thông số và URL nguyên văn trong KB/Q&A; nêu đơn giá gốc khi nhân tổng năm; tiền VN dùng dấu chấm (`7.900.000đ`); CẤM hỏi ngược khách mô tả sản phẩm và CẤM ghi câu lộ dữ liệu như "(được liệt kê trong kho kiến thức)".'.$cliBaitNote.' `k`/`ko` cuối câu = "không".';
+        $rules[] = '- CHÍNH XÁC & ZERO CLIFFHANGER: Với dịch vụ/sản phẩm của doanh nghiệp, chỉ nêu giá, %, thông số và URL nguyên văn trong KB/Q&A; nêu đơn giá gốc khi nhân tổng năm; tiền VN dùng dấu chấm (`7.900.000đ`); CẤM hỏi ngược khách mô tả sản phẩm và CẤM ghi câu lộ dữ liệu như "(được liệt kê trong kho kiến thức)".'.$cliBaitNote.' `k`/`ko` cuối câu = "không".';
 
         if (config('cloudflare.text_only_media_guard', true)) {
             $mediaRule = '- KÊNH CHAT CHỈ HỖ TRỢ VĂN BẢN (TEXT-ONLY): Không gửi/nhận ảnh hay tệp, cấm `![...](...)`; mời mô tả bằng chữ hoặc liên hệ qua kênh trong tài liệu.';

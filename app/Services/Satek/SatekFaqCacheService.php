@@ -55,14 +55,18 @@ class SatekFaqCacheService
         if (! empty($ctx['has_media'])
             || ! empty($ctx['extracted_phone'])
             || ! empty($ctx['extracted_name'])
-            || ! empty($ctx['is_prompt_injection'])
-            || ! empty($ctx['is_out_of_scope'])) {
+            || ! empty($ctx['is_prompt_injection'])) {
             return false;
         }
 
         $question = trim((string) ($ctx['normalized_user_message'] ?? $ctx['latest_user_message'] ?? ''));
         $len = mb_strlen($question, 'UTF-8');
         if ($len < 10 || $len > 220) {
+            return false;
+        }
+
+        // Never cache ephemeral real-time queries (weather, current time, live gold/stock/lottery prices)
+        if (preg_match('/(?:thời\s+tiết|trời\s+(?:có\s+)?(?:nắng|mưa|lạnh|nóng)|mấy\s+giờ\s+rồi|hôm\s+nay\s+(?:là\s+thứ|ngày\s+mấy|có\s+mưa|có\s+nắng)|giá\s+vàng\s+hôm\s+nay|tỷ\s+giá\s+hôm\s+nay|kết\s+quả\s+xổ\s+số|current\s+weather|what\s+time\s+is\s+it|weather\s+today)/ui', $question)) {
             return false;
         }
 

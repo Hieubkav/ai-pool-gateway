@@ -320,7 +320,7 @@ EOT;
 
                 foreach ($contexts as $idx => $c) {
                     $txt = mb_strtolower((string) ($c['text'] ?? ''), 'UTF-8');
-                    if (str_contains($query, 'nấu phở')) {
+                    if (str_contains($query, 'nấu phở') || str_contains($query, 'trời có nắng')) {
                         // Out-of-scope query scores < 0.35 on every file & Q&A
                         $scores[] = ['id' => $idx, 'score' => 0.07];
                     } elseif (str_contains($query, 'lắp răng giả') && str_contains($txt, 'trồng răng implant')) {
@@ -362,7 +362,8 @@ EOT;
             ], 200);
         });
 
-        // 1. Out-of-Scope query -> F6b routes to Model nhẹ (20B) with Lite Context (0 bge-m3 embeddings, NOT cached in FAQ DB!)
+        // 1. Timeless helpful Out-of-Scope query -> F6b routes to Model nhẹ (20B) with Lite Context (0 bge-m3 embeddings)
+        //    AND caches the clean general-knowledge answer in F8 so repeat asks hit F2 at 0ms!
         $this->postJson('/api/v1/chat/completions', [
             'model' => 'default',
             'response_format' => $this->satekFormat(),
@@ -374,9 +375,32 @@ EOT;
 
         $this->assertSame(['openai/gpt-oss-20b'], $chatModels);
         $this->assertSame(0, $embedCalls, 'Out-of-Scope Lite Context must skip bge-m3 embedding completely.');
-        $this->assertSame(0, AiFaqCache::query()->count(), 'Out-of-Scope replies must NEVER be saved in FAQ Cache.');
+        $this->assertSame(1, AiFaqCache::query()->count(), 'Clean timeless Out-of-Scope 20B replies should be cached in F8.');
         $this->assertStringContainsString('<catalog_index>', $capturedSystemPrompts[0]);
-        $this->assertStringContainsString('NGOÀI PHẠM VI TÀI LIỆU', $capturedSystemPrompts[0]);
+        $this->assertStringContainsString('TRẢ LỜI TRƯỚC + GỢI NHẮC MỀM', $capturedSystemPrompts[0]);
+
+        // 1b. Repeating the same timeless Out-of-Scope question hits F2 Exact Cache (0ms, 0 LLM calls!)
+        $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $sys],
+                ['role' => 'user', 'content' => 'Hướng dẫn tôi cách nấu phở bò ngon chuẩn vị Hà Nội'],
+            ],
+        ])->assertOk()->assertHeader('X-CF-Pool-Key', 'cache:faq');
+        $this->assertCount(1, $chatModels, 'Repeated Out-of-Scope question must hit F2 cache with 0 LLM calls.');
+
+        // 1c. Real-time/ephemeral Out-of-Scope query (weather today) routes to 20B but is NEVER cached
+        $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $sys],
+                ['role' => 'user', 'content' => 'Hôm nay trời có nắng không bạn ơi?'],
+            ],
+        ])->assertOk();
+        $this->assertSame(['openai/gpt-oss-20b', 'openai/gpt-oss-20b'], $chatModels);
+        $this->assertSame(1, AiFaqCache::query()->count(), 'Ephemeral real-time weather query must NOT be cached.');
 
         // 2. In-Scope query -> F6a routes to Model chính (120B) with Full Context (includes Top Q&A!) and stores FAQ Cache
         $this->postJson('/api/v1/chat/completions', [
@@ -388,10 +412,10 @@ EOT;
             ],
         ])->assertOk();
 
-        $this->assertSame(['openai/gpt-oss-20b', 'openai/gpt-oss-120b'], $chatModels);
+        $this->assertSame(['openai/gpt-oss-20b', 'openai/gpt-oss-20b', 'openai/gpt-oss-120b'], $chatModels);
         $this->assertGreaterThan(0, $embedCalls);
-        $this->assertStringContainsString('<qna_list>', $capturedSystemPrompts[1]);
-        $this->assertSame(1, AiFaqCache::query()->count());
+        $this->assertStringContainsString('<qna_list>', $capturedSystemPrompts[2]);
+        $this->assertSame(2, AiFaqCache::query()->count());
 
         // 3. Paraphrase with 0% lexical overlap hits F4 Unified 1-Call Batch Reranker Semantic Cache (0 LLM calls!)
         $reranksBefore = $rerankCalls;
@@ -405,7 +429,7 @@ EOT;
         ])->assertOk()->assertHeader('X-CF-Pool-Key', 'cache:faq_semantic');
 
         $this->assertSame($reranksBefore + 1, $rerankCalls, 'F4 must resolve Q&A + Semantic Cache + Files in 1 single batch reranker call.');
-        $this->assertCount(2, $chatModels, 'Semantic Cache hit must consume 0 LLM calls.');
+        $this->assertCount(3, $chatModels, 'Semantic Cache hit must consume 0 LLM calls.');
         $decodedSem = json_decode((string) $resSem->json('choices.0.message.content'), true);
         $this->assertStringContainsString('14.000.000đ/trụ', (string) ($decodedSem['reply'] ?? ''));
     }
@@ -865,5 +889,14 @@ SYS;
         $lastLog = CfRequestLog::query()->latest('id')->firstOrFail();
         $this->assertIsArray($lastLog->pipeline_trace);
         $this->assertSame('system2', $lastLog->pipeline_trace['steps'][6]['details']['tier'] ?? null);
+
+        // Verify formal_peer pronoun hygiene catches "mình rất sẵn lòng" -> "tôi rất sẵn lòng"
+        $styleProc = app(\App\Services\Satek\ReplyPostProcessors\StyleAndRegisterProcessor::class);
+        $cleaned = $styleProc->process(
+            'Con voi nặng hơn con thỏ rất nhiều. Nếu bạn cần tư vấn thêm, mình rất sẵn lòng hỗ trợ!',
+            ['language' => 'vi', 'parsed' => ['pronoun_register' => 'formal_peer', 'response_style' => 'friendly']]
+        );
+        $this->assertStringContainsString('tôi rất sẵn lòng hỗ trợ', $cleaned);
+        $this->assertStringNotContainsString('mình rất', $cleaned);
     }
 }

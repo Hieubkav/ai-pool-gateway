@@ -380,7 +380,7 @@ class SatekCloudRagService
         if (str_contains($newSystemPrompt, '<qna_list>')) {
             $newSystemPrompt = preg_replace(
                 '/<qna_list>.*?<\/qna_list>/su',
-                "<qna_list>\n(Câu hỏi ngoài phạm vi Q&A)\n</qna_list>",
+                "<qna_list>\n(Không có mục Q&A liên quan — trả lời ngắn gọn bằng kiến thức phổ thông trước rồi gợi nhắc tổng quát danh mục dịch vụ)\n</qna_list>",
                 $newSystemPrompt,
                 1
             ) ?? $newSystemPrompt;

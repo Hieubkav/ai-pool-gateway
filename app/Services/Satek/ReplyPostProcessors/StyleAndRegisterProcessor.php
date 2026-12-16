@@ -44,8 +44,8 @@ class StyleAndRegisterProcessor implements ReplyPostProcessorInterface
             }
 
             $candidate = (string) preg_replace('/\bbên\s+(?:em|mình)\b/ui', 'chúng tôi', $candidate);
-            $candidate = (string) preg_replace('/\b(?:em|mình)\s+(xin|sẽ|đã|có\s+thể|hỗ\s+trợ|gửi|tư\s+vấn|ghi\s+nhận|không\s+thể)\b/ui', $botReplacement.' $1', $candidate);
-            $candidate = (string) preg_replace('/(^|[.!?]\s+)Mình\s+(xin|sẽ|đã|có\s+thể|hỗ\s+trợ|gửi|tư\s+vấn|ghi\s+nhận|không\s+thể)\b/u', '$1'.$botReplacementCap.' $2', $candidate);
+            $candidate = (string) preg_replace('/\b(?:em|mình)\s+(xin|sẽ|đã|có\s+thể|hỗ\s+trợ|gửi|tư\s+vấn|ghi\s+nhận|không\s+thể|rất|luôn|cũng|vẫn|đang|muốn|sẵn\s+lòng|sẵn\s+sàng)\b/ui', $botReplacement.' $1', $candidate);
+            $candidate = (string) preg_replace('/(^|[.!?]\s+)Mình\s+(xin|sẽ|đã|có\s+thể|hỗ\s+trợ|gửi|tư\s+vấn|ghi\s+nhận|không\s+thể|rất|luôn|cũng|vẫn|đang|muốn|sẵn\s+lòng|sẵn\s+sàng)\b/u', '$1'.$botReplacementCap.' $2', $candidate);
             $candidate = (string) preg_replace('/\b(cho|với|liên\s+hệ|nhắn|gửi|báo|hỏi)\s+(?:em|mình)\b/ui', '$1 '.$botReplacement, $candidate);
             if ($register === 'formal_peer') {
                 $candidate = (string) preg_replace('/\b(Nếu|Khi)\s+(?:anh\/chị|anh\s+chị|anh|chị)\s+(muốn|cần|có|đang|quan\s+tâm)\b/ui', '$1 bạn $2', $candidate);

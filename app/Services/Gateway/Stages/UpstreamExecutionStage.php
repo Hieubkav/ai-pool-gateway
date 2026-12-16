@@ -446,7 +446,8 @@ class UpstreamExecutionStage
         $f7Start = hrtime(true);
         $repairTokensUsed = 0;
         $auditNote = null;
-        $safeToCache = empty($context->satekCtx['is_out_of_scope']);
+        // Cache clean reusable replies (including helpful timeless Out-of-Scope 20B answers; refusals & real-time queries are filtered in SatekFaqCacheService)
+        $safeToCache = true;
 
         $halEnabled = $this->hallucinationGuard->isEnabled();
         $halAudit = $halEnabled
@@ -602,7 +603,7 @@ class UpstreamExecutionStage
 
         $context->addTrace('F8', 'Tầng 3', 'Chạy ngầm defer() sau HTTP 200 (0 Worker · 0 Cron)', 'deferred', 0, 0, 0.0, 'Laravel defer()', $safeToCache
             ? 'Ghi Log · Lưu FAQ Cache sạch (+Alias 24h) · Lock 6h dọn DB <= 2.000 dòng/bảng'
-            : 'Ghi Log · Không lưu Cache (Ngoài Scope / Từ chối) · Lock 6h dọn DB <= 2.000 dòng/bảng', [
+            : 'Ghi Log · Không lưu Cache (Đã chặn/Từ chối) · Lock 6h dọn DB <= 2.000 dòng/bảng', [
                 'cache_scheduled' => $safeToCache,
                 'maintenance_lock' => '6h (max 2,000 rows/table)',
             ]);
