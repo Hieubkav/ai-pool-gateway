@@ -573,6 +573,9 @@ EOT;
 
         $capturedPrompts = [];
         Http::fake(function (Request $request) use (&$capturedPrompts) {
+            if (str_contains($request->url(), '/ai/run/@cf/baai/bge-reranker-base')) {
+                return Http::response(['result' => ['response' => [['id' => 0, 'score' => 0.12], ['id' => 1, 'score' => 0.10], ['id' => 2, 'score' => 0.15]]], 'success' => true], 200);
+            }
             $capturedPrompts[] = (string) ($request->data()['messages'][0]['content'] ?? '');
 
             return Http::response([

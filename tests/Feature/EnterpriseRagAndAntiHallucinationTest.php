@@ -219,7 +219,8 @@ EOT;
         ], JSON_UNESCAPED_UNICODE);
 
         Http::fake([
-            '*' => Http::sequence()
+            '*/ai/run/@cf/baai/bge-reranker-base' => Http::response(['result' => ['response' => [['id' => 0, 'score' => 0.85]]], 'success' => true], 200),
+            '*/chat/completions' => Http::sequence()
                 ->push([
                     'id' => 'chatcmpl-bad',
                     'object' => 'chat.completion',

@@ -36,6 +36,7 @@ class ChatCompletionRequest extends FormRequest
             'response_format' => ['nullable', 'array'],
             'tools' => ['nullable', 'array'],
             'tool_choice' => ['nullable'],
+            'user' => ['nullable', 'string', 'max:128'],
         ];
     }
 

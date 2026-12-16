@@ -13,9 +13,16 @@ use App\Services\Satek\SatekFaqCacheService;
 use App\Services\Satek\SatekHallucinationGuardService;
 use App\Services\Satek\SatekOutputQualityGuardService;
 use Illuminate\Http\Client\ConnectionException;
-use Illuminate\Support\Str;
 use Throwable;
 
+/**
+ * F5-F8 — Context Assembly, Scope-Based Tier Routing, Unified Output Audit, Post-Processors & Deferred Cache/Maintenance:
+ *  - F5/F6: Uses F4 Reranker `max_scope_score` (>= 0.35 = In-Scope -> Full Context + Model chính 120B/Luna medium;
+ *           < 0.35 = Out-of-Scope -> Lite Context ~900 tok + Model nhẹ 20B/Luna không thinking).
+ *  - F7a: Unified Hallucination + OutputQuality audit with MAX 1 repair pass honoring remaining 24s SLA timeout.
+ *  - F7b: 4 ReplyPostProcessors + Lead/Phone/Summary reconciliation.
+ *  - F8: Deferred FAQ Cache store (including cleanly repaired In-Scope replies & CDN Widgets) + 6h zero-cron maintenance.
+ */
 class UpstreamExecutionStage
 {
     private readonly SatekOutputQualityGuardService $outputQualityGuard;
@@ -38,21 +45,28 @@ class UpstreamExecutionStage
      */
     public function handle(GatewayContext $context): array
     {
+        $pipelineStartedAt = hrtime(true);
+        $originalEffort = $context->payload['reasoning_effort'] ?? null;
+
+        // F6 Decision FIRST so Out-of-Scope turns build Lite Context (F5b) and skip bge-m3 & heavy KB chunks!
+        $routing = $this->resolveAdaptiveTier($context);
+        $isOutOfScope = ($routing['reason'] ?? null) === 'out-of-scope';
+        if ($isOutOfScope) {
+            $context->satekCtx['is_out_of_scope'] = true;
+        }
+
+        // F5 Context Builder (F5a Full Hybrid RAG + Top Q&A vs F5b Lite Out-of-Scope Context)
         if ($context->isSatek()) {
-            $context->ragMeta = $this->cloudRag->compressPayload(
-                $context->upstreamPayload,
-                $context->satekCtx,
-                $context->gatekeeperHints,
-            );
+            $context->ragMeta = $isOutOfScope
+                ? $this->cloudRag->buildOutOfScopeLitePayload($context->upstreamPayload, $context->satekCtx)
+                : $this->cloudRag->compressPayload($context->upstreamPayload, $context->satekCtx, $context->gatekeeperHints);
+
             $context->upstreamPayload = $this->satekGuard->preProcessPayload(
                 $context->ragMeta['payload'],
                 $context->satekCtx,
             );
         }
 
-        $pipelineStartedAt = hrtime(true);
-        $originalEffort = $context->payload['reasoning_effort'] ?? null;
-        $routing = $this->resolveAdaptiveTier($context);
         $maxAttempts = max((int) config('cloudflare.max_retries', 3), 1);
 
         $outcome = $this->executeTierAttempts($context, $routing, $maxAttempts, $originalEffort, $pipelineStartedAt);
@@ -82,7 +96,7 @@ class UpstreamExecutionStage
         if ($routing['tier'] !== 'custom' && $targetModel !== '') {
             $context->upstreamPayload['model'] = $targetModel;
             if ($routing['tier'] === 'system1') {
-                // System-1 always executes at low reasoning effort for minimal latency/tokens
+                // Model nhẹ (System-1 / Luna không thinking) always runs at low reasoning effort
                 $context->upstreamPayload['reasoning_effort'] = 'low';
             } elseif ($originalEffort !== null && $originalEffort !== '') {
                 $context->upstreamPayload['reasoning_effort'] = $originalEffort;
@@ -92,20 +106,17 @@ class UpstreamExecutionStage
         }
 
         $isEscalation = ($routing['reason'] ?? null) === 'fallback_system2';
-        // N6: Keep up to 5 failover candidates for Satek so burst 429s fail over smoothly within the 24s SLA cap
         $effectiveLimit = $context->isSatek() ? max($maxAttempts, 5) : $maxAttempts;
         $fetchLimit = ($isEscalation || $context->isSatek()) ? max($effectiveLimit * 2, 10) : $maxAttempts;
         $candidates = $this->pool->pickCandidates($fetchLimit, $context->upstreamPayload, $targetModel);
 
         if ($candidates->isNotEmpty()) {
             if ($isEscalation) {
-                // When escalating after a System-1 stumble, prefer fast Groq (~2s) ahead of slower Cloudflare (~15-25s) to stay well inside CRM's 30s timeout
                 $candidates = $candidates
                     ->sortByDesc(static fn (PoolKey $candidate): int => $candidate->isGroq() ? 1 : 0)
                     ->values()
                     ->take($effectiveLimit);
             } elseif ($context->isSatek() && $candidates->count() > 1 && ! $candidates->first()->isGroq()) {
-                // Keep Attempt #0 fair to smart_balance, then immediately place fast Groq keys ahead of secondary slow CF keys so a single 15s CF timeout never cascades into a 24s SLA 504->417
                 $first = $candidates->first();
                 $backups = $candidates
                     ->slice(1)
@@ -151,8 +162,6 @@ class UpstreamExecutionStage
             $keyModel = $this->client->resolveModelForKey($key, $targetModel !== '' ? $targetModel : ($context->payload['model'] ?? null));
             $startedAt = hrtime(true);
 
-            // Enforce remaining SLA budget so cumulative wait stays inside Satek CRM's 30s client timeout.
-            // If Cloudflare is attempt #0 and another backup key (e.g. fast Groq) still waits in line, cap CF at 15s so failover has time to finish!
             $timeoutOverride = null;
             if ($context->isSatek()) {
                 $elapsedSec = (int) floor((hrtime(true) - $pipelineStartedAt) / 1_000_000_000);
@@ -210,7 +219,15 @@ class UpstreamExecutionStage
 
                 $hallucinationNote = null;
                 if ($context->isSatek()) {
-                    [$body, $hallucinationNote] = $this->applySatekPostGuards($context, $key, $body, $routing);
+                    [$body, $hallucinationNote] = $this->applySatekPostGuards($context, $key, $body, $routing, $pipelineStartedAt);
+                } elseif (! empty($context->satekCtx['kb_hash'])) {
+                    // Bug 5c: Also cache clean reusable answers for non-Satek CDN Widgets in F8 defer()
+                    $satekCtx = $context->satekCtx;
+                    $payload = $context->payload;
+                    $faqCache = $this->faqCache;
+                    $this->logger->defer(static function () use ($faqCache, $satekCtx, $payload, $body): void {
+                        $faqCache->storeFromResponseBody($satekCtx, $payload, $body);
+                    });
                 }
 
                 $assistantMsg = is_array($body['choices'][0]['message'] ?? null) ? $body['choices'][0]['message'] : [];
@@ -257,7 +274,6 @@ class UpstreamExecutionStage
                 $classified['code'],
             );
 
-            // When small System-1 stumbles on model_error (e.g. Groq tool_use_failed / json_validate_failed), escalate immediately to System-2 (120b)
             if ($classified['category'] === 'model_error' && $routing['tier'] === 'system1') {
                 return [
                     'ok' => false,
@@ -288,8 +304,11 @@ class UpstreamExecutionStage
     }
 
     /**
-     * Route simple single-topic Satek turns to fast/cheap System-1 (`gpt-oss-20b`),
-     * reserving System-2 (`gpt-oss-120b`) for multi-topic, comparative, or calculation-heavy queries.
+     * F6 — Scope-Based Model Routing using F4 Batch Reranker `max_scope_score` (100% multi-tenant, zero hardcoded domains):
+     *  - In-Scope (`max_scope_score >= 0.35`, OR Reranker fail-open, OR memory-recall, OR security/ambiguous typo)
+     *      -> `F6a` Model chính (`gpt-oss-120b` / Luna medium) with Full Hybrid Context (`F5a`)
+     *  - Out-of-Scope / Chitchat (`scope_determined === true && max_scope_score < 0.35`, non-memory)
+     *      -> `F6b` Model nhẹ (`gpt-oss-20b` / Luna không thinking) with Lite Context (`F5b`, ~900 tok)
      *
      * @return array{tier: string, model: string, reason: ?string}
      */
@@ -306,7 +325,6 @@ class UpstreamExecutionStage
             || in_array($baseModel, ['default', 'gpt-oss-120b', '@cf/openai/gpt-oss-120b', 'openai/gpt-oss-120b'], true);
 
         $explicitEffort = trim((string) ($context->payload['reasoning_effort'] ?? ($suffixEffort ?? '')));
-        // Global FE bot configs often set reasoning_effort='medium'; reserve adaptive bypass for explicit 'high' or model suffixes (:medium/:high)
         $wantsHeavyReasoning = strtolower($explicitEffort) === 'high'
             || ($suffixEffort !== null && in_array(strtolower($suffixEffort), ['medium', 'high'], true));
 
@@ -322,8 +340,6 @@ class UpstreamExecutionStage
             return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'security'];
         }
 
-        // Fail-open safety: if phonotactics flagged a typo and the lightweight pre-normalizer could not repair it,
-        // escalate to System-2 (120B) so 20B never panics and treats a typo as an unknown product.
         if (! empty($context->satekCtx['suspected_typo']) && empty($context->satekCtx['typo_repaired'])) {
             return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'typo-ambiguous'];
         }
@@ -332,59 +348,30 @@ class UpstreamExecutionStage
             return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'memory-recall'];
         }
 
-        if ($latest !== '' && ($this->countDistinctProductDomains($latest) >= 2 || count($this->cloudRag->decomposeQuery($latest)) >= 3)) {
-            return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'multi-topic'];
+        // Scope-Based Routing (F6): use F4 Reranker max_scope_score (fail-open to System-2 when reranker unavailable)
+        if (config('cloudflare.scope_routing_enabled', true)) {
+            $scopeDetermined = ! empty($context->gatekeeperHints['scope_determined']);
+            $maxScopeScore = (float) ($context->gatekeeperHints['max_scope_score'] ?? 0.0);
+            $minScopeScore = max(0.05, min(0.95, (float) config('cloudflare.scope_routing_min_score', 0.35)));
+
+            if ($scopeDetermined && $maxScopeScore < $minScopeScore) {
+                return ['tier' => 'system1', 'model' => $system1Model, 'reason' => 'out-of-scope'];
+            }
+
+            return [
+                'tier' => 'system2',
+                'model' => $system2Model,
+                'reason' => $scopeDetermined ? sprintf('in-scope:%.2f', $maxScopeScore) : 'in-scope:fail-open',
+            ];
         }
 
-        if ($latest !== '' && mb_strlen($latest, 'UTF-8') > 180) {
-            return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'long-query'];
-        }
-
-        if ($latest !== '' && preg_match('/(?:so\s+sánh|khác\s+(?:gì|nhau)|ưu\s+nhược\s+điểm|nên\s+chọn|lợi\s+hơn|tổng\s+cộng|tổng\s+chi\s+phí|cộng\s+lại|tính\s+tổng|hết\s+bao\s+nhiêu|compare|difference|versus|\bvs\b|total\s+(?:cost|price))/ui', $latest)) {
-            return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'compare-or-math'];
-        }
-
-        $rawSysLen = mb_strlen((string) ($context->satekCtx['parsed']['system_prompt'] ?? ''), 'UTF-8');
-        if (empty($context->ragMeta['compressed']) && $rawSysLen > 9000) {
-            return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'large-uncompressed-kb'];
-        }
-
-        return ['tier' => 'system1', 'model' => $system1Model, 'reason' => 'fast-lookup'];
-    }
-
-    /**
-     * Count distinct Satek service families mentioned so single-product questions stay fast on System-1.
-     */
-    private function countDistinctProductDomains(string $query): int
-    {
-        $ascii = mb_strtolower(Str::ascii($query), 'UTF-8');
-        $hits = 0;
-
-        if (preg_match('/(?:(?<!theo\s)ten mien|\.(?:vn|com|net|org|io|info)\b)/', $ascii) === 1) {
-            $hits++;
-        }
-        if (preg_match('/(?:hosting|shared host|cloud host|nvme business|business \d)/', $ascii) === 1) {
-            $hits++;
-        }
-        if (preg_match('/\bvps\b/', $ascii) === 1) {
-            $hits++;
-        }
-        if (preg_match('/(?:\bemail\b|mail doanh nghiep|email start)/', $ascii) === 1) {
-            $hits++;
-        }
-        if (preg_match('/(?:website|thue web|web\s*tang|landing page|web\s*app|web[0-3]|thiet ke web)/', $ascii) === 1) {
-            $hits++;
-        }
-        if (preg_match('/(?:\bssl\b|chung chi bao mat)/', $ascii) === 1) {
-            $hits++;
-        }
-
-        return $hits;
+        // Legacy fallback ONLY when CF_AI_SCOPE_ROUTING_ENABLED=false
+        return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'in-scope'];
     }
 
     /**
      * Identify conversational memory-recall questions ("tôi thích màu gì?", "tên gì?", "ngân sách nhiêu?")
-     * so System-2 reads long rolling summaries carefully rather than letting 20B reject them as off-topic.
+     * so System-2 reads long rolling summaries carefully rather than routing as out-of-scope.
      */
     private function isMemoryRecallQuery(string $query): bool
     {
@@ -395,157 +382,153 @@ class UpstreamExecutionStage
     }
 
     /**
-     * Run hallucination audit + optional cross-tier auto-repair + Satek post-processing + deferred FAQ cache store.
+     * F7a + F7b + F8:
+     *  - Unified Audit (HallucinationGuard + OutputQualityGuard) with MAX 1 repair pass inside remaining 24s SLA.
+     *  - Deterministic Post-Processors + Lead/Phone/Summary reconciliation.
+     *  - Deferred FAQ Cache store (also caches cleanly repaired In-Scope replies; skips Out-of-Scope & abstained).
      *
      * @param  array<string, mixed>  $body
      * @param  array{tier: string, model: string, reason: ?string}  $routing
      * @return array{0: array<string, mixed>, 1: ?string}
      */
-    private function applySatekPostGuards(GatewayContext $context, PoolKey $key, array $body, array $routing): array
+    private function applySatekPostGuards(GatewayContext $context, PoolKey $key, array $body, array $routing, int $pipelineStartedAt): array
     {
-        $hallucinationNote = null;
+        $auditNote = null;
+        $safeToCache = empty($context->satekCtx['is_out_of_scope']);
 
-        if ($this->hallucinationGuard->isEnabled()) {
-            $audit = $this->hallucinationGuard->auditResponseBody($body, $context->satekCtx);
-            if (! $audit['ok']) {
-                $flagged = array_merge(
-                    $audit['ungrounded_prices'] ?? [],
-                    $audit['ungrounded_urls'] ?? [],
-                    $audit['ungrounded_contacts'] ?? [],
-                    $audit['ungrounded_discounts'] ?? [],
-                    ! empty($audit['language_mismatch']) ? ['language_mismatch'] : [],
+        $halEnabled = $this->hallucinationGuard->isEnabled();
+        $halAudit = $halEnabled
+            ? $this->hallucinationGuard->auditResponseBody($body, $context->satekCtx)
+            : ['ok' => true, 'reply' => '', 'ungrounded_prices' => [], 'ungrounded_urls' => [], 'ungrounded_contacts' => [], 'ungrounded_discounts' => [], 'language_mismatch' => false];
+
+        $selectedSysPrompt = is_string($context->upstreamPayload['messages'][0]['content'] ?? null)
+            ? (string) $context->upstreamPayload['messages'][0]['content']
+            : '';
+        $qualityAudit = $this->outputQualityGuard->auditResponseBody($body, $context->satekCtx, $selectedSysPrompt);
+
+        $hasHalDefects = ! $halAudit['ok'];
+        $hasQualityDefects = ! $qualityAudit['ok'];
+
+        // Unified F7a Auto-Repair: at most ONE repair LLM call combining both factual & UX/quality defects,
+        // strictly bounded by remaining 24s SLA timeout (Bug 5b fix).
+        if ($hasHalDefects || $hasQualityDefects) {
+            $flaggedHal = $hasHalDefects ? array_merge(
+                $halAudit['ungrounded_prices'] ?? [],
+                $halAudit['ungrounded_urls'] ?? [],
+                $halAudit['ungrounded_contacts'] ?? [],
+                $halAudit['ungrounded_discounts'] ?? [],
+                ! empty($halAudit['language_mismatch']) ? ['language_mismatch'] : [],
+            ) : [];
+            $flaggedQuality = $hasQualityDefects ? $qualityAudit['defects'] : [];
+
+            $repairedCleanly = false;
+            $allowRepair = ($hasHalDefects && $this->hallucinationGuard->isAutoRepairEnabled())
+                || (! $hasHalDefects && $hasQualityDefects);
+
+            $configuredTimeout = max(5, (int) config('cloudflare.timeout', 60));
+            $elapsedSec = (int) floor((hrtime(true) - $pipelineStartedAt) / 1_000_000_000);
+            $remainingBudget = 24 - $elapsedSec;
+
+            if ($allowRepair && $remainingBudget >= 6) {
+                $repairPayload = $this->buildUnifiedRepairPayload(
+                    $context->upstreamPayload,
+                    $body,
+                    $halAudit,
+                    $qualityAudit,
+                    $context->satekCtx,
                 );
-                $repaired = false;
 
-                if ($this->hallucinationGuard->isAutoRepairEnabled()) {
-                    $repairPayload = $this->hallucinationGuard->buildRepairPayload(
-                        $context->upstreamPayload,
-                        $audit['reply'],
-                        $audit,
-                        $context->satekCtx,
-                    );
-
-                    $system1Model = (string) config('cloudflare.system1_model', '@cf/openai/gpt-oss-20b');
-                    $system2Model = (string) config('cloudflare.default_model', '@cf/openai/gpt-oss-120b');
-
-                    // Escalate System-1 failures to System-2; offload System-2 formatting/guard repairs to fast System-1
-                    if ($routing['tier'] === 'system1') {
-                        $repairTargetModel = $system2Model;
-                        $repairLabel = 'escalated System-2';
-                    } elseif (config('cloudflare.repair_use_system1', true)) {
-                        $repairTargetModel = $system1Model;
-                        $repairLabel = 'System-1';
-                    } else {
-                        $repairTargetModel = $routing['model'];
-                        $repairLabel = 'same-tier';
-                    }
-
-                    $repairPayload['model'] = $repairTargetModel;
-                    $repairPayload['reasoning_effort'] = 'low';
-                    $repairKey = $this->pool->pickCandidates(2, $repairPayload, $repairTargetModel)->first() ?? $key;
-                    $repairKeyModel = $this->client->resolveModelForKey($repairKey, $repairTargetModel);
-
-                    try {
-                        $repairRes = $this->client->chatCompletions($repairKey, $repairPayload);
-                        if ($repairRes->successful()) {
-                            $repairBody = $repairRes->json();
-                            if (is_array($repairBody) && isset($repairBody['choices'])) {
-                                $repairUsage = is_array($repairBody['usage'] ?? null) ? $repairBody['usage'] : null;
-                                $this->pool->recordProviderUsage($repairKey, $repairRes, $repairUsage, $repairKeyModel);
-                                $secondAudit = $this->hallucinationGuard->auditResponseBody($repairBody, $context->satekCtx);
-                                $body = $repairBody;
-                                if ($secondAudit['ok']) {
-                                    $repaired = true;
-                                    $hallucinationNote = '[HallucinationGuard auto-repaired: '.implode(', ', $flagged)." · {$repairLabel}]";
-                                } else {
-                                    $audit = $secondAudit;
-                                }
-                            }
-                        }
-                    } catch (Throwable) {
-                        // Fall through to deterministic safe abstention below
-                    }
-                }
-
-                if (! $repaired) {
-                    $stillUngrounded = array_merge(
-                        $audit['ungrounded_prices'] ?? [],
-                        $audit['ungrounded_urls'] ?? [],
-                        $audit['ungrounded_contacts'] ?? [],
-                        $audit['ungrounded_discounts'] ?? [],
-                    );
-                    if ($stillUngrounded !== []) {
-                        $body = $this->hallucinationGuard->applySafeAbstentionToBody(
-                            $body,
-                            $audit,
-                            (string) ($context->satekCtx['language'] ?? 'vi'),
-                        );
-                        $hallucinationNote = '[HallucinationGuard abstained: '.implode(', ', $stillUngrounded).']';
-                    } elseif (! empty($audit['language_mismatch'])) {
-                        $hallucinationNote = '[LanguageGuard repair attempted]';
-                    }
-                }
-            }
-        }
-
-        // Output Quality Auto-Repair Gate (anti-deflection, anti-cliffhanger, false-abstention & missed-URL self-healing)
-        if ($hallucinationNote === null) {
-            $selectedSysPrompt = is_string($context->upstreamPayload['messages'][0]['content'] ?? null)
-                ? (string) $context->upstreamPayload['messages'][0]['content']
-                : '';
-            $qualityAudit = $this->outputQualityGuard->auditResponseBody($body, $context->satekCtx, $selectedSysPrompt);
-
-            if (! $qualityAudit['ok']) {
                 $system1Model = (string) config('cloudflare.system1_model', '@cf/openai/gpt-oss-20b');
                 $system2Model = (string) config('cloudflare.default_model', '@cf/openai/gpt-oss-120b');
-                $qRepairModel = $routing['tier'] === 'system1' ? $system2Model : $system1Model;
-                $qRepairLabel = $routing['tier'] === 'system1' ? 'escalated System-2' : 'System-1';
 
-                $qPayload = $context->upstreamPayload;
-                $qMessages = is_array($qPayload['messages'] ?? null) ? $qPayload['messages'] : [];
-                $origContent = is_string($body['choices'][0]['message']['content'] ?? null)
-                    ? (string) $body['choices'][0]['message']['content']
-                    : '';
-                if ($origContent !== '') {
-                    $qMessages[] = ['role' => 'assistant', 'content' => $origContent];
+                if ($routing['tier'] === 'system1') {
+                    $repairTargetModel = $system2Model;
+                    $repairLabel = 'escalated System-2';
+                } elseif (config('cloudflare.repair_use_system1', true)) {
+                    $repairTargetModel = $system1Model;
+                    $repairLabel = 'System-1';
+                } else {
+                    $repairTargetModel = $routing['model'];
+                    $repairLabel = 'same-tier';
                 }
-                $qMessages[] = ['role' => 'user', 'content' => $qualityAudit['directive']];
-                $qPayload['messages'] = $qMessages;
-                $qPayload['model'] = $qRepairModel;
-                $qPayload['reasoning_effort'] = 'low';
 
-                // Prefer fast Groq key for minimal self-healing latency
-                $qCandidates = $this->pool->pickCandidates(4, $qPayload, $qRepairModel);
-                $qKey = $qCandidates->sortByDesc(static fn (PoolKey $k): int => $k->isGroq() ? 1 : 0)->first() ?? $key;
-                $qKeyModel = $this->client->resolveModelForKey($qKey, $qRepairModel);
+                $repairPayload['model'] = $repairTargetModel;
+                $repairPayload['reasoning_effort'] = 'low';
+
+                $repairCandidates = $this->pool->pickCandidates(4, $repairPayload, $repairTargetModel);
+                $repairKey = $repairCandidates->sortByDesc(static fn (PoolKey $k): int => $k->isGroq() ? 1 : 0)->first() ?? $key;
+                $repairKeyModel = $this->client->resolveModelForKey($repairKey, $repairTargetModel);
+                $repairTimeout = max(6, min($configuredTimeout, $remainingBudget));
 
                 try {
-                    $qRes = $this->client->chatCompletions($qKey, $qPayload);
-                    if ($qRes->successful()) {
-                        $qBody = $qRes->json();
-                        if (is_array($qBody) && isset($qBody['choices'])) {
-                            $qUsage = is_array($qBody['usage'] ?? null) ? $qBody['usage'] : null;
-                            $this->pool->recordProviderUsage($qKey, $qRes, $qUsage, $qKeyModel);
+                    $repairRes = $this->client->chatCompletions($repairKey, $repairPayload, $repairTimeout);
+                    if ($repairRes->successful()) {
+                        $repairBody = $repairRes->json();
+                        if (is_array($repairBody) && isset($repairBody['choices'])) {
+                            $repairUsage = is_array($repairBody['usage'] ?? null) ? $repairBody['usage'] : null;
+                            $this->pool->recordProviderUsage($repairKey, $repairRes, $repairUsage, $repairKeyModel);
 
-                            // Only adopt rewritten reply if it passes HallucinationGuard cleanly
-                            $qHallucinationCheck = $this->hallucinationGuard->isEnabled()
-                                ? $this->hallucinationGuard->auditResponseBody($qBody, $context->satekCtx)
+                            $secondHal = $halEnabled
+                                ? $this->hallucinationGuard->auditResponseBody($repairBody, $context->satekCtx)
                                 : ['ok' => true];
-                            if (! empty($qHallucinationCheck['ok'])) {
-                                $body = $qBody;
-                                $hallucinationNote = '[OutputQualityGuard auto-repaired: '.implode(', ', $qualityAudit['defects'])." · {$qRepairLabel}]";
+
+                            if (! empty($secondHal['ok'])) {
+                                $body = $repairBody;
+                                $repairedCleanly = true;
+
+                                if ($hasHalDefects && $hasQualityDefects) {
+                                    $auditNote = '[UnifiedAudit auto-repaired: '.implode(', ', array_merge($flaggedHal, $flaggedQuality))." · {$repairLabel}]";
+                                } elseif ($hasHalDefects) {
+                                    $auditNote = '[HallucinationGuard auto-repaired: '.implode(', ', $flaggedHal)." · {$repairLabel}]";
+                                } else {
+                                    $auditNote = '[OutputQualityGuard auto-repaired: '.implode(', ', $flaggedQuality)." · {$repairLabel}]";
+                                }
+
+                                // Bug 5b: Cleanly repaired In-Scope replies ARE safe to cache in F8!
+                                $secondQuality = $this->outputQualityGuard->auditResponseBody($body, $context->satekCtx, $selectedSysPrompt);
+                                $safeToCache = $safeToCache && ! empty($secondQuality['ok']);
+                            } else {
+                                if ($hasHalDefects) {
+                                    $body = $repairBody;
+                                    $halAudit = $secondHal;
+                                }
+                                $safeToCache = false;
                             }
                         }
                     }
                 } catch (Throwable) {
-                    // Fail-open: keep original reply
+                    $safeToCache = false;
+                }
+            }
+
+            if (! $repairedCleanly) {
+                $safeToCache = false;
+                if ($hasHalDefects) {
+                    $stillUngrounded = array_merge(
+                        $halAudit['ungrounded_prices'] ?? [],
+                        $halAudit['ungrounded_urls'] ?? [],
+                        $halAudit['ungrounded_contacts'] ?? [],
+                        $halAudit['ungrounded_discounts'] ?? [],
+                    );
+                    if ($stillUngrounded !== []) {
+                        $body = $this->hallucinationGuard->applySafeAbstentionToBody(
+                            $body,
+                            $halAudit,
+                            (string) ($context->satekCtx['language'] ?? 'vi'),
+                        );
+                        $auditNote = '[HallucinationGuard abstained: '.implode(', ', $stillUngrounded).']';
+                    } elseif (! empty($halAudit['language_mismatch'])) {
+                        $auditNote = '[LanguageGuard repair attempted]';
+                    }
                 }
             }
         }
 
+        // F7b: 4 ReplyPostProcessors + Lead/Phone/Summary reconciliation
         $body = $this->satekGuard->postProcessResponseBody($body, $context->satekCtx);
 
-        if ($hallucinationNote === null) {
+        // F8: Deferred FAQ Cache store (never blocks user HTTP response)
+        if ($safeToCache) {
             $satekCtx = $context->satekCtx;
             $payload = $context->payload;
             $faqCache = $this->faqCache;
@@ -554,7 +537,56 @@ class UpstreamExecutionStage
             });
         }
 
-        return [$body, $hallucinationNote];
+        return [$body, $auditNote];
+    }
+
+    /**
+     * Build 1 combined repair payload covering HallucinationGuard and/or OutputQualityGuard defects.
+     *
+     * @param  array<string, mixed>  $upstreamPayload
+     * @param  array<string, mixed>  $body
+     * @param  array<string, mixed>  $halAudit
+     * @param  array{ok: bool, defects: list<string>, directive: string}  $qualityAudit
+     * @param  array<string, mixed>  $ctx
+     * @return array<string, mixed>
+     */
+    private function buildUnifiedRepairPayload(
+        array $upstreamPayload,
+        array $body,
+        array $halAudit,
+        array $qualityAudit,
+        array $ctx,
+    ): array {
+        if (! $halAudit['ok']) {
+            $payload = $this->hallucinationGuard->buildRepairPayload(
+                $upstreamPayload,
+                (string) ($halAudit['reply'] ?? ''),
+                $halAudit,
+                $ctx,
+            );
+            if (! $qualityAudit['ok'] && $qualityAudit['directive'] !== '') {
+                $lastIdx = count($payload['messages']) - 1;
+                if ($lastIdx >= 0 && is_string($payload['messages'][$lastIdx]['content'] ?? null)) {
+                    $payload['messages'][$lastIdx]['content'] .= "\n\n".$qualityAudit['directive'];
+                }
+            }
+
+            return $payload;
+        }
+
+        $qPayload = $upstreamPayload;
+        $qMessages = is_array($qPayload['messages'] ?? null) ? $qPayload['messages'] : [];
+        $origContent = is_string($body['choices'][0]['message']['content'] ?? null)
+            ? (string) $body['choices'][0]['message']['content']
+            : '';
+        if ($origContent !== '') {
+            $qMessages[] = ['role' => 'assistant', 'content' => $origContent];
+        }
+        $qMessages[] = ['role' => 'user', 'content' => $qualityAudit['directive']];
+        $qPayload['messages'] = $qMessages;
+        $qPayload['temperature'] = 0.0;
+
+        return $qPayload;
     }
 
     /**

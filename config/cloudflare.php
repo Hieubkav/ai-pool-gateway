@@ -77,6 +77,10 @@ return [
 
     'adaptive_model_routing_enabled' => filter_var(env('CF_AI_ADAPTIVE_MODEL_ROUTING_ENABLED', true), FILTER_VALIDATE_BOOL),
 
+    'scope_routing_enabled' => filter_var(env('CF_AI_SCOPE_ROUTING_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'scope_routing_min_score' => (float) env('CF_AI_SCOPE_ROUTING_MIN_SCORE', 0.35),
+
     'repair_use_system1' => filter_var(env('CF_AI_REPAIR_USE_SYSTEM1', true), FILTER_VALIDATE_BOOL),
 
     'model_aliases' => [
@@ -113,7 +117,7 @@ return [
 
     'cloud_rag_max_chunks' => (int) env('CF_AI_CLOUD_RAG_MAX_CHUNKS', 3),
 
-    'cloud_rag_max_qna' => (int) env('CF_AI_CLOUD_RAG_MAX_QNA', 2),
+    'cloud_rag_max_qna' => (int) env('CF_AI_CLOUD_RAG_MAX_QNA', 3),
 
     'cloud_rag_max_chars' => (int) env('CF_AI_CLOUD_RAG_MAX_CHARS', 2500),
 
@@ -153,9 +157,11 @@ return [
 
     'fast_router_intent_margin' => (float) env('CF_AI_FAST_ROUTER_INTENT_MARGIN', 0.25),
 
-    'fast_router_max_batch_files' => (int) env('CF_AI_FAST_ROUTER_MAX_BATCH_FILES', 25),
+    'fast_router_max_batch_files' => (int) env('CF_AI_FAST_ROUTER_MAX_BATCH_FILES', 20),
 
     'fast_router_max_batch_qna' => (int) env('CF_AI_FAST_ROUTER_MAX_BATCH_QNA', 18),
+
+    'fast_router_max_batch_cache' => (int) env('CF_AI_FAST_ROUTER_MAX_BATCH_CACHE', 10),
 
     // File-Level Pruning & Chunk-Level Cross-Encoder Reranking inside Cloud RAG
     'rag_file_pruning_enabled' => filter_var(env('CF_AI_RAG_FILE_PRUNING_ENABLED', true), FILTER_VALIDATE_BOOL),
@@ -187,7 +193,15 @@ return [
 
     'fast_path_injection_shield' => filter_var(env('CF_AI_FAST_PATH_INJECTION_SHIELD', true), FILTER_VALIDATE_BOOL),
 
+    'max_user_message_chars' => (int) env('CF_AI_MAX_USER_MESSAGE_CHARS', 1500),
+
     'text_only_media_guard' => filter_var(env('CF_AI_TEXT_ONLY_MEDIA_GUARD', true), FILTER_VALIDATE_BOOL),
+
+    'rate_limit_enabled' => filter_var(env('CF_AI_RATE_LIMIT_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'rate_limit_10s' => (int) env('CF_AI_RATE_LIMIT_10S', 6),
+
+    'rate_limit_60s' => (int) env('CF_AI_RATE_LIMIT_60S', 20),
 
     'abuse_burst_shield' => filter_var(env('CF_AI_ABUSE_BURST_SHIELD', true), FILTER_VALIDATE_BOOL),
 

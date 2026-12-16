@@ -10,6 +10,11 @@ class SatekCloudRagService
 {
     private const RRF_K = 60.0;
 
+    private const RAG_INDEX_CACHE_VERSION = 'v15';
+
+    /** @var array<string, array<string, mixed>> Per-request in-memory memo to avoid duplicate Cache::get calls */
+    private array $requestIndexMemo = [];
+
     /**
      * Single Source of Truth for universal non-domain Vietnamese/English boilerplate tokens
      * excluded from entity matching, title ownership, and rare-term anchors across all industries.
@@ -104,56 +109,8 @@ class SatekCloudRagService
 
         $originalTotalTokens = $this->estimateVietnameseTokens(mb_strlen($systemPrompt, 'UTF-8'));
 
-        // Cache chunked index + IDF stats dynamically by exact content hash -> 1-byte edit invalidates immediately
-        $cacheKey = 'satek_cloud_rag:v14:'.hash('sha256', $kbRaw.'||'.$qnaRaw);
-        $index = Cache::remember($cacheKey, 3600, function () use ($ctx, $systemPrompt): array {
-            $parsed = is_array($ctx['parsed'] ?? null)
-                ? $ctx['parsed']
-                : $this->parser->parse([['role' => 'system', 'content' => $systemPrompt]]);
-
-            $chunks = is_array($parsed['knowledge_chunks'] ?? null) ? $parsed['knowledge_chunks'] : [];
-            $qnaItems = is_array($parsed['qna_items'] ?? null) ? $parsed['qna_items'] : [];
-            $stats = $this->text->buildCorpusStats($chunks);
-
-            // Separate IDF stats for Q&A so Q&A-only topics (e.g. "Chat AI") receive true rare-term IDF
-            $qnaDocs = array_map(static fn (array $qa): array => [
-                'source' => '',
-                'title' => $qa['question'],
-                'content' => $qa['answer'],
-            ], $qnaItems);
-            $qnaStats = $this->text->buildCorpusStats($qnaDocs);
-
-            $chunkTokenSets = [];
-            $chunkTitleTokenSets = [];
-            $chunkCleanTitles = [];
-            foreach ($chunks as $idx => $chunk) {
-                $cleanSource = $this->cleanSourceName((string) $chunk['source']);
-                $cleanTitle = $chunk['title'] !== '' && $chunk['title'] !== $chunk['source']
-                    ? $cleanSource.' - '.$chunk['title']
-                    : $cleanSource;
-                $chunkCleanTitles[$idx] = $cleanTitle;
-                $chunkTitleTokenSets[$idx] = array_flip(
-                    $this->text->tokenize($cleanTitle, false)
-                );
-                $chunkTokenSets[$idx] = array_flip(
-                    $this->text->tokenize($cleanTitle.' '.$chunk['content'], false)
-                );
-            }
-
-            return [
-                'chunks' => $chunks,
-                'qna_items' => $qnaItems,
-                'catalog' => $this->buildCatalogIndex($chunks),
-                'idf' => $stats['idf'],
-                'vocab' => $stats['vocab'],
-                'doc_count' => $stats['doc_count'],
-                'qna_idf' => $qnaStats['idf'],
-                'qna_vocab' => $qnaStats['vocab'],
-                'chunk_token_sets' => $chunkTokenSets,
-                'chunk_title_token_sets' => $chunkTitleTokenSets,
-                'chunk_clean_titles' => $chunkCleanTitles,
-            ];
-        });
+        // Shared 1h Cached KB Metadata Index (Tier 2: chunks, IDF, vocab, catalog, Q&A stats)
+        $index = $this->getCorpusIndex($ctx, $systemPrompt);
 
         $query = $this->buildRetrievalQuery($ctx, $index);
         $latestUserOnly = trim((string) ($ctx['normalized_user_message'] ?? $ctx['latest_user_message'] ?? ''));
@@ -236,29 +193,220 @@ class SatekCloudRagService
     }
 
     /**
-     * Extract high-IDF domain terms for any website KB (used by FAQ Cache for industry-agnostic entity safety).
+     * Build a shared 1-hour cached KB Metadata Index (Tier 2) keyed by exact KB + Q&A hash
+     * so F2/F4/F5 never recompute chunk stats or IDF inside loops (eliminates 201x CPU bomb).
      *
      * @param  array<string, mixed>  $ctx
-     * @return list<string>
+     * @return array<string, mixed>
      */
-    public function extractHighIdfEntities(string $text, array $ctx): array
+    public function getCorpusIndex(array $ctx, ?string $systemPromptOverride = null): array
     {
         $parsed = is_array($ctx['parsed'] ?? null) ? $ctx['parsed'] : [];
-        $chunks = is_array($parsed['knowledge_chunks'] ?? null) ? $parsed['knowledge_chunks'] : [];
-        if ($chunks === []) {
-            return [];
+        $systemPrompt = $systemPromptOverride ?? (string) ($parsed['system_prompt'] ?? '');
+
+        $kbRaw = '';
+        if ($systemPrompt !== '' && preg_match('/<knowledge_base>.*?<\/knowledge_base>/su', $systemPrompt, $kbMatch) === 1) {
+            $kbRaw = $kbMatch[0];
+        }
+        $qnaRaw = '';
+        if ($systemPrompt !== '' && preg_match('/<qna_list>.*?<\/qna_list>/su', $systemPrompt, $qnaMatch) === 1) {
+            $qnaRaw = $qnaMatch[0];
         }
 
-        $stats = $this->text->buildCorpusStats($chunks);
-        $idf = $stats['idf'];
-        $vocab = $stats['vocab'];
-        if ($idf === []) {
+        $fingerprintSource = ($kbRaw !== '' || $qnaRaw !== '')
+            ? $kbRaw.'||'.$qnaRaw
+            : ($systemPrompt !== '' ? $systemPrompt : json_encode($parsed['knowledge_chunks'] ?? []));
+        $cacheKey = 'satek_cloud_rag:'.self::RAG_INDEX_CACHE_VERSION.':'.hash('sha256', (string) $fingerprintSource);
+
+        if (isset($this->requestIndexMemo[$cacheKey])) {
+            return $this->requestIndexMemo[$cacheKey];
+        }
+
+        $index = Cache::remember($cacheKey, 3600, function () use ($parsed, $systemPrompt): array {
+            $effectiveParsed = $parsed !== []
+                ? $parsed
+                : $this->parser->parse([['role' => 'system', 'content' => $systemPrompt]]);
+
+            $chunks = is_array($effectiveParsed['knowledge_chunks'] ?? null) ? $effectiveParsed['knowledge_chunks'] : [];
+            $qnaItems = is_array($effectiveParsed['qna_items'] ?? null) ? $effectiveParsed['qna_items'] : [];
+            $stats = $this->text->buildCorpusStats($chunks);
+
+            // Separate IDF stats for Q&A so Q&A-only topics receive true rare-term IDF
+            $qnaDocs = array_map(static fn (array $qa): array => [
+                'source' => '',
+                'title' => $qa['question'],
+                'content' => $qa['answer'],
+            ], $qnaItems);
+            $qnaStats = $this->text->buildCorpusStats($qnaDocs);
+
+            $chunkTokenSets = [];
+            $chunkTitleTokenSets = [];
+            $chunkCleanTitles = [];
+            $kbVocabSet = [];
+            foreach ($chunks as $idx => $chunk) {
+                $cleanSource = $this->cleanSourceName((string) $chunk['source']);
+                $cleanTitle = $chunk['title'] !== '' && $chunk['title'] !== $chunk['source']
+                    ? $cleanSource.' - '.$chunk['title']
+                    : $cleanSource;
+                $chunkCleanTitles[$idx] = $cleanTitle;
+                $chunkTitleTokenSets[$idx] = array_flip(
+                    $this->text->tokenize($cleanTitle, false)
+                );
+                $tokensAll = $this->text->tokenize($cleanTitle.' '.$chunk['content'], false);
+                $chunkTokenSets[$idx] = array_flip($tokensAll);
+                foreach ($tokensAll as $tok) {
+                    $kbVocabSet[$tok] = true;
+                }
+            }
+
+            return [
+                'chunks' => $chunks,
+                'qna_items' => $qnaItems,
+                'catalog' => $this->buildCatalogIndex($chunks),
+                'idf' => $stats['idf'],
+                'vocab' => $stats['vocab'],
+                'doc_count' => $stats['doc_count'],
+                'qna_idf' => $qnaStats['idf'],
+                'qna_vocab' => $qnaStats['vocab'],
+                'chunk_token_sets' => $chunkTokenSets,
+                'chunk_title_token_sets' => $chunkTitleTokenSets,
+                'chunk_clean_titles' => $chunkCleanTitles,
+                'kb_vocab_set' => $kbVocabSet,
+            ];
+        });
+
+        // Prevent unbounded memory growth in long-running test/worker processes
+        if (count($this->requestIndexMemo) > 24) {
+            $this->requestIndexMemo = [];
+        }
+        $this->requestIndexMemo[$cacheKey] = $index;
+
+        return $index;
+    }
+
+    /**
+     * F5b — Build ultra-lean Lite Context (~900 tok, 0 embeddings, 0 heavy KB chunks) for Out-of-Scope / Chitchat turns.
+     * Keeps FE Config + compact `<catalog_index>` + recent history + rolling summary so System-1 (20B / Luna fast)
+     * responds naturally and gently pivots back to the tenant's configured scope.
+     *
+     * @param  array<string, mixed>  $payload
+     * @param  array<string, mixed>  $ctx
+     * @return array{
+     *     payload: array<string, mixed>,
+     *     compressed: bool,
+     *     mode: string,
+     *     original_tokens: int,
+     *     compressed_tokens: int,
+     *     selected_chunks: int,
+     *     selected_qna: int,
+     *     pruned_files: ?string
+     * }
+     */
+    public function buildOutOfScopeLitePayload(array $payload, array $ctx): array
+    {
+        $noop = [
+            'payload' => $payload,
+            'compressed' => false,
+            'mode' => 'lite_oos',
+            'original_tokens' => 0,
+            'compressed_tokens' => 0,
+            'selected_chunks' => 0,
+            'selected_qna' => 0,
+            'pruned_files' => '0',
+        ];
+
+        $messages = is_array($payload['messages'] ?? null) ? $payload['messages'] : [];
+        $systemIndex = null;
+        foreach ($messages as $idx => $message) {
+            if (is_array($message) && strtolower((string) ($message['role'] ?? '')) === 'system' && is_string($message['content'] ?? null)) {
+                $systemIndex = $idx;
+                break;
+            }
+        }
+
+        if ($systemIndex === null) {
+            return $noop;
+        }
+
+        $systemPrompt = $messages[$systemIndex]['content'];
+        $originalTokens = $this->estimateVietnameseTokens(mb_strlen($systemPrompt, 'UTF-8'));
+        $index = $this->getCorpusIndex($ctx, $systemPrompt);
+        $catalog = (string) ($index['catalog'] ?? '');
+
+        $newSystemPrompt = $systemPrompt;
+        if (str_contains($newSystemPrompt, '<qna_list>')) {
+            $newSystemPrompt = preg_replace(
+                '/<qna_list>.*?<\/qna_list>/su',
+                "<qna_list>\n(Câu hỏi ngoài phạm vi Q&A)\n</qna_list>",
+                $newSystemPrompt,
+                1
+            ) ?? $newSystemPrompt;
+        }
+
+        if (str_contains($newSystemPrompt, '<knowledge_base>')) {
+            $liteParts = [];
+            if ($catalog !== '') {
+                $liteParts[] = "<catalog_index>\n{$catalog}\n</catalog_index>";
+            }
+            // If FE instructions explicitly ask to pitch promotions on casual/open turns, include the #1 promo chunk concisely
+            if ($this->feGuidanceMentionsPromo($ctx)) {
+                $chunks = is_array($index['chunks'] ?? null) ? $index['chunks'] : [];
+                $titles = is_array($index['chunk_clean_titles'] ?? null) ? $index['chunk_clean_titles'] : [];
+                $openIds = $this->findOpenQueryChunkIds($chunks, $titles, true);
+                if (isset($openIds[0], $chunks[$openIds[0]])) {
+                    $promoChunk = $chunks[$openIds[0]];
+                    $pName = htmlspecialchars((string) $promoChunk['source'], ENT_QUOTES, 'UTF-8');
+                    $pBody = mb_substr(trim((string) $promoChunk['content']), 0, 600, 'UTF-8');
+                    $liteParts[] = "<file name=\"{$pName}\">\n{$pBody}\n</file>";
+                }
+            }
+            $kbLite = $liteParts !== []
+                ? "<knowledge_base>\n".implode("\n\n", $liteParts)."\n</knowledge_base>"
+                : "<knowledge_base>\n(Câu hỏi ngoài phạm vi tài liệu)\n</knowledge_base>";
+            $newSystemPrompt = preg_replace(
+                '/<knowledge_base>.*?<\/knowledge_base>/su',
+                $this->escapeReplacement($kbLite),
+                $newSystemPrompt,
+                1
+            ) ?? $newSystemPrompt;
+        }
+
+        $messages[$systemIndex]['content'] = $newSystemPrompt;
+        $payload['messages'] = $messages;
+
+        return [
+            'payload' => $payload,
+            'compressed' => true,
+            'mode' => 'lite_oos',
+            'original_tokens' => $originalTokens,
+            'compressed_tokens' => $this->estimateVietnameseTokens(mb_strlen($newSystemPrompt, 'UTF-8')),
+            'selected_chunks' => 0,
+            'selected_qna' => 0,
+            'pruned_files' => '0',
+        ];
+    }
+
+    /**
+     * Extract high-IDF domain terms for any website KB (used by FAQ Cache for industry-agnostic entity safety).
+     * Uses the shared 1h Cached KB Metadata Index (O(query_tokens), zero corpus recomputation).
+     *
+     * @param  array<string, mixed>  $ctx
+     * @param  array<string, mixed>|null  $precomputedIndex
+     * @return list<string>
+     */
+    public function extractHighIdfEntities(string $text, array $ctx, ?array $precomputedIndex = null): array
+    {
+        $index = $precomputedIndex ?? $this->getCorpusIndex($ctx);
+        $idf = is_array($index['idf'] ?? null) ? $index['idf'] : [];
+        $vocab = is_array($index['vocab'] ?? null) ? $index['vocab'] : [];
+        $docCount = (int) ($index['doc_count'] ?? 0);
+        if ($idf === [] || $docCount === 0) {
             return [];
         }
 
         $tokens = $this->text->tokenize($text, true);
         $entities = [];
-        $n = max($stats['doc_count'], 1);
+        $n = max($docCount, 1);
         // High-IDF threshold: terms appearing in <= ~35% of corpus chunks
         $threshold = log(1.0 + (($n - ($n * 0.35) + 0.5) / (($n * 0.35) + 0.5))) + 0.25;
 

@@ -3,22 +3,44 @@
 namespace App\Services\Gateway\Stages;
 
 use App\Services\Gateway\GatewayContext;
+use App\Services\Gateway\GatewayLogger;
+use App\Services\Satek\SatekChatGuardService;
+use App\Services\Satek\SatekFaqCacheService;
+use App\Services\Satek\SatekFastRouterService;
 use App\Services\Satek\SatekQueryNormalizerService;
 
 /**
- * Selective System-1 LLM Query Normalization Stage:
- * Runs ONLY when Vietnamese phonotactics detects a suspected typo/Telex glitch outside tenant KB vocab.
- * Enriches `$context->satekCtx` with `normalized_user_message` so FAQ Cache, FastRouter, CloudRAG,
- * and the Main LLM all operate on the clean intended meaning while keeping raw logs intact.
+ * F3 — Selective System-1 LLM (20B / Luna không thinking) Full-Sentence Vietnamese Normalization Stage:
+ *  - Skips clean accented Vietnamese & English at 0ms.
+ *  - Normalizes accentless / Telex / teencode messages into standard Vietnamese.
+ *  - Immediately runs a 0.05ms Security Guardrail re-lint + 1ms Exact Cache / Deterministic re-check
+ *    (and writes a `faq_alias` pointer so future identical typos hit F2 in 0ms without calling 20B).
  */
 class QueryNormalizationStage
 {
+    private readonly SatekChatGuardService $satekGuard;
+
+    private readonly SatekFaqCacheService $faqCache;
+
+    private readonly SatekFastRouterService $fastRouter;
+
+    private readonly GatewayLogger $logger;
+
     public function __construct(
         private readonly SatekQueryNormalizerService $normalizer,
-    ) {}
+        ?SatekChatGuardService $satekGuard = null,
+        ?SatekFaqCacheService $faqCache = null,
+        ?SatekFastRouterService $fastRouter = null,
+        ?GatewayLogger $logger = null,
+    ) {
+        $this->satekGuard = $satekGuard ?? app(SatekChatGuardService::class);
+        $this->faqCache = $faqCache ?? app(SatekFaqCacheService::class);
+        $this->fastRouter = $fastRouter ?? app(SatekFastRouterService::class);
+        $this->logger = $logger ?? app(GatewayLogger::class);
+    }
 
     /**
-     * @return array<string, mixed>|null Always returns null (enrichment stage, never short-circuits)
+     * @return array{ok: bool, status: int, data: array<string, mixed>, key_name: string}|null
      */
     public function handle(GatewayContext $context): ?array
     {
@@ -26,6 +48,7 @@ class QueryNormalizationStage
             return null;
         }
 
+        $startedAt = hrtime(true);
         $result = $this->normalizer->normalizeIfNeeded($context->satekCtx);
         if (! $result['suspected_typo']) {
             return null;
@@ -35,8 +58,100 @@ class QueryNormalizationStage
         $context->satekCtx['typo_repaired'] = $result['repaired'];
         $context->satekCtx['typo_normalizer_key'] = $result['key_name'];
 
-        if ($result['repaired'] && $result['normalized'] !== '') {
-            $context->satekCtx['normalized_user_message'] = $result['normalized'];
+        if (! $result['repaired'] || $result['normalized'] === '') {
+            return null;
+        }
+
+        $normalized = $result['normalized'];
+        $context->satekCtx['normalized_user_message'] = $normalized;
+
+        // 1. 0.05ms Post-Normalization Security Guardrail Re-lint (catches obfuscated/typo prompt injections)
+        if (config('cloudflare.fast_path_injection_shield', true) && $this->satekGuard->isHardSecurityAttack($normalized)) {
+            $context->satekCtx['is_prompt_injection'] = true;
+            $context->satekCtx['is_hard_security_attack'] = true;
+
+            $body = $this->satekGuard->buildFastPathRefusalBody($context->satekCtx, $context->payload, 'security');
+            $content = is_string($body['choices'][0]['message']['content'] ?? null)
+                ? $body['choices'][0]['message']['content']
+                : null;
+
+            $this->logger->record(
+                context: $context,
+                keyLabel: 'shield:injection',
+                model: $context->resolvedModel,
+                statusCode: 200,
+                usage: is_array($body['usage'] ?? null) ? $body['usage'] : null,
+                durationMs: max(1, GatewayContext::elapsedMs($startedAt)),
+                errorMessage: null,
+                responseText: $content,
+                reasoningText: "[F3 Post-Norm SecurityShield blocked obfuscated injection after normalizing to: \"{$normalized}\"]",
+            );
+
+            return [
+                'ok' => true,
+                'status' => 200,
+                'data' => $body,
+                'key_name' => 'shield:injection',
+            ];
+        }
+
+        // 2. 0ms Deterministic Re-check on normalized Vietnamese (e.g. "cam on shop nhiu" -> "Cảm ơn shop nhiều")
+        $det = $this->fastRouter->evaluateDeterministic($context->payload, $context->satekCtx);
+        if ($det !== null && ! empty($det['handled']) && is_array($det['body'] ?? null)) {
+            $keyLabel = (string) ($det['route_key'] ?? 'router:fast');
+            $body = $det['body'];
+            $content = is_string($body['choices'][0]['message']['content'] ?? null)
+                ? $body['choices'][0]['message']['content']
+                : null;
+
+            $this->logger->record(
+                context: $context,
+                keyLabel: $keyLabel,
+                model: $context->resolvedModel,
+                statusCode: 200,
+                usage: is_array($body['usage'] ?? null) ? $body['usage'] : null,
+                durationMs: max(1, GatewayContext::elapsedMs($startedAt)),
+                errorMessage: null,
+                responseText: $content,
+                reasoningText: "[F3 Post-Norm {$keyLabel}: \"{$normalized}\"]",
+            );
+
+            return [
+                'ok' => true,
+                'status' => 200,
+                'data' => $body,
+                'key_name' => $keyLabel,
+            ];
+        }
+
+        // 3. ~1ms Local Exact FAQ Cache Re-check (automatically writes `faq_alias` pointer on hit!)
+        $cached = $this->faqCache->lookupLocalOnly($context->satekCtx, $context->payload);
+        if ($cached !== null) {
+            $body = $cached['body'];
+            $content = is_string($body['choices'][0]['message']['content'] ?? null)
+                ? $body['choices'][0]['message']['content']
+                : null;
+            $matchType = (string) ($cached['match_type'] ?? 'exact');
+            $keyLabel = $matchType === 'semantic' ? 'cache:faq_semantic' : 'cache:faq';
+
+            $this->logger->record(
+                context: $context,
+                keyLabel: $keyLabel,
+                model: $context->resolvedModel,
+                statusCode: 200,
+                usage: is_array($body['usage'] ?? null) ? $body['usage'] : null,
+                durationMs: max(1, GatewayContext::elapsedMs($startedAt)),
+                errorMessage: null,
+                responseText: $content,
+                reasoningText: "F3 Post-Norm FAQ cache hit ({$matchType}) #{$cached['cache_id']} (similarity: {$cached['similarity']}) · normalized: \"{$normalized}\"",
+            );
+
+            return [
+                'ok' => true,
+                'status' => 200,
+                'data' => $body,
+                'key_name' => $keyLabel,
+            ];
         }
 
         return null;

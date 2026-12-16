@@ -38,6 +38,7 @@ class GatewayContext
         public ?User $user = null,
         public ?string $tokenName = null,
         public ?WidgetClient $widgetClient = null,
+        public ?string $sessionKey = null,
     ) {
         $this->upstreamPayload = $payload;
         $this->requestMessages = is_array($payload['messages'] ?? null) ? $payload['messages'] : null;

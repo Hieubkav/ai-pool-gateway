@@ -5,7 +5,16 @@ namespace App\Services\Gateway\Stages;
 use App\Services\Gateway\GatewayContext;
 use App\Services\Gateway\GatewayLogger;
 use App\Services\Satek\SatekChatGuardService;
+use Illuminate\Support\Facades\RateLimiter;
+use Throwable;
 
+/**
+ * F1 — Unified 4-in-1 0ms Guard Stage (applies to ALL traffic: Satek CRM + CDN Widgets + OpenAI API):
+ *  1. Security Guardrail (accented + accentless prompt injection, XML spoofing, exploit requests)
+ *  2. Input Length & Garbage Repetition DoS Guard (> 1,500 chars / repeated spam)
+ *  3. Session-Scoped Dual Fixed-Window Rate Limiter (6 req/10s & 20 req/60s) + Duplicate Burst Shield
+ *  4. Media-Only Guard (image/file attachment with < 12 text chars; multi-part queries pass through!)
+ */
 class SecurityAndMediaStage
 {
     public function __construct(
@@ -18,29 +27,80 @@ class SecurityAndMediaStage
      */
     public function handle(GatewayContext $context): ?array
     {
-        if (! $context->isSatek()) {
-            return null;
-        }
-
+        // 1. Hard Security Attack / Prompt Injection Guardrail (0ms, 0 tokens)
         if (config('cloudflare.fast_path_injection_shield', true) && ! empty($context->satekCtx['is_hard_security_attack'])) {
             return $this->refuse(
                 $context,
                 reasonType: 'security',
                 keyLabel: 'shield:injection',
-                note: '[SecurityShield fast-path blocked prompt injection / exploit attempt (0 tokens)]',
+                note: '[F1 SecurityShield blocked prompt injection / exploit attempt (0 tokens)]',
             );
         }
 
+        // 2. Prompt Length / Garbage Repetition DoS Guard (0ms, 0 tokens)
+        if (! empty($context->satekCtx['is_too_long'])) {
+            return $this->refuse(
+                $context,
+                reasonType: 'too_long',
+                keyLabel: 'shield:too_long',
+                note: '[F1 LengthShield blocked oversized or repetitive message (> max_user_message_chars, 0 tokens)]',
+            );
+        }
+
+        // 3. Session-Scoped Dual Fixed-Window Rate Limiter (6/10s & 20/60s)
+        // Strictly scoped to end-user sessionKey (widget:{id}:chat:{chatId} or explicit API user/X-Session-Id)
+        // so server-to-server CRM callers sharing one IP are NEVER falsely throttled.
+        if ($this->isSessionRateLimited($context)) {
+            return $this->refuse(
+                $context,
+                reasonType: 'rate_limited',
+                keyLabel: 'shield:rate_limit',
+                note: '[F1 RateLimitShield blocked burst > 6/10s or > 20/60s for session (0 tokens)]',
+            );
+        }
+
+        // 4. Text-Only Media Guard (ONLY when message is media-only; multi-part text + image passes through!)
         if (config('cloudflare.text_only_media_guard', true) && ! empty($context->satekCtx['is_media_only'])) {
             return $this->refuse(
                 $context,
                 reasonType: 'media',
                 keyLabel: 'shield:media',
-                note: '[MediaShield fast-path redirected image/file upload on text-only channel (0 tokens)]',
+                note: '[F1 MediaShield redirected media-only upload on text-only channel (0 tokens)]',
             );
         }
 
         return null;
+    }
+
+    private function isSessionRateLimited(GatewayContext $context): bool
+    {
+        if (! config('cloudflare.rate_limit_enabled', true)) {
+            return false;
+        }
+
+        $sessionKey = trim((string) ($context->sessionKey ?? ''));
+        if ($sessionKey === '') {
+            return false;
+        }
+
+        $limit10s = max(1, (int) config('cloudflare.rate_limit_10s', 6));
+        $limit60s = max($limit10s, (int) config('cloudflare.rate_limit_60s', 20));
+        $hash = hash('sha256', $sessionKey);
+        $shortKey = 'gw_rl_10s:'.$hash;
+        $longKey = 'gw_rl_60s:'.$hash;
+
+        try {
+            if (RateLimiter::tooManyAttempts($shortKey, $limit10s) || RateLimiter::tooManyAttempts($longKey, $limit60s)) {
+                return true;
+            }
+
+            RateLimiter::hit($shortKey, 10);
+            RateLimiter::hit($longKey, 60);
+        } catch (Throwable) {
+            return false;
+        }
+
+        return false;
     }
 
     /**

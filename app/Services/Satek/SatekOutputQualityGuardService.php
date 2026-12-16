@@ -86,6 +86,12 @@ class SatekOutputQualityGuardService
             $instructions[] = 'LỖI THIẾU ĐƯỜNG DẪN KHÁCH YÊU CẦU: Khách đã hỏi rõ đường dẫn/link tham khảo và trong <knowledge_base>/<qna_list> ĐÃ CÓ SẴN URL `https://...` hợp lệ, nhưng câu trả lời trước lại bỏ sót link! Hãy viết lại câu trả lời kèm chính xác đường dẫn `https://...` nguyên văn từ tài liệu.';
         }
 
+        // 5. Fake Image Promise on Text-Only Channel: Model falsely claims it sent/attached an image below
+        if (config('cloudflare.text_only_media_guard', true) && $this->hasFakeImagePromise($reply)) {
+            $defects[] = 'fake_image_promise';
+            $instructions[] = 'LỖI HỨA ẢNH ẢO (KÊNH CHAT CHỈ HỖ TRỢ VĂN BẢN): Câu trả lời trước nói đã gửi/đính kèm ảnh bên dưới, NHƯNG kênh chat chỉ hỗ trợ văn bản! Hãy viết lại: xóa mọi câu hứa gửi ảnh, thông báo ngắn gọn là kênh chat không gửi được ảnh, và trả lời đầy đủ tất cả các ý bằng chữ còn lại của khách.';
+        }
+
         if ($defects === []) {
             return $pass;
         }
@@ -272,5 +278,16 @@ class SatekOutputQualityGuardService
         }
 
         return preg_match('/https?:\/\/[^\s)\]>,"\'`]+/i', $kbAndQna) === 1;
+    }
+
+    /**
+     * Detect false claims that the bot sent/attached/displayed an image on a text-only chatbox.
+     */
+    private function hasFakeImagePromise(string $reply): bool
+    {
+        return preg_match(
+            '/(?:(?:đã|xin)\s+(?:gửi|đính\s+kèm|kèm\s+theo)\s+(?:hình\s+ảnh|ảnh|hình\s+minh\s+họa)(?:\s+(?:bên\s+dưới|ở\s+dưới|sau\s+đây))?|xem\s+(?:hình\s+ảnh|ảnh\s+minh\s+họa)\s+(?:bên\s+dưới|ở\s+dưới)|dưới\s+đây\s+là\s+(?:hình\s+ảnh|ảnh\s+minh\s+họa)|!\[[^\]]*\]\([^\)]+\)|(?:here\s+is|see)\s+the\s+image\s+below|i\s+have\s+(?:attached|sent)\s+(?:the\s+|an?\s+)?image)/ui',
+            $reply
+        ) === 1;
     }
 }

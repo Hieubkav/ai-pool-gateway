@@ -26,8 +26,14 @@ class ChatCompletionController extends Controller
 
         $user = $request->user();
         $tokenName = $user?->currentAccessToken()?->name;
+        $sessionKey = trim((string) ($validated['user'] ?? $request->header('X-Session-Id') ?? ''));
 
-        $result = $gateway->chatCompletions($validated, $user, $tokenName);
+        $result = $gateway->chatCompletions(
+            payload: $validated,
+            user: $user,
+            tokenName: $tokenName,
+            sessionKey: $sessionKey !== '' ? 'api:'.$sessionKey : null,
+        );
 
         $response = response()->json($result['data'], $result['status']);
 

@@ -7,20 +7,64 @@ use App\Services\Nlp\VietnameseTextHelper;
 
 class SatekFastRouterService
 {
+    private ?SatekFaqCacheService $faqCache;
+
     public function __construct(
         private readonly CloudflareRerankerService $reranker,
         private readonly SatekChatGuardService $guard,
         private readonly SatekCloudRagService $cloudRag,
         private readonly VietnameseTextHelper $text,
         private readonly LeadAndSummaryExtractor $lead,
-    ) {}
+        ?SatekFaqCacheService $faqCache = null,
+    ) {
+        $this->faqCache = $faqCache;
+    }
 
     /**
-     * Evaluate a Satek request via:
-     *  - Stage A (0ms PHP, 0 neurons): deterministic greeting, thanks/bye, pure lead drop,
-     *    explicit human handoff, and clear off-topic refusal (strictly guarded by 0 KB overlap).
-     *  - Stage B (1 batched @cf/baai/bge-reranker-base call): simultaneously scores KB File Descriptors
-     *    (for File-Level Pruning) and enriched Tenant Q&A items (Q + first part of A for Direct Q&A Exit).
+     * F2 / F3 — 0ms Pure-PHP Deterministic Fast-Path (greeting, thanks/bye, handoff, lead-only, optional off-topic).
+     * Runs BEFORE 20B Normalization in F2 and re-runs after 20B Normalization in F3.
+     *
+     * @param  array<string, mixed>  $payload
+     * @param  array<string, mixed>  $ctx
+     * @return array{handled: bool, route_key: string, body: array<string, mixed>, reason: string}|null
+     */
+    public function evaluateDeterministic(array $payload, array $ctx): ?array
+    {
+        if (! config('cloudflare.fast_router_enabled', true) || ! ($ctx['is_satek'] ?? false)) {
+            return null;
+        }
+
+        if (! empty($ctx['has_media']) || ! empty($ctx['is_prompt_injection'])) {
+            return null;
+        }
+
+        $latest = trim((string) ($ctx['normalized_user_message'] ?? $ctx['latest_user_message'] ?? ''));
+        if ($latest === '') {
+            return null;
+        }
+
+        $corpusIndex = $this->cloudRag->getCorpusIndex($ctx);
+        $kbEntities = $this->cloudRag->extractHighIdfEntities($latest, $ctx, $corpusIndex);
+        $hasKbOverlap = $kbEntities !== [] || $this->hasKbVocabularyOverlapFromIndex($latest, $corpusIndex);
+        $hasClearBusinessCue = $this->hasClearBusinessInquiryCue($latest);
+        $hasComplexClause = $this->hasComplexOrCorrectionClause($latest);
+
+        return $this->tryDeterministicFastPath(
+            $latest,
+            $ctx,
+            $payload,
+            $hasComplexClause,
+            $hasClearBusinessCue,
+            $hasKbOverlap,
+            $corpusIndex,
+        );
+    }
+
+    /**
+     * F4 — Unified 1-Call Batch Reranker (<= 48 slots: up to 18 Q&A FE + 10 Semantic FAQ Cache + 20 File Descriptors).
+     *  - Priority 1: Direct Q&A Exit (score >= 0.84, margin >= 0.10) -> `router:qna_direct`
+     *  - Priority 2: Semantic FAQ Cache Hit (score >= 0.86) -> `cache:faq_semantic`
+     *  - Miss: passes `file_scores`, `qna_scores`, `max_scope_score`, `scope_determined` into F5/F6!
      *
      * @param  array<string, mixed>  $payload
      * @param  array<string, mixed>  $ctx
@@ -32,10 +76,12 @@ class SatekFastRouterService
      *     neurons: float,
      *     reranker_key: ?string,
      *     file_scores: array<string, float>,
-     *     qna_scores: array<int, float>
+     *     qna_scores: array<int, float>,
+     *     max_scope_score: float,
+     *     scope_determined: bool
      * }
      */
-    public function evaluate(array $payload, array $ctx): array
+    public function evaluate(array $payload, array $ctx, bool $runDeterministic = true): array
     {
         $pass = [
             'handled' => false,
@@ -46,6 +92,8 @@ class SatekFastRouterService
             'reranker_key' => null,
             'file_scores' => [],
             'qna_scores' => [],
+            'max_scope_score' => 0.0,
+            'scope_determined' => false,
         ];
 
         if (! config('cloudflare.fast_router_enabled', true) || ! ($ctx['is_satek'] ?? false)) {
@@ -56,16 +104,18 @@ class SatekFastRouterService
             return $pass;
         }
 
-        $latest = trim((string) ($ctx['latest_user_message'] ?? ''));
+        // Bug 2 fix: always prefer normalized_user_message when F3 repaired typos/accentless text
+        $latest = trim((string) ($ctx['normalized_user_message'] ?? $ctx['latest_user_message'] ?? ''));
         if ($latest === '') {
             return $pass;
         }
 
         $parsed = is_array($ctx['parsed'] ?? null) ? $ctx['parsed'] : [];
-        $chunks = is_array($parsed['knowledge_chunks'] ?? null) ? $parsed['knowledge_chunks'] : [];
-        $qnaItems = is_array($parsed['qna_items'] ?? null) ? $parsed['qna_items'] : [];
-        $kbEntities = $this->cloudRag->extractHighIdfEntities($latest, $ctx);
-        $hasKbOverlap = $kbEntities !== [] || $this->hasKbVocabularyOverlap($latest, $chunks);
+        $corpusIndex = $this->cloudRag->getCorpusIndex($ctx);
+        $chunks = is_array($corpusIndex['chunks'] ?? null) ? $corpusIndex['chunks'] : [];
+        $qnaItems = is_array($corpusIndex['qna_items'] ?? null) ? $corpusIndex['qna_items'] : [];
+        $kbEntities = $this->cloudRag->extractHighIdfEntities($latest, $ctx, $corpusIndex);
+        $hasKbOverlap = $kbEntities !== [] || $this->hasKbVocabularyOverlapFromIndex($latest, $corpusIndex);
         $hasClearBusinessCue = $this->hasClearBusinessInquiryCue($latest);
         $hasComplexClause = $this->hasComplexOrCorrectionClause($latest);
         $subQueries = $this->cloudRag->decomposeQuery($latest);
@@ -78,24 +128,27 @@ class SatekFastRouterService
             || (! $hasKbOverlap && mb_strlen($latest, 'UTF-8') <= 28)
         );
 
-        // Stage A: 0ms Pure-PHP Deterministic Fast-Paths (0 Neurons, 0 LLM tokens)
-        $stageA = $this->tryDeterministicFastPath(
-            $latest,
-            $ctx,
-            $payload,
-            $hasComplexClause,
-            $hasClearBusinessCue,
-            $hasKbOverlap
-        );
-        if ($stageA !== null) {
-            return array_merge($pass, $stageA);
+        // Optional Stage A when evaluate() is called directly without F2 pre-check
+        if ($runDeterministic) {
+            $stageA = $this->tryDeterministicFastPath(
+                $latest,
+                $ctx,
+                $payload,
+                $hasComplexClause,
+                $hasClearBusinessCue,
+                $hasKbOverlap,
+                $corpusIndex,
+            );
+            if ($stageA !== null) {
+                return array_merge($pass, $stageA);
+            }
         }
 
         if (! $this->reranker->isEnabled()) {
             return $pass;
         }
 
-        // Stage B: 1-Call Batch Gatekeeper (@cf/baai/bge-reranker-base) for File Pruning + Direct Q&A Exit
+        // F4: Unified 1-Call Batch Reranker (<= 48 slots: 18 Q&A + 10 Semantic FAQ Cache + 20 Files)
         $responseStyle = (string) ($parsed['response_style'] ?? 'friendly');
         $isConsultativeAdvisory = $responseStyle === 'consultative'
             && (bool) preg_match('/(?:tư\s+vấn|nên\s+chọn|so\s+sánh|khác\s+nhau|tối\s+ưu|phù\s+hợp|phân\s+tích|gợi\s+ý)/ui', $latest);
@@ -109,13 +162,18 @@ class SatekFastRouterService
         $fileDescriptors = $this->buildFileDescriptors($chunks, $latest);
         $qnaCandidates = $this->selectBatchQnaCandidates($qnaItems, $latest, (string) ($ctx['language'] ?? 'vi'));
 
-        $baseMaxFiles = max(2, (int) config('cloudflare.rag_file_pruning_max_files', 3));
-        $pruneTriggerFiles = $isMultiTopic ? ($baseMaxFiles + 1) : $baseMaxFiles;
-        $wantFileBatch = (bool) config('cloudflare.rag_file_pruning_enabled', true)
-            && count($fileDescriptors) > $pruneTriggerFiles;
-        $wantQnaBatch = $qnaCandidates !== [];
+        $faqCandidates = [];
+        $maxFaqSlots = max(0, (int) config('cloudflare.fast_router_max_batch_cache', 10));
+        if ($maxFaqSlots > 0 && config('cloudflare.faq_cache_enabled', true) && config('cloudflare.faq_cache_reranker_enabled', true)) {
+            $faqService = $this->faqCache ?? app(SatekFaqCacheService::class);
+            $faqCandidates = $faqService->collectSemanticCandidates($ctx, $payload, $maxFaqSlots);
+        }
 
-        if (! $wantFileBatch && ! $wantQnaBatch) {
+        $wantFileBatch = $fileDescriptors !== [];
+        $wantQnaBatch = $qnaCandidates !== [];
+        $wantFaqBatch = $faqCandidates !== [];
+
+        if (! $wantFileBatch && ! $wantQnaBatch && ! $wantFaqBatch) {
             return $pass;
         }
 
@@ -136,12 +194,18 @@ class SatekFastRouterService
             }
         }
 
+        if ($wantFaqBatch) {
+            foreach ($faqCandidates as $faqIdx => $faqRow) {
+                $slots[] = ['kind' => 'faq', 'key' => $faqIdx];
+                $batchContexts[] = $faqRow['question'];
+            }
+        }
+
         if ($batchContexts === []) {
             return $pass;
         }
 
-        // Preserves full Vietnamese diacritics; for short follow-ups ("Gói nào dị") include the previous assistant reply
-        // so File-Level Pruning never drops the file containing what the bot just offered.
+        // Preserves full Vietnamese diacritics; for short follow-ups include the previous assistant reply
         $lastAssistant = trim((string) ($parsed['last_assistant_message'] ?? ''));
         $rerankQuery = ($isFollowUp && $lastAssistant !== '')
             ? trim($latest.' '.mb_substr($lastAssistant, 0, 220, 'UTF-8'))
@@ -153,6 +217,7 @@ class SatekFastRouterService
 
         $fileScores = [];
         $qnaScores = [];
+        $faqScores = [];
 
         foreach ($rerank['results'] as $row) {
             $slot = $slots[$row['id']] ?? null;
@@ -163,19 +228,28 @@ class SatekFastRouterService
             match ($slot['kind']) {
                 'file' => $fileScores[(string) $slot['key']] = $row['score'],
                 'qna' => $qnaScores[(int) $slot['key']] = $row['score'],
+                'faq' => $faqScores[(int) $slot['key']] = $row['score'],
                 default => null,
             };
         }
 
         arsort($fileScores);
         arsort($qnaScores);
+        arsort($faqScores);
+
+        $maxFileScore = $fileScores !== [] ? (float) reset($fileScores) : 0.0;
+        $maxQnaScore = $qnaScores !== [] ? (float) reset($qnaScores) : 0.0;
+        $maxScopeScore = max($maxFileScore, $maxQnaScore);
+        $scopeDetermined = $fileScores !== [] || $qnaScores !== [];
 
         $pass['neurons'] = $rerank['neurons'];
         $pass['reranker_key'] = $rerank['key_name'];
         $pass['file_scores'] = $fileScores;
         $pass['qna_scores'] = $qnaScores;
+        $pass['max_scope_score'] = round($maxScopeScore, 4);
+        $pass['scope_determined'] = $scopeDetermined;
 
-        // Direct Q&A Match (router:qna_direct) — 0% hallucination, ~150ms, 0 LLM tokens
+        // Priority 1: Direct Q&A Exit (router:qna_direct) — 0% hallucination, ~150ms, 0 LLM tokens
         if ($canFastRouteQna && $qnaScores !== []) {
             $qnaThreshold = max(0.5, min(1.0, (float) config('cloudflare.fast_router_qna_threshold', 0.84)));
             $qnaMargin = max(0.0, (float) config('cloudflare.fast_router_qna_margin', 0.10));
@@ -189,29 +263,65 @@ class SatekFastRouterService
                 $matchedQna = $qnaItems[$topQnaIdx] ?? null;
                 $answer = is_array($matchedQna) ? trim((string) ($matchedQna['answer'] ?? '')) : '';
 
-                if ($answer !== '') {
+                if ($answer !== '' && ! $this->isRepeatingLastAssistant($answer, $lastAssistant)) {
                     if (! empty($ctx['effective_phone'])) {
                         $answer = $this->guard->stripContactAskCta($answer);
                     }
-                    // E6: Under `direct` style, condense verbose multi-paragraph Q&A answers or yield to LLM if core is still too long
                     if ($responseStyle === 'direct') {
                         $condensed = $this->guard->condenseDirectQnaAnswer($answer, 420);
                         if ($condensed === null) {
-                            return $pass;
+                            $answer = '';
+                        } else {
+                            $answer = $condensed;
                         }
-                        $answer = $condensed;
                     }
-                    $answer = $this->guard->enforceStyleAndRegisterPostGuard($answer, $ctx);
-                    $answer .= $this->buildLeadAckSuffix($ctx);
 
+                    if ($answer !== '') {
+                        $answer = $this->guard->enforceStyleAndRegisterPostGuard($answer, $ctx);
+                        $answer .= $this->buildLeadAckSuffix($ctx);
+
+                        return array_merge($pass, [
+                            'handled' => true,
+                            'route_key' => 'router:qna_direct',
+                            'body' => $this->buildRoutedBody($ctx, $payload, $answer, 'qna_direct', (string) ($matchedQna['question'] ?? $latest), $rerank['neurons']),
+                            'reason' => sprintf(
+                                '[F4 BatchReranker router:qna_direct score=%.3f margin=%.3f · %.4f neurons · 0 LLM tokens]',
+                                $topQnaScore,
+                                $topQnaScore - $secondQnaScore,
+                                $rerank['neurons']
+                            ),
+                        ]);
+                    }
+                }
+            }
+        }
+
+        // Priority 2: Semantic FAQ Cache Hit (cache:faq_semantic) — unified inside the same 1-call batch!
+        if ($faqScores !== []) {
+            $faqThreshold = max(0.5, min(1.0, (float) config('cloudflare.faq_cache_reranker_threshold', 0.86)));
+            $topFaqIdx = array_key_first($faqScores);
+            $topFaqScore = $topFaqIdx !== null ? (float) $faqScores[$topFaqIdx] : 0.0;
+
+            if ($topFaqIdx !== null && $topFaqScore >= $faqThreshold && isset($faqCandidates[$topFaqIdx])) {
+                $faqService = $this->faqCache ?? app(SatekFaqCacheService::class);
+                $served = $faqService->serveMatchedCacheRow(
+                    $faqCandidates[$topFaqIdx]['model'],
+                    $ctx,
+                    $payload,
+                    $topFaqScore,
+                    'semantic',
+                    $rerank['neurons'],
+                );
+
+                if ($served !== null) {
                     return array_merge($pass, [
                         'handled' => true,
-                        'route_key' => 'router:qna_direct',
-                        'body' => $this->buildRoutedBody($ctx, $payload, $answer, 'qna_direct', (string) ($matchedQna['question'] ?? $latest), $rerank['neurons']),
+                        'route_key' => 'cache:faq_semantic',
+                        'body' => $served['body'],
                         'reason' => sprintf(
-                            '[FastRouter router:qna_direct score=%.3f margin=%.3f · %.4f neurons · 0 LLM tokens]',
-                            $topQnaScore,
-                            $topQnaScore - $secondQnaScore,
+                            '[F4 BatchReranker cache:faq_semantic #%d score=%.3f · %.4f neurons · 0 LLM tokens]',
+                            $served['cache_id'],
+                            $topFaqScore,
                             $rerank['neurons']
                         ),
                     ]);
@@ -219,7 +329,7 @@ class SatekFastRouterService
             }
         }
 
-        // Not handled directly -> pass pre-computed file_scores & qna_scores straight into CloudRAG!
+        // Miss -> pass pre-computed file_scores, qna_scores & max_scope_score straight into F5/F6!
         return $pass;
     }
 
@@ -242,6 +352,7 @@ class SatekFastRouterService
         bool $hasComplexClause,
         bool $hasClearBusinessCue,
         bool $hasKbOverlap,
+        array $corpusIndex = [],
     ): ?array {
         $norm = $this->text->normalizeForSearch($latest);
         if ($norm === '') {
@@ -320,8 +431,7 @@ class SatekFastRouterService
             }
             // Strip pure Vietnamese lead-correction boilerplate ("gọi", "đầy đủ", "gõ thiếu", "nhầm số") so "gọi" never collides with "gói" in KB
             $withoutLead = (string) preg_replace('/\b(?:gọi|gõ|thiếu|quên|nhắc|nhầm|sửa|cập\s+nhật|đầy\s+đủ|chính\s+xác|đúng|mới|cũ|hiện\s+tại|tên|số\s+điện\s+thoại|sđt)\b/ui', ' ', $withoutLead);
-            $chunks = is_array($ctx['parsed']['knowledge_chunks'] ?? null) ? $ctx['parsed']['knowledge_chunks'] : [];
-            if (! $this->hasKbVocabularyOverlap($withoutLead, $chunks)) {
+            if (! $this->hasKbVocabularyOverlapFromIndex($withoutLead, $corpusIndex)) {
                 return [
                     'handled' => true,
                     'route_key' => 'router:lead',
@@ -473,7 +583,24 @@ class SatekFastRouterService
         }
 
         if ($grouped === []) {
-            return [];
+            // Single-blob KB fallback descriptor so F4 still computes accurate scope score
+            $titles = [];
+            $preview = '';
+            foreach (array_slice($chunks, 0, 6) as $chunk) {
+                $t = trim((string) ($chunk['title'] ?? ''));
+                if ($t !== '' && ! in_array($t, $titles, true)) {
+                    $titles[] = $t;
+                }
+                if ($preview === '' && trim((string) ($chunk['content'] ?? '')) !== '') {
+                    $preview = mb_substr(trim(preg_replace('/\s+/u', ' ', (string) $chunk['content']) ?? ''), 0, 140, 'UTF-8');
+                }
+            }
+            $fallbackLine = trim(($titles !== [] ? implode('; ', $titles).'. ' : '').$preview);
+            if ($fallbackLine === '') {
+                return [];
+            }
+
+            return ['__kb_default__' => mb_substr($fallbackLine, 0, 320, 'UTF-8')];
         }
 
         $descriptors = [];
@@ -490,7 +617,7 @@ class SatekFastRouterService
             $descriptors[$source] = mb_substr($line, 0, 320, 'UTF-8');
         }
 
-        $maxFiles = max(5, (int) config('cloudflare.fast_router_max_batch_files', 25));
+        $maxFiles = max(5, (int) config('cloudflare.fast_router_max_batch_files', 20));
         if (count($descriptors) <= $maxFiles) {
             return $descriptors;
         }
@@ -571,6 +698,59 @@ class SatekFastRouterService
         }
 
         return $top;
+    }
+
+    /**
+     * O(query_tokens) KB vocabulary overlap check using the shared 1h cached corpus index.
+     *
+     * @param  array<string, mixed>  $corpusIndex
+     */
+    private function hasKbVocabularyOverlapFromIndex(string $query, array $corpusIndex): bool
+    {
+        $kbTokenSet = is_array($corpusIndex['kb_vocab_set'] ?? null) ? $corpusIndex['kb_vocab_set'] : [];
+        if ($kbTokenSet === [] || trim($query) === '') {
+            return false;
+        }
+
+        $genericWords = [
+            'ben', 'nha', 'nhe', 'nhieu', 'hay', 'nao', 'mot', 'hai', 'cau', 'bai',
+            'lam', 'viet', 'giup', 'voi', 'cam', 'on', 'ten', 'sdt', 'dien', 'thoai',
+            'hom', 'nay', 'vua', 'roi', 'may', 'gio', 'luc', 'khi', 'cua', 'cho',
+        ];
+
+        $queryTokens = array_values(array_filter(
+            $this->text->tokenize($query, true),
+            static fn (string $t): bool => strlen($t) >= 3 && ! in_array($t, $genericWords, true)
+        ));
+
+        foreach ($queryTokens as $qTok) {
+            if (isset($kbTokenSet[$qTok])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function isRepeatingLastAssistant(string $candidateAnswer, string $lastAssistant): bool
+    {
+        if (trim($lastAssistant) === '' || trim($candidateAnswer) === '') {
+            return false;
+        }
+
+        $normCand = $this->text->normalizeForSearch($candidateAnswer);
+        $normPrev = $this->text->normalizeForSearch($lastAssistant);
+        if ($normCand === '' || $normPrev === '') {
+            return false;
+        }
+
+        if ($normCand === $normPrev) {
+            return true;
+        }
+
+        similar_text(substr($normCand, 0, 400), substr($normPrev, 0, 400), $pct);
+
+        return $pct >= 88.0;
     }
 
     /**

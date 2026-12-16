@@ -10,6 +10,10 @@ use Throwable;
 
 class SatekFaqCacheService
 {
+    private const ALIAS_TTL_SECONDS = 86400;
+
+    private const MAX_PRUNE_PER_RUN = 2000;
+
     /** @var list<string> */
     private const EXTRA_POLITE_FILLERS = [
         'cho', 'hoi', 'vui', 'long', 'giup', 'voi', 'nhe', 'nha', 'nhi', 'duoc',
@@ -17,6 +21,9 @@ class SatekFaqCacheService
         'oi', 'a', 'da', 'vang', 'xin', 'chao', 'hello', 'hi', 'hey', 'please',
         'can', 'you', 'tell', 'me', 'about', 'what', 'are', 'is', 'the', 'of', 'do',
     ];
+
+    /** @var list<string> Accented content words never dropped as polite fillers ("bán" sell != "bạn" you) */
+    private const PROTECTED_ACCENTED_TOKENS = ['bán', 'bản'];
 
     public function __construct(
         private readonly VietnameseTextHelper $text,
@@ -29,6 +36,7 @@ class SatekFaqCacheService
 
     /**
      * Check whether the latest user message is a stateless FAQ suitable for caching/lookup.
+     * Supports BOTH Satek CRM JSON and non-Satek CDN Widgets (Bug 5c) and reads `normalized_user_message` (Bug 2).
      *
      * @param  array<string, mixed>  $ctx
      * @param  array<string, mixed>  $payload
@@ -39,17 +47,22 @@ class SatekFaqCacheService
             return false;
         }
 
-        if (! ($ctx['is_satek'] ?? false) || ! ($ctx['expects_satek_json'] ?? false)) {
+        $kbHash = (string) ($ctx['kb_hash'] ?? '');
+        if ($kbHash === '' || (! ($ctx['is_satek'] ?? false) && trim((string) ($ctx['parsed']['system_prompt'] ?? '')) === '')) {
             return false;
         }
 
-        if (! empty($ctx['has_media']) || ! empty($ctx['extracted_phone']) || ! empty($ctx['extracted_name']) || ! empty($ctx['is_prompt_injection'])) {
+        if (! empty($ctx['has_media'])
+            || ! empty($ctx['extracted_phone'])
+            || ! empty($ctx['extracted_name'])
+            || ! empty($ctx['is_prompt_injection'])
+            || ! empty($ctx['is_out_of_scope'])) {
             return false;
         }
 
-        $question = trim((string) ($ctx['latest_user_message'] ?? ''));
+        $question = trim((string) ($ctx['normalized_user_message'] ?? $ctx['latest_user_message'] ?? ''));
         $len = mb_strlen($question, 'UTF-8');
-        if ($len < 12 || $len > 220) {
+        if ($len < 10 || $len > 220) {
             return false;
         }
 
@@ -78,29 +91,53 @@ class SatekFaqCacheService
     }
 
     /**
+     * F2 / F3 local 0ms lookup: Exact Canonical Hash + `faq_alias` pointer + strict token match (>= minSimilarity).
+     * Never calls the external reranker (Semantic Cache promotion is unified into F4's 1-call Batch Reranker).
+     *
+     * @param  array<string, mixed>  $ctx
+     * @param  array<string, mixed>  $payload
+     * @return array{body: array<string, mixed>, cache_id: int, similarity: float, match_type: string}|null
+     */
+    public function lookupLocalOnly(array $ctx, array $payload): ?array
+    {
+        return $this->lookup($ctx, $payload, allowSemanticRerank: false);
+    }
+
+    /**
      * Try to serve a strict-matched FAQ cached response for the exact knowledge-base hash & language.
      *
      * @param  array<string, mixed>  $ctx
      * @param  array<string, mixed>  $payload
-     * @return array{body: array<string, mixed>, cache_id: int, similarity: float}|null
+     * @return array{body: array<string, mixed>, cache_id: int, similarity: float, match_type: string}|null
      */
-    public function lookup(array $ctx, array $payload): ?array
+    public function lookup(array $ctx, array $payload, bool $allowSemanticRerank = true): ?array
     {
+        $kbHash = (string) ($ctx['kb_hash'] ?? '');
+        $language = (string) ($ctx['language'] ?? 'vi');
+        if ($kbHash === '' || ! config('cloudflare.faq_cache_enabled', true)) {
+            return null;
+        }
+
+        // 0. Fast 0ms Alias Pointer lookup (maps raw typo/paraphrase -> canonical question_hash BEFORE 20B!)
+        $rawLatest = trim((string) ($ctx['latest_user_message'] ?? ''));
+        $aliasMatch = $this->lookupByAliasPointer($kbHash, $language, $rawLatest);
+        if ($aliasMatch !== null) {
+            $served = $this->serveMatchedCacheRow($aliasMatch, $ctx, $payload, 1.0, 'exact_alias', 0.0);
+            if ($served !== null) {
+                return $served;
+            }
+        }
+
         if (! $this->isCacheableQuestion($ctx, $payload)) {
             return null;
         }
 
-        $question = trim((string) ($ctx['normalized_user_message'] ?? $ctx['latest_user_message'] ?? ''));
-        $kbHash = (string) ($ctx['kb_hash'] ?? '');
-        $language = (string) ($ctx['language'] ?? 'vi');
-        if ($kbHash === '') {
-            return null;
-        }
-
+        $question = trim((string) ($ctx['normalized_user_message'] ?? $rawLatest));
         $tokens = $this->extractFaqTokens($question);
         $canonical = implode(' ', $tokens);
         $questionHash = hash('sha256', $canonical);
-        $queryEntities = $this->cloudRag->extractHighIdfEntities($question, $ctx);
+        $corpusIndex = $this->cloudRag->getCorpusIndex($ctx);
+        $queryEntities = $this->cloudRag->extractHighIdfEntities($question, $ctx, $corpusIndex);
         $querySpecTokens = $this->extractSpecTokens($question);
         $isMultiTopicOrCompare = count($this->cloudRag->decomposeQuery($question)) >= 2
             || (bool) preg_match('/(?:\bso\s+sánh\b|\bcompare\b|\bvs\.?\b|\bkhác\s+nhau\b)/ui', $question);
@@ -124,7 +161,7 @@ class SatekFaqCacheService
             $matchType = $exact ? 'exact' : 'token';
             $rerankNeurons = 0.0;
 
-            // 2. Strict similarity scan across recent/popular FAQs for same kb_hash + language
+            // 2. Strict token similarity scan across recent/popular FAQs (uses precomputed $corpusIndex -> O(1) per row!)
             if (! $matched) {
                 $candidates = AiFaqCache::query()
                     ->where('kb_hash', $kbHash)
@@ -146,15 +183,13 @@ class SatekFaqCacheService
                         continue;
                     }
 
-                    // Pin 1 & Pin 2 (N1): Strict 2-way match on numeric durations (2 năm ≠ 3 năm) & alphanumeric SKUs (Web1 ≠ Web2 ≠ Web3)
                     $candRaw = (string) $candidate->question_raw;
                     $candSpecTokens = $this->extractSpecTokens($candRaw);
                     if ($querySpecTokens !== $candSpecTokens) {
                         continue;
                     }
 
-                    // Pin 3 (N1): Symmetric high-IDF entity guard + multi-topic/comparison isolation
-                    $candEntities = $this->cloudRag->extractHighIdfEntities($candRaw, $ctx);
+                    $candEntities = $this->cloudRag->extractHighIdfEntities($candRaw, $ctx, $corpusIndex);
                     $exactEntityMatch = $queryEntities === $candEntities;
 
                     $candIsMultiOrCompare = count($this->cloudRag->decomposeQuery($candRaw)) >= 2
@@ -172,28 +207,30 @@ class SatekFaqCacheService
                         continue;
                     }
 
-                    // Semantic gray-zone eligibility: symmetric Jaccard >= 0.75 (never asymmetric containment!) so 3-topic/unrelated topics never collide
-                    $semanticEntityCompatible = $exactEntityMatch || (
-                        ! $isMultiTopicOrCompare
-                        && ! $candIsMultiOrCompare
-                        && $queryEntities !== []
-                        && $candEntities !== []
-                        && abs(count($queryEntities) - count($candEntities)) <= 1
-                        && $this->computeEntityOverlap($queryEntities, $candEntities) >= 0.75
-                    );
+                    if ($allowSemanticRerank) {
+                        $semanticEntityCompatible = $exactEntityMatch || (
+                            ! $isMultiTopicOrCompare
+                            && ! $candIsMultiOrCompare
+                            && $queryEntities !== []
+                            && $candEntities !== []
+                            && abs(count($queryEntities) - count($candEntities)) <= 1
+                            && $this->computeEntityOverlap($queryEntities, $candEntities) >= 0.75
+                        );
 
-                    if ($semanticEntityCompatible && $score >= $grayFloor && $score < $minSimilarity) {
-                        $grayZone[] = [
-                            'model' => $candidate,
-                            'question' => $candRaw,
-                            'token_score' => $score,
-                        ];
+                        if ($semanticEntityCompatible && $score >= $grayFloor && $score < $minSimilarity) {
+                            $grayZone[] = [
+                                'model' => $candidate,
+                                'question' => $candRaw,
+                                'token_score' => $score,
+                            ];
+                        }
                     }
                 }
 
-                // 2b. Semantic FAQ Cache promotion via @cf/baai/bge-reranker-base for paraphrased gray-zone candidates
+                // 2b. Standalone Semantic FAQ Cache promotion (used only when FastRouter is explicitly disabled)
                 if (
-                    ! $matched
+                    $allowSemanticRerank
+                    && ! $matched
                     && $grayZone !== []
                     && config('cloudflare.faq_cache_reranker_enabled', true)
                     && $this->reranker->isEnabled()
@@ -219,75 +256,7 @@ class SatekFaqCacheService
                 return null;
             }
 
-            $replyClean = trim((string) $matched->reply_clean);
-            if ($replyClean === '') {
-                return null;
-            }
-
-            // Always apply latest CTA stripper on read when the customer already provided a phone number
-            if (! empty($ctx['effective_phone'])) {
-                $replyClean = $this->guard->stripContactAskCta($replyClean);
-            }
-
-            // Self-healing audit: purge any stale/poisoned cache row with ungrounded prices/URLs, personal greeting, or refusal text
-            if ($this->hasPersonalizedGreeting($replyClean) || $this->isRefusalOrNoInfoReply($replyClean)) {
-                $matched->delete();
-
-                return null;
-            }
-
-            if ($this->hallucinationGuard->isEnabled()) {
-                $sourceText = (string) ($ctx['parsed']['system_prompt'] ?? '');
-                $audit = $this->hallucinationGuard->auditReply($replyClean, $sourceText);
-                if (! $audit['ok']) {
-                    $matched->delete();
-
-                    return null;
-                }
-            }
-
-            $matched->increment('hit_count');
-            $matched->forceFill(['last_hit_at' => $now])->save();
-
-            $summary = $this->lead->buildSummary(
-                previousSummary: $ctx['previous_summary'] ?? null,
-                knownName: $ctx['effective_name'] ?? null,
-                knownPhone: $ctx['effective_phone'] ?? null,
-                extractedName: null,
-                extractedPhone: null,
-                latestUserMessage: $question,
-                replyTopic: (string) ($matched->topic ?: mb_substr($question, 0, 80, 'UTF-8')),
-            );
-
-            $content = $this->formatSatekJson($replyClean, $summary, $payload['response_format'] ?? null);
-
-            return [
-                'cache_id' => $matched->id,
-                'similarity' => round($bestScore, 4),
-                'match_type' => $matchType,
-                'body' => [
-                    'id' => 'chatcmpl-faq-cache-'.$matched->id.'-'.bin2hex(random_bytes(4)),
-                    'object' => 'chat.completion',
-                    'created' => time(),
-                    'model' => (string) ($payload['model'] ?? config('cloudflare.default_model', '@cf/openai/gpt-oss-120b')),
-                    'choices' => [
-                        [
-                            'index' => 0,
-                            'message' => [
-                                'role' => 'assistant',
-                                'content' => $content,
-                            ],
-                            'finish_reason' => 'stop',
-                        ],
-                    ],
-                    'usage' => [
-                        'prompt_tokens' => 0,
-                        'completion_tokens' => 0,
-                        'total_tokens' => 0,
-                        'neurons' => round($rerankNeurons, 4),
-                    ],
-                ],
-            ];
+            return $this->serveMatchedCacheRow($matched, $ctx, $payload, $bestScore, $matchType, $rerankNeurons);
         } catch (Throwable $e) {
             report($e);
 
@@ -296,7 +265,242 @@ class SatekFaqCacheService
     }
 
     /**
-     * Persist a clean, reusable FAQ answer after a successful upstream AI completion.
+     * F4 Unified Batch Reranker helper: collect up to `$maxTotal` (default 10) spec-safe & entity-compatible
+     * FAQ Cache candidates = Top-5 by token similarity + Top-5 by `hit_count` (deduped) so even
+     * 0%-lexical-overlap paraphrases enter the unified 48-slot cross-encoder batch!
+     *
+     * @param  array<string, mixed>  $ctx
+     * @param  array<string, mixed>  $payload
+     * @return list<array{model: AiFaqCache, question: string}>
+     */
+    public function collectSemanticCandidates(array $ctx, array $payload, int $maxTotal = 10): array
+    {
+        if (! config('cloudflare.faq_cache_reranker_enabled', true) || ! $this->isCacheableQuestion($ctx, $payload)) {
+            return [];
+        }
+
+        $kbHash = (string) ($ctx['kb_hash'] ?? '');
+        $language = (string) ($ctx['language'] ?? 'vi');
+        $question = trim((string) ($ctx['normalized_user_message'] ?? $ctx['latest_user_message'] ?? ''));
+        if ($kbHash === '' || $question === '') {
+            return [];
+        }
+
+        $tokens = $this->extractFaqTokens($question);
+        $corpusIndex = $this->cloudRag->getCorpusIndex($ctx);
+        $queryEntities = $this->cloudRag->extractHighIdfEntities($question, $ctx, $corpusIndex);
+        $querySpecTokens = $this->extractSpecTokens($question);
+        $isMultiTopicOrCompare = count($this->cloudRag->decomposeQuery($question)) >= 2
+            || (bool) preg_match('/(?:\bso\s+sánh\b|\bcompare\b|\bvs\.?\b|\bkhác\s+nhau\b)/ui', $question);
+
+        try {
+            $now = now();
+            $rows = AiFaqCache::query()
+                ->where('kb_hash', $kbHash)
+                ->where('language', $language)
+                ->where(function ($q) use ($now): void {
+                    $q->whereNull('expires_at')->orWhere('expires_at', '>', $now);
+                })
+                ->orderByDesc('hit_count')
+                ->orderByDesc('id')
+                ->limit(150)
+                ->get();
+
+            if ($rows->isEmpty()) {
+                return [];
+            }
+
+            $compatible = [];
+            foreach ($rows as $candidate) {
+                $candRaw = trim((string) $candidate->question_raw);
+                if ($candRaw === '') {
+                    continue;
+                }
+
+                // Pin 1 & 2: strict 2-way match on numeric durations & SKU codes
+                if ($querySpecTokens !== $this->extractSpecTokens($candRaw)) {
+                    continue;
+                }
+
+                // Pin 3: entity & multi-topic compatibility (O(1) via cached corpusIndex)
+                $candEntities = $this->cloudRag->extractHighIdfEntities($candRaw, $ctx, $corpusIndex);
+                $exactEntityMatch = $queryEntities === $candEntities;
+                $candIsMultiOrCompare = count($this->cloudRag->decomposeQuery($candRaw)) >= 2
+                    || (bool) preg_match('/(?:\bso\s+sánh\b|\bcompare\b|\bvs\.?\b|\bkhác\s+nhau\b)/ui', $candRaw);
+
+                if ($isMultiTopicOrCompare && (! $candIsMultiOrCompare || ! $exactEntityMatch)) {
+                    continue;
+                }
+
+                $entityCompatible = $exactEntityMatch || (
+                    ! $isMultiTopicOrCompare
+                    && ! $candIsMultiOrCompare
+                    && (
+                        ($queryEntities === [] && $candEntities === [])
+                        || (
+                            $queryEntities !== []
+                            && $candEntities !== []
+                            && abs(count($queryEntities) - count($candEntities)) <= 1
+                            && $this->computeEntityOverlap($queryEntities, $candEntities) >= 0.75
+                        )
+                    )
+                );
+
+                if (! $entityCompatible) {
+                    continue;
+                }
+
+                $candTokens = is_array($candidate->question_tokens) ? $candidate->question_tokens : [];
+                $tokenScore = $candTokens !== [] ? $this->computeTokenSimilarity($tokens, $candTokens) : 0.0;
+
+                $compatible[] = [
+                    'id' => (int) $candidate->id,
+                    'model' => $candidate,
+                    'question' => $candRaw,
+                    'token_score' => $tokenScore,
+                    'hit_count' => (int) $candidate->hit_count,
+                ];
+            }
+
+            if ($compatible === []) {
+                return [];
+            }
+
+            $half = max(1, (int) floor($maxTotal / 2));
+
+            // Bucket A: Top-5 by lexical token similarity
+            $byToken = $compatible;
+            usort($byToken, static fn (array $a, array $b): int => $b['token_score'] <=> $a['token_score'] ?: $b['hit_count'] <=> $a['hit_count']);
+
+            // Bucket B: Top-5 by popularity (hit_count) — catches 0%-lexical-overlap paraphrases!
+            $byPopular = $compatible;
+            usort($byPopular, static fn (array $a, array $b): int => $b['hit_count'] <=> $a['hit_count'] ?: $b['id'] <=> $a['id']);
+
+            $picked = [];
+            foreach (array_slice($byToken, 0, $half) as $row) {
+                $picked[$row['id']] = ['model' => $row['model'], 'question' => $row['question']];
+            }
+            foreach ($byPopular as $row) {
+                if (count($picked) >= $maxTotal) {
+                    break;
+                }
+                if (! isset($picked[$row['id']])) {
+                    $picked[$row['id']] = ['model' => $row['model'], 'question' => $row['question']];
+                }
+            }
+
+            return array_values($picked);
+        } catch (Throwable $e) {
+            report($e);
+
+            return [];
+        }
+    }
+
+    /**
+     * Validate, audit, apply 0ms Wrapper (name/register/CTA), update hit metrics & alias pointer,
+     * and build the final response body for any matched `AiFaqCache` row.
+     *
+     * @param  array<string, mixed>  $ctx
+     * @param  array<string, mixed>  $payload
+     * @return array{body: array<string, mixed>, cache_id: int, similarity: float, match_type: string}|null
+     */
+    public function serveMatchedCacheRow(
+        AiFaqCache $matched,
+        array $ctx,
+        array $payload,
+        float $score,
+        string $matchType,
+        float $neurons = 0.0,
+    ): ?array {
+        $replyClean = trim((string) $matched->reply_clean);
+        if ($replyClean === '') {
+            return null;
+        }
+
+        // Self-healing audit: purge stale/poisoned cache row with personal greeting or refusal text
+        if ($this->hasPersonalizedGreeting($replyClean) || $this->isRefusalOrNoInfoReply($replyClean)) {
+            $matched->delete();
+
+            return null;
+        }
+
+        if ($this->hallucinationGuard->isEnabled()) {
+            $sourceText = (string) ($ctx['parsed']['system_prompt'] ?? '');
+            $audit = $this->hallucinationGuard->auditReply($replyClean, $sourceText);
+            if (! $audit['ok']) {
+                $matched->delete();
+
+                return null;
+            }
+        }
+
+        // Same-session anti-robot bypass: if this cached answer is nearly identical to the bot's
+        // immediately preceding reply in the same chat, bypass cache so the LLM can rephrase/elaborate!
+        $lastAssistant = trim((string) ($ctx['parsed']['last_assistant_message'] ?? ''));
+        if ($lastAssistant !== '' && $this->isRepeatingLastAssistantReply($replyClean, $lastAssistant)) {
+            return null;
+        }
+
+        // 0ms Wrapper: CTA strip (if phone known) + register/style hygiene + subtle name personalization (DB row stays pure!)
+        $wrappedReply = $this->applyZeroMsWrapper($replyClean, $ctx);
+
+        $now = now();
+        $matched->increment('hit_count');
+        $matched->forceFill(['last_hit_at' => $now])->save();
+
+        // Write raw-message alias pointer so future identical typos/paraphrases hit F2 in 0ms before 20B!
+        $rawLatest = trim((string) ($ctx['latest_user_message'] ?? ''));
+        if ($rawLatest !== '' && is_string($matched->question_hash) && $matched->question_hash !== '') {
+            $this->storeAlias($ctx, $rawLatest, $matched->question_hash);
+        }
+
+        $question = trim((string) ($ctx['normalized_user_message'] ?? $rawLatest));
+        $summary = $this->lead->buildSummary(
+            previousSummary: $ctx['previous_summary'] ?? null,
+            knownName: $ctx['effective_name'] ?? null,
+            knownPhone: $ctx['effective_phone'] ?? null,
+            extractedName: null,
+            extractedPhone: null,
+            latestUserMessage: $question,
+            replyTopic: (string) ($matched->topic ?: mb_substr($question, 0, 80, 'UTF-8')),
+        );
+
+        $content = ! empty($ctx['expects_satek_json'])
+            ? $this->formatSatekJson($wrappedReply, $summary, $payload['response_format'] ?? null)
+            : $wrappedReply;
+
+        return [
+            'cache_id' => $matched->id,
+            'similarity' => round($score, 4),
+            'match_type' => $matchType,
+            'body' => [
+                'id' => 'chatcmpl-faq-cache-'.$matched->id.'-'.bin2hex(random_bytes(4)),
+                'object' => 'chat.completion',
+                'created' => time(),
+                'model' => (string) ($payload['model'] ?? config('cloudflare.default_model', '@cf/openai/gpt-oss-120b')),
+                'choices' => [
+                    [
+                        'index' => 0,
+                        'message' => [
+                            'role' => 'assistant',
+                            'content' => $content,
+                        ],
+                        'finish_reason' => 'stop',
+                    ],
+                ],
+                'usage' => [
+                    'prompt_tokens' => 0,
+                    'completion_tokens' => 0,
+                    'total_tokens' => 0,
+                    'neurons' => round($neurons, 4),
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * Persist a clean, reusable FAQ answer after a successful upstream AI completion (supports both Satek JSON and Widget plain text).
      *
      * @param  array<string, mixed>  $ctx
      * @param  array<string, mixed>  $payload
@@ -313,28 +517,33 @@ class SatekFaqCacheService
             return;
         }
 
-        $decoded = $this->guard->decodeJsonContent($rawContent);
-        if (! is_array($decoded) || ! is_string($decoded['reply'] ?? null)) {
-            return;
+        $replyRaw = null;
+        if (! empty($ctx['expects_satek_json'])) {
+            $decoded = $this->guard->decodeJsonContent($rawContent);
+            if (! is_array($decoded) || ! is_string($decoded['reply'] ?? null)) {
+                return;
+            }
+            $replyRaw = $decoded['reply'];
+        } else {
+            $replyRaw = trim($rawContent);
         }
 
-        $replyClean = $this->guard->stripContactAskCta($decoded['reply']);
+        $replyClean = $this->guard->stripContactAskCta($replyRaw);
         $replyLen = mb_strlen($replyClean, 'UTF-8');
         if ($replyLen < 40 || $replyLen > 3500 || preg_match('/[,;:]\s*$/u', $replyClean) === 1) {
             return;
         }
 
-        // Skip generic error / refusal / "no package" replies so bad or non-reusable answers are never cached
         if ($this->isRefusalOrNoInfoReply($replyClean)) {
             return;
         }
 
-        // Security PII guard: NEVER cache a reply that echoes a customer's personal phone, name, or personalized greeting
         if ($this->containsPersonalCustomerReference($replyClean, $ctx) || $this->hasPersonalizedGreeting($replyClean)) {
             return;
         }
 
-        $question = trim((string) ($ctx['normalized_user_message'] ?? $ctx['latest_user_message'] ?? ''));
+        $rawLatest = trim((string) ($ctx['latest_user_message'] ?? ''));
+        $question = trim((string) ($ctx['normalized_user_message'] ?? $rawLatest));
         $kbHash = (string) ($ctx['kb_hash'] ?? '');
         $language = (string) ($ctx['language'] ?? 'vi');
         $tokens = $this->extractFaqTokens($question);
@@ -363,27 +572,60 @@ class SatekFaqCacheService
                 ]
             );
 
-            $this->maybePrune();
+            // If 20B normalized a raw typo/accentless string, also save alias pointer so next hit skips 20B!
+            if ($rawLatest !== '' && mb_strtolower($rawLatest, 'UTF-8') !== mb_strtolower($question, 'UTF-8')) {
+                $this->storeAlias($ctx, $rawLatest, $questionHash);
+            }
         } catch (Throwable $e) {
             report($e);
         }
     }
 
     /**
-     * Physically delete expired FAQ cache rows and enforce the configured max row cap.
+     * Store a lightweight 24h alias pointer mapping a raw query hash -> canonical FAQ `question_hash`.
+     *
+     * @param  array<string, mixed>  $ctx
+     */
+    public function storeAlias(array $ctx, string $rawQuestion, string $canonicalQuestionHash): void
+    {
+        $kbHash = (string) ($ctx['kb_hash'] ?? '');
+        $language = (string) ($ctx['language'] ?? 'vi');
+        $cleanRaw = mb_strtolower(trim(preg_replace('/\s+/u', ' ', $rawQuestion) ?? $rawQuestion), 'UTF-8');
+        if ($kbHash === '' || $cleanRaw === '' || $canonicalQuestionHash === '') {
+            return;
+        }
+
+        try {
+            Cache::put($this->aliasCacheKey($kbHash, $language, $cleanRaw), $canonicalQuestionHash, self::ALIAS_TTL_SECONDS);
+        } catch (Throwable) {
+            // Non-fatal
+        }
+    }
+
+    /**
+     * Physically delete expired FAQ cache rows and enforce the configured max row cap (bounded at 2000/run).
+     * Invoked solely by `GatewayMaintenanceService` on the 6-hour deferred maintenance cycle (Bug 5a).
      */
     public function pruneNow(): int
     {
-        $deleted = (int) AiFaqCache::query()
+        $deleted = 0;
+
+        $expiredIds = AiFaqCache::query()
             ->whereNotNull('expires_at')
             ->where('expires_at', '<=', now())
-            ->delete();
+            ->orderBy('id')
+            ->limit(self::MAX_PRUNE_PER_RUN)
+            ->pluck('id');
+
+        if ($expiredIds->isNotEmpty()) {
+            $deleted += (int) AiFaqCache::query()->whereIn('id', $expiredIds)->delete();
+        }
 
         $maxRows = max(100, (int) config('cloudflare.faq_cache_max_rows', 5000));
         $total = AiFaqCache::query()->count();
 
         if ($total > $maxRows) {
-            $overflow = $total - $maxRows;
+            $overflow = min($total - $maxRows, self::MAX_PRUNE_PER_RUN);
             $staleIds = AiFaqCache::query()
                 ->orderByRaw('COALESCE(last_hit_at, created_at) ASC')
                 ->orderBy('id')
@@ -398,15 +640,98 @@ class SatekFaqCacheService
         return $deleted;
     }
 
-    private function maybePrune(): void
+    /**
+     * 0ms Wrapper: personalizes register/style/CTA/name deterministically without burning LLM tokens.
+     *
+     * @param  array<string, mixed>  $ctx
+     */
+    private function applyZeroMsWrapper(string $replyClean, array $ctx): string
     {
-        try {
-            if (Cache::add('satek_faq_cache:prune_lock', 1, 3600)) {
-                $this->pruneNow();
-            }
-        } catch (Throwable $e) {
-            report($e);
+        $wrapped = $replyClean;
+
+        if (! empty($ctx['effective_phone'])) {
+            $wrapped = $this->guard->stripContactAskCta($wrapped);
         }
+
+        $wrapped = $this->guard->enforceStyleAndRegisterPostGuard($wrapped, $ctx);
+
+        // Subtle name greeting when customer name is known and style is not `direct`
+        $name = is_string($ctx['effective_name'] ?? null) ? trim($ctx['effective_name']) : '';
+        $parsed = is_array($ctx['parsed'] ?? null) ? $ctx['parsed'] : [];
+        $style = (string) ($parsed['response_style'] ?? 'friendly');
+        $register = (string) ($parsed['pronoun_register'] ?? 'warm');
+
+        if ($name !== ''
+            && $style !== 'direct'
+            && ($ctx['language'] ?? 'vi') !== 'en'
+            && mb_stripos($wrapped, $name, 0, 'UTF-8') === false
+            && preg_match('/^\s*(?:chào|xin\s+chào|kính\s+chào|dạ\s+chào)/ui', $wrapped) !== 1) {
+            $salutation = match ($register) {
+                'formal_corp' => "Kính chào Quý khách {$name},",
+                'formal_peer' => "Chào {$name},",
+                'casual' => "Chào {$name} nha,",
+                default => "Dạ chào anh/chị {$name},",
+            };
+            $wrapped = $salutation."\n".$wrapped;
+        }
+
+        return $wrapped;
+    }
+
+    private function isRepeatingLastAssistantReply(string $candidateReply, string $lastAssistant): bool
+    {
+        $normCand = $this->text->normalizeForSearch($candidateReply);
+        $normPrev = $this->text->normalizeForSearch($lastAssistant);
+        if ($normCand === '' || $normPrev === '') {
+            return false;
+        }
+
+        if ($normCand === $normPrev) {
+            return true;
+        }
+
+        $prefixCand = substr($normCand, 0, 120);
+        $prefixPrev = substr($normPrev, 0, 120);
+        if (strlen($prefixCand) >= 50 && $prefixCand === $prefixPrev) {
+            return true;
+        }
+
+        similar_text(substr($normCand, 0, 400), substr($normPrev, 0, 400), $percent);
+
+        return $percent >= 88.0;
+    }
+
+    private function lookupByAliasPointer(string $kbHash, string $language, string $rawLatest): ?AiFaqCache
+    {
+        $cleanRaw = mb_strtolower(trim(preg_replace('/\s+/u', ' ', $rawLatest) ?? $rawLatest), 'UTF-8');
+        if ($cleanRaw === '' || mb_strlen($cleanRaw, 'UTF-8') < 8) {
+            return null;
+        }
+
+        try {
+            $targetHash = Cache::get($this->aliasCacheKey($kbHash, $language, $cleanRaw));
+            if (! is_string($targetHash) || $targetHash === '') {
+                return null;
+            }
+
+            $now = now();
+
+            return AiFaqCache::query()
+                ->where('kb_hash', $kbHash)
+                ->where('language', $language)
+                ->where('question_hash', $targetHash)
+                ->where(function ($q) use ($now): void {
+                    $q->whereNull('expires_at')->orWhere('expires_at', '>', $now);
+                })
+                ->first();
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    private function aliasCacheKey(string $kbHash, string $language, string $cleanRaw): string
+    {
+        return 'faq_alias:'.hash('sha256', $kbHash.'|'.$language.'|'.$cleanRaw);
     }
 
     private function isRefusalOrNoInfoReply(string $replyClean): bool
@@ -446,7 +771,6 @@ class SatekFaqCacheService
                 return true;
             }
 
-            // Also catch calling the customer by their given (last) name in a salutation, e.g. "Chào anh Hùng" for "Nguyễn Văn Hùng"
             $nameParts = preg_split('/\s+/u', $customerName) ?: [];
             $givenName = count($nameParts) > 1 ? trim((string) end($nameParts)) : '';
             $givenAscii = $givenName !== '' ? $this->text->normalizeForSearch($givenName) : '';
@@ -463,10 +787,6 @@ class SatekFaqCacheService
         return false;
     }
 
-    /**
-     * Reject replies starting with a named customer salutation (e.g. "**Hi Tuấn Anh**,", "**Chào anh Hùng!**", "**Tuấn Anh** ạ,")
-     * while still allowing generic greetings ("Chào anh/chị", "Chào bạn", "Chào quý khách").
-     */
     private function hasPersonalizedGreeting(string $replyClean): bool
     {
         if (preg_match('/^\s*(?:-\s*)?(?:\*{1,2})?(\p{Lu}[\p{L}]+(?:\s+\p{Lu}[\p{L}]+){0,2})(?:\*{1,2})?\s+(?:ạ|ơi)\b/u', $replyClean, $direct)) {
@@ -491,13 +811,11 @@ class SatekFaqCacheService
             return false;
         }
 
-        // Personalized if the greeting addresses a capitalized proper name (e.g. "Tuấn Anh", "Hùng", "Lan")
         return (bool) preg_match('/^\p{Lu}[\p{L}]+(?:\s+\p{Lu}[\p{L}]+){0,2}$/u', $target);
     }
 
     /**
-     * Extract numeric durations/specs, generic alphanumeric SKU codes (Web1/Web2/Implant1/VIP2),
-     * tier names, and TLD extensions so paraphrases NEVER cross-match distinct SKUs or durations (N1).
+     * Extract numeric durations/specs, generic alphanumeric SKU codes, tier names, and TLD extensions.
      *
      * @return list<string>
      */
@@ -506,9 +824,8 @@ class SatekFaqCacheService
         $low = $this->text->stripAccents($text);
         $specs = [];
 
-        // 1. Generic alphanumeric SKU codes (e.g. web0, web1, web2, web3, business2, implant1, vip3)
         if (preg_match_all('/\b([a-z]{2,14})\s*(\d{1,3})\b/i', $low, $skuMatches, PREG_SET_ORDER)) {
-            $nonSkuUnits = ['nam', 'thang', 'ngay', 'tuan', 'gio', 'phut', 'lan', 'trang', 'buoi', 'year', 'years', 'month', 'months', 'day', 'days', 'top', 'muc', 'buoc', 'cap', 'so', 'goi', 'tu', 'sau', 'sau', 'hon', 'duoi', 'tren', 'tam', 'khoang', 'mat', 'den', 'voi', 'cho', 'tai'];
+            $nonSkuUnits = ['nam', 'thang', 'ngay', 'tuan', 'gio', 'phut', 'lan', 'trang', 'buoi', 'year', 'years', 'month', 'months', 'day', 'days', 'top', 'muc', 'buoc', 'cap', 'so', 'goi', 'tu', 'sau', 'hon', 'duoi', 'tren', 'tam', 'khoang', 'mat', 'den', 'voi', 'cho', 'tai'];
             foreach ($skuMatches as $sm) {
                 $prefix = strtolower($sm[1]);
                 if (! in_array($prefix, $nonSkuUnits, true)) {
@@ -517,7 +834,6 @@ class SatekFaqCacheService
             }
         }
 
-        // 2. Numeric quantities with units (durations, storage, counts, currency, percents)
         if (preg_match_all('/\b(\d+(?:[.,]\d+)?)\s*(nam|thang|ngay|tuan|gio|gb|tb|mb|vcpu|cpu|ram|core|user|trang|lan|%|k|tr|trieu|m|usd|years?|months?|days?)\b/i', $low, $unitMatches, PREG_SET_ORDER)) {
             foreach ($unitMatches as $um) {
                 $num = str_replace(',', '.', $um[1]);
@@ -526,7 +842,6 @@ class SatekFaqCacheService
             }
         }
 
-        // 3. Standalone numeric tokens, TLDs, and generic tier adjectives
         if (preg_match_all('/\b\d+(?:[.,]\d+)?(?:gb|tb|mb|vcpu|cpu|core|user|k|tr|trieu|m)?\b|\.(?:com\.vn|vn|com|net|org|io|ai)\b|\b(?:starter|basic|pro|business|enterprise|unlimited|gold|platinum|premium|wildcard)\b/i', $low, $m)) {
             foreach ($m[0] as $hit) {
                 $specs[] = strtolower(trim($hit));
@@ -540,8 +855,6 @@ class SatekFaqCacheService
     }
 
     /**
-     * Strict symmetric Jaccard overlap (prevents multi-topic queries from falsely matching 1-topic cache rows).
-     *
      * @param  list<string>  $a
      * @param  list<string>  $b
      */
@@ -558,21 +871,28 @@ class SatekFaqCacheService
     }
 
     /**
+     * Extract canonical FAQ tokens while preserving accented content words ("bán" != "bạn") (Bug 3).
+     *
      * @return list<string>
      */
     private function extractFaqTokens(string $question): array
     {
+        $hasAccentedBan = preg_match('/\b(?:bán|bản)\b/iu', $question) === 1;
         $rawTokens = $this->text->tokenize($question, true);
         $filtered = [];
 
         foreach ($rawTokens as $tok) {
+            if ($tok === 'ban' && $hasAccentedBan) {
+                $filtered[] = $tok;
+
+                continue;
+            }
             if (in_array($tok, self::EXTRA_POLITE_FILLERS, true)) {
                 continue;
             }
             $filtered[] = $tok;
         }
 
-        // Pin 1 & 2 (N1): Inject numeric durations ("2_nam" vs "3_nam") & SKU tokens into canonical hash so 1-char digits never collide!
         foreach ($this->extractSpecTokens($question) as $specTok) {
             if (str_starts_with($specTok, 'sku:') || str_starts_with($specTok, 'qty:')) {
                 $filtered[] = $specTok;

@@ -31,7 +31,14 @@ class CfGatewayService
     }
 
     /**
-     * Execute a chat completion request through the ordered Gateway pipeline.
+     * Execute a chat completion request through the ordered F0 -> F8 Gateway pipeline:
+     *  - F0: SatekChatGuardService::analyze() (FE headers, lead, security, length, kb_hash)
+     *  - F1: SecurityAndMediaStage (Guardrail + Length + Session Dual RateLimit + Media-Only)
+     *  - F2: FaqCacheStage (0ms Fast-Path + Exact Hash / Alias Pointer / Local Token Cache BEFORE 20B)
+     *  - Burst: AbuseBurstStage (Uncached duplicate spam burst shield BEFORE 20B & Reranker)
+     *  - F3: QueryNormalizationStage (Selective 20B full-sentence VI normalization + re-lint + re-check)
+     *  - F4: FastRouterStage (Unified 1-call Batch Reranker <= 48 slots: Q&A + Semantic Cache + Files/Scope)
+     *  - F5-F8: UpstreamExecutionStage (Scope-based Context & Tier Routing + Unified Audit + Post-Processors + defer)
      *
      * @param  array<string, mixed>  $payload
      * @return array{ok: bool, status: int, data: array<string, mixed>, key_name?: string}
@@ -41,6 +48,7 @@ class CfGatewayService
         ?User $user = null,
         ?string $tokenName = null,
         ?WidgetClient $widgetClient = null,
+        ?string $sessionKey = null,
     ): array {
         $context = new GatewayContext(
             payload: $payload,
@@ -49,13 +57,14 @@ class CfGatewayService
             user: $user,
             tokenName: $tokenName,
             widgetClient: $widgetClient,
+            sessionKey: $sessionKey,
         );
 
         $stages = [
             $this->securityAndMediaStage,
-            $this->queryNormalizationStage,
             $this->faqCacheStage,
             $this->abuseBurstStage,
+            $this->queryNormalizationStage,
             $this->fastRouterStage,
         ];
 

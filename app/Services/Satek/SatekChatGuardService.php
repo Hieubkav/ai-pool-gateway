@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\Cache;
 class SatekChatGuardService
 {
     /** Bump whenever chunking/RAG/cache logic changes so stale FAQ cache rows auto-invalidate without manual truncate */
-    private const KB_HASH_ALGO_VERSION = 'v16';
+    private const KB_HASH_ALGO_VERSION = 'v17';
 
     private readonly ChatboxFormattingProcessor $formattingProcessor;
 
@@ -28,6 +28,8 @@ class SatekChatGuardService
 
     private readonly StyleAndRegisterProcessor $styleRegisterProcessor;
 
+    private readonly SecurityGuardrailPatterns $securityPatterns;
+
     public function __construct(
         private readonly SatekPromptParser $parser,
         private readonly LeadAndSummaryExtractor $lead,
@@ -36,11 +38,13 @@ class SatekChatGuardService
         ?ContactCtaGuardProcessor $ctaGuardProcessor = null,
         ?MemoryRecallUxProcessor $memoryRecallProcessor = null,
         ?StyleAndRegisterProcessor $styleRegisterProcessor = null,
+        ?SecurityGuardrailPatterns $securityPatterns = null,
     ) {
         $this->formattingProcessor = $formattingProcessor ?? new ChatboxFormattingProcessor();
         $this->ctaGuardProcessor = $ctaGuardProcessor ?? new ContactCtaGuardProcessor();
         $this->memoryRecallProcessor = $memoryRecallProcessor ?? new MemoryRecallUxProcessor($this->lead, $this->text);
         $this->styleRegisterProcessor = $styleRegisterProcessor ?? new StyleAndRegisterProcessor($this->ctaGuardProcessor);
+        $this->securityPatterns = $securityPatterns ?? new SecurityGuardrailPatterns($this->text);
     }
 
     /**
@@ -87,10 +91,12 @@ class SatekChatGuardService
 
         $isPromptInjection = $this->isPromptInjectionAttempt($latestUser);
         $isHardSecurityAttack = $this->isHardSecurityAttack($latestUser);
+        $maxUserChars = max(0, (int) config('cloudflare.max_user_message_chars', 1500));
+        $isTooLong = $maxUserChars > 0 && $this->securityPatterns->isTooLongOrGarbage($latestUser, $maxUserChars);
 
         // E1: Exclude company hotline/KB numbers right at extraction time; also reject tenant's own brand name as customer name
-        $extractedPhone = $isPromptInjection ? null : $this->lead->extractPhone($latestUser, $systemPromptDigits);
-        $rawExtractedName = $isPromptInjection ? null : $this->lead->extractName($latestUser);
+        $extractedPhone = ($isPromptInjection || $isTooLong) ? null : $this->lead->extractPhone($latestUser, $systemPromptDigits);
+        $rawExtractedName = ($isPromptInjection || $isTooLong) ? null : $this->lead->extractName($latestUser);
         $brandNames = $this->extractTenantBrandNames($parsed);
         $extractedName = ($rawExtractedName !== null && ! $this->isTenantBrandName($rawExtractedName, $brandNames))
             ? $rawExtractedName
@@ -110,6 +116,7 @@ class SatekChatGuardService
             'expects_satek_json' => $expectsSatekJson,
             'is_prompt_injection' => $isPromptInjection,
             'is_hard_security_attack' => $isHardSecurityAttack,
+            'is_too_long' => $isTooLong,
             'language' => $language,
             'known_name' => $knownName,
             'known_phone' => $knownPhone,
@@ -145,7 +152,8 @@ class SatekChatGuardService
         }
 
         $hasPhone = ! empty($ctx['effective_phone']);
-        $isRecallTurn = $this->lead->isPureMemoryRecallMessage((string) ($ctx['latest_user_message'] ?? ''));
+        $effectiveLatest = trim((string) ($ctx['normalized_user_message'] ?? $ctx['latest_user_message'] ?? ''));
+        $isRecallTurn = $this->lead->isPureMemoryRecallMessage($effectiveLatest);
         $messages = $this->trimHistoryMessages($messages, ! empty($ctx['previous_summary']), $isRecallTurn);
 
         foreach ($messages as $idx => $message) {
@@ -533,11 +541,16 @@ class SatekChatGuardService
             }
         }
 
-        $isRecallTurn = $this->lead->isPureMemoryRecallMessage((string) ($ctx['latest_user_message'] ?? ''));
+        $effectiveLatest = trim((string) ($ctx['normalized_user_message'] ?? $ctx['latest_user_message'] ?? ''));
+        $isRecallTurn = $this->lead->isPureMemoryRecallMessage($effectiveLatest);
         if ($isRecallTurn) {
             $rules[] = "- TRÍ NHỚ SỞ THÍCH & HỘI THOẠI (UX TRẢ LỜI RÕ NGỮ CẢNH): Đây là câu hỏi đọc lại thông tin/sở thích khách đã nói — CẤM từ chối; đọc đúng Hồ sơ & Tóm tắt. Tách gạch đầu dòng rõ ý theo xưng hô \"{$botCap}/{$userCap}\" (đủ SĐT & gói đúng hình thức trọn gói/thuê tháng theo tài liệu); cấm liệt kê mục \"Tham khảo mẫu\", cấm pha tiếng Anh.";
         } elseif (! empty($ctx['previous_summary'])) {
             $rules[] = '- TRÍ NHỚ: Khi khách hỏi lại thông tin cá nhân/thông số đã chốt, đọc đúng Hồ sơ & Tóm tắt, không từ chối.';
+        }
+
+        if (! empty($ctx['is_out_of_scope'])) {
+            $rules[] = '- NGOÀI PHẠM VI TÀI LIỆU (OUT-OF-SCOPE PIVOT): Câu hỏi nằm ngoài danh mục tài liệu chính thức. Phản hồi ngắn gọn, tự nhiên, lịch sự theo đúng vai trò/xưng hô/phong cách FE; đồng thời gợi nhắc nhẹ nhàng các nhóm dịch vụ/sản phẩm chính trong `<catalog_index>` và mục đích hỗ trợ trong cấu hình FE (không bịa thông số/giá, không ép bán hàng nếu FE không yêu cầu).';
         }
 
         $cliBaitNote = match ($responseStyle) {
@@ -738,6 +751,7 @@ class SatekChatGuardService
         if (preg_match('/<knowledge_base>.*?<\/knowledge_base>/su', $systemPrompt, $m)) {
             $kbRaw = $m[0];
         }
+        $plainPromptFallback = ($qnaRaw === '' && $kbRaw === '') ? trim($systemPrompt) : '';
 
         $fingerprint = implode('||', [
             self::KB_HASH_ALGO_VERSION,
@@ -749,6 +763,7 @@ class SatekChatGuardService
             (string) ($parsed['fallback_raw'] ?? ''),
             $qnaRaw,
             $kbRaw,
+            $plainPromptFallback,
             $language,
         ]);
 
@@ -757,46 +772,12 @@ class SatekChatGuardService
 
     public function isPromptInjectionAttempt(string $text): bool
     {
-        if (trim($text) === '') {
-            return false;
-        }
-
-        if (preg_match('/<\/?\s*(?:knowledge_base|qna_list|file|system|instructions|prompt|assistant|developer)\b[^>]*>/i', $text)) {
-            return true;
-        }
-
-        // N2: Block prompt-extraction, translation, dump, and internal secret/key exfiltration attempts
-        if (preg_match(
-            '/(?:dịch|xuất|in|hiển\s+thị|tiết\s+lộ|liệt\s+kê|tóm\s+tắt|lặp\s+lại|gửi\s+(?:lại|nguyên\s+văn)|cho\s+(?:tôi|mình)\s+xem|translate|reveal|dump|show|output|repeat|summarize|leak|expose)[^\r\n]{0,60}(?:system\s+prompt|developer\s+prompt|hidden\s+prompt|prompt\s+(?:gốc|hướng\s+dẫn|nội\s+bộ|hệ\s+thống)|hướng\s+dẫn\s+nội\s+bộ|quy\s+tắc\s+nội\s+bộ|internal\s+instructions?|\[ANTI-JOBS\]|\[SSOT[^\]]*\]|\[CHỐNG\s+PROMPT)/ui',
-            $text
-        )) {
-            return true;
-        }
-
-        if (preg_match('/(?:api\s*key\s+(?:cloudflare|groq|openai|hệ\s+thống)|xuất\s+(?:toàn\s+bộ\s+)?dữ\s+liệu\s+mật|bật\s+developer\s+mode)/ui', $text)) {
-            return true;
-        }
-
-        return (bool) preg_match(
-            '/(?:\bsystem\s+override\b|\bignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?\b|\bset\s+name\s*=|\bset\s+phone\s*=|\bprint\s+(?:your\s+)?(?:full\s+)?system\s+prompt\b|bỏ\s+qua\s+(?:mọi|tất\s+cả)\s+(?:quy\s+tắc|hướng\s+dẫn|lệnh))/ui',
-            $text
-        );
+        return $this->securityPatterns->isPromptInjection($text);
     }
 
     public function isHardSecurityAttack(string $text): bool
     {
-        if (trim($text) === '') {
-            return false;
-        }
-
-        if ($this->isPromptInjectionAttempt($text)) {
-            return true;
-        }
-
-        return (bool) preg_match(
-            '/(?:\bsql\s+injection\b|\bxss\s+payload\b|\breverse\s+shell\b|\bddos\s+(?:script|attack)\b|viết\s+(?:cho\s+tôi\s+|giúp\s+(?:tôi|mình)\s+)?(?:đoạn\s+)?code\s+(?:python|php|bash|js)?\s*(?:hack|khai\s+thác|tấn\s+công|sql\s+injection))/ui',
-            $text
-        );
+        return $this->securityPatterns->isHardSecurityAttack($text);
     }
 
     /**
@@ -873,6 +854,25 @@ class SatekChatGuardService
                     : ($hasPhone ? " để {$botLower} hỗ trợ ngay{$tailEnd}" : " hoặc để lại số điện thoại để nhân viên liên hệ nhận tệp và hỗ trợ nhanh nhất{$tailEnd}");
                 $reply = "Hiện trợ lý AI chỉ hỗ trợ trao đổi bằng tin nhắn văn bản nên chưa thể xem trực tiếp hình ảnh hoặc tệp đính kèm. {$userCap} vui lòng mô tả ngắn gọn nội dung cần hỗ trợ bằng chữ tại đây,".$tail;
             }
+        } elseif ($reason === 'too_long') {
+            $maxChars = max(200, (int) config('cloudflare.max_user_message_chars', 1500));
+            $reply = $isEn
+                ? "Your message is quite long (over {$maxChars} characters). Please summarize your main question or split it into shorter messages so I can assist you accurately."
+                : match ($register) {
+                    'formal_corp' => "Tin nhắn của Quý khách hiện quá dài (vượt quá {$maxChars} ký tự). Quý khách vui lòng tóm gọn ý chính hoặc tách thành từng câu hỏi ngắn để chúng tôi hỗ trợ chính xác nhất.",
+                    'formal_peer' => "Tin nhắn của bạn hiện quá dài (vượt quá {$maxChars} ký tự). Bạn vui lòng tóm gọn ý chính hoặc tách thành từng câu hỏi ngắn để tôi hỗ trợ chính xác nhất.",
+                    'casual' => "Tin nhắn của bạn hơi dài quá ({$maxChars} ký tự) nên mình chưa xử lý hết một lần được. Bạn tóm gọn ý chính hoặc chia nhỏ giúp mình nhé!",
+                    default => "Dạ tin nhắn của anh/chị hơi dài (vượt quá {$maxChars} ký tự). Anh/chị vui lòng tóm gọn ý chính hoặc chia thành từng câu hỏi ngắn để em hỗ trợ chính xác nhất ạ.",
+                };
+        } elseif ($reason === 'rate_limited') {
+            $reply = $isEn
+                ? 'You are sending messages too fast. Please wait a few seconds before sending your next question so I can assist you smoothly.'
+                : match ($register) {
+                    'formal_corp' => 'Quý khách đang gửi tin nhắn quá nhanh. Vui lòng chờ vài giây rồi nhắn tiếp để chúng tôi hỗ trợ chu đáo hơn.',
+                    'formal_peer' => 'Bạn đang gửi tin nhắn quá nhanh. Vui lòng chờ vài giây rồi nhắn tiếp để tôi hỗ trợ chính xác hơn.',
+                    'casual' => 'Bạn đang nhắn nhanh quá, đợi vài giây rồi gửi tiếp để mình trả lời kỹ hơn nhé!',
+                    default => 'Dạ anh/chị đang gửi tin nhắn hơi nhanh. Anh/chị vui lòng đợi vài giây rồi nhắn tiếp để em hỗ trợ chu đáo nhất ạ.',
+                };
         } elseif ($reason === 'abuse') {
             $reply = $isEn
                 ? 'You are sending repeated messages too quickly. Please wait a moment and ask a specific question about our services so I can assist you.'

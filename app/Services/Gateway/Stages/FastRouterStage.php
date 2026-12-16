@@ -23,7 +23,8 @@ class FastRouterStage
         }
 
         $startedAt = hrtime(true);
-        $hints = $this->fastRouter->evaluate($context->payload, $context->satekCtx);
+        // Deterministic fast-paths already ran in F2 (and re-ran after F3 normalization), so F4 runs the unified 1-call Batch Reranker directly.
+        $hints = $this->fastRouter->evaluate($context->payload, $context->satekCtx, runDeterministic: false);
         $context->gatekeeperHints = $hints;
 
         if (empty($hints['handled']) || ! is_array($hints['body'] ?? null)) {

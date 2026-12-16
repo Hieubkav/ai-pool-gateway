@@ -461,15 +461,18 @@ EOT;
         config([
             'cloudflare.env_keys' => [
                 ['provider' => 'groq', 'name' => 'GROQ1', 'account_id' => 'groq', 'api_token' => 'gsk_test_dual_bucket'],
+                ['provider' => 'cloudflare', 'name' => 'CF_RERANK', 'account_id' => '11111111111111111111111111111111', 'api_token' => 'cf-rerank-token'],
             ],
+            'cloudflare.pool_strategy' => 'groq_first',
             'cloudflare.adaptive_model_routing_enabled' => true,
+            'cloudflare.scope_routing_enabled' => true,
             'cloudflare.repair_use_system1' => true,
         ]);
 
         Http::fake([
             'https://api.groq.com/openai/v1/chat/completions' => Http::sequence()
-                // Call 1: Complex comparison -> routes to System-2 (openai/gpt-oss-120b), triggers 120b TPM cooldown (rem=400),
-                // and forgets prior summary / leaks bad URL so HallucinationGuard repairs via System-1 (openai/gpt-oss-20b)
+                // Call 1: In-Scope query (reranker >= 0.35) -> routes to System-2 (openai/gpt-oss-120b), triggers 120b TPM cooldown (rem=400),
+                // and leaks fake price so HallucinationGuard repairs via System-1 (openai/gpt-oss-20b)
                 ->push([
                     'id' => 'chatcmpl-sys2-complex',
                     'object' => 'chat.completion',
@@ -520,7 +523,7 @@ EOT;
                     'x-ratelimit-remaining-requests' => '999',
                     'x-ratelimit-remaining-tokens' => '7400',
                 ])
-                // Call 2: Simple follow-up -> routes directly to System-1 (openai/gpt-oss-20b) even while 120b bucket is in cooldown,
+                // Call 2: Out-of-Scope chitchat (reranker < 0.35) -> routes directly to System-1 (openai/gpt-oss-20b) even while 120b bucket is in cooldown,
                 // returns `summary: null`, and Gateway locks + keeps earlier color & packages in summary!
                 ->push([
                     'id' => 'chatcmpl-sys1-fast',
@@ -535,7 +538,7 @@ EOT;
                                 'name' => null,
                                 'phone' => null,
                                 'summary' => null,
-                                'reply' => 'Website giới thiệu giá 7.900.000đ và hỗ trợ màu đỏ theo yêu cầu ạ.',
+                                'reply' => 'Hôm nay trời khá dễ chịu ạ! Nếu anh cần tìm hiểu thêm về thiết kế website hay tên miền thì cứ nhắn em nhé.',
                             ], JSON_UNESCAPED_UNICODE),
                         ],
                         'finish_reason' => 'stop',
@@ -546,10 +549,12 @@ EOT;
                     'x-ratelimit-remaining-requests' => '998',
                     'x-ratelimit-remaining-tokens' => '6980',
                 ]),
-            '*/ai/run/@cf/baai/bge-reranker-base' => Http::response(['result' => ['response' => []], 'success' => true], 200),
+            '*/ai/run/@cf/baai/bge-reranker-base' => Http::sequence()
+                ->push(['result' => ['response' => [['id' => 0, 'score' => 0.88]]], 'success' => true], 200)
+                ->push(['result' => ['response' => [['id' => 0, 'score' => 0.08]]], 'success' => true], 200),
         ]);
 
-        // Call 1: Complex comparison ("So sánh ...") -> hits 120b, auto-repairs with 20b
+        // Call 1: In-Scope comparison -> hits 120b, auto-repairs with 20b
         $kb = "<file name=\"web.txt\">\nLanding Page 900.000đ, Website giới thiệu 7.900.000đ.\n</file>";
         $res1 = $this->postJson('/api/v1/chat/completions', [
             'model' => 'default',
@@ -571,17 +576,17 @@ EOT;
 
         // GROQ1 120b bucket is in cooldown, yet 20b bucket remains available!
         $pool = app(\App\Services\Cloudflare\CfKeyPoolService::class);
-        $groqKey = $pool->allKeys()->first();
+        $groqKey = $pool->allKeys()->first(fn ($k) => $k->name === 'GROQ1');
         $this->assertFalse($pool->isAvailable($groqKey, 'openai/gpt-oss-120b'));
         $this->assertTrue($pool->isAvailable($groqKey, 'openai/gpt-oss-20b'));
 
-        // Call 2: Simple single-topic follow-up -> uses System-1 (openai/gpt-oss-20b) seamlessly and preserves prior summary!
+        // Call 2: Out-of-Scope chitchat -> uses System-1 (openai/gpt-oss-20b) seamlessly even while 120b is in cooldown, and preserves prior summary!
         $res2 = $this->postJson('/api/v1/chat/completions', [
             'model' => 'default',
             'response_format' => $this->satekResponseFormat(),
             'messages' => [
                 ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(name: 'Hiếu', summary: (string) $decoded1['summary'], kbContent: $kb)],
-                ['role' => 'user', 'content' => 'Tôi thích web màu gì?'],
+                ['role' => 'user', 'content' => 'Hôm nay ngoài trời có mát không nhỉ?'],
             ],
         ])->assertOk();
 
@@ -593,7 +598,9 @@ EOT;
         $this->assertSame('openai/gpt-oss-20b', $log2->model);
         $this->assertStringContainsString('[Router: System-1 gpt-oss-20b', (string) $log2->reasoning_text);
 
-        $sentModels = collect(Http::recorded())->map(fn (array $pair): string => (string) ($pair[0]->data()['model'] ?? ''));
+        $sentModels = collect(Http::recorded())
+            ->filter(fn (array $pair): bool => str_contains($pair[0]->url(), '/chat/completions'))
+            ->map(fn (array $pair): string => (string) ($pair[0]->data()['model'] ?? ''));
         $this->assertSame(['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'openai/gpt-oss-20b'], $sentModels->values()->all());
     }
 
@@ -604,8 +611,11 @@ EOT;
         config([
             'cloudflare.env_keys' => [
                 ['provider' => 'groq', 'name' => 'GROQ1', 'account_id' => 'groq', 'api_token' => 'gsk_test_med_effort'],
+                ['provider' => 'cloudflare', 'name' => 'CF_RERANK2', 'account_id' => '22222222222222222222222222222222', 'api_token' => 'cf-rerank-2'],
             ],
+            'cloudflare.pool_strategy' => 'groq_first',
             'cloudflare.adaptive_model_routing_enabled' => true,
+            'cloudflare.scope_routing_enabled' => true,
         ]);
 
         Http::fake([
@@ -622,8 +632,8 @@ EOT;
                             'content' => json_encode([
                                 'name' => 'An',
                                 'phone' => '0909888777',
-                                'summary' => 'Khách hỏi lại màu web và ngân sách | Tổng đài hỗ trợ là 0909 888 777.',
-                                'reply' => 'Website màu xanh dương, ngân sách 8 triệu ạ.',
+                                'summary' => 'Khách hỏi thăm ngoài lề | Tổng đài hỗ trợ là 0909 888 777.',
+                                'reply' => 'Chào bạn! Nếu cần tư vấn Hosting hay Website cứ nhắn mình nhé.',
                             ], JSON_UNESCAPED_UNICODE),
                         ],
                         'finish_reason' => 'stop',
@@ -650,7 +660,9 @@ EOT;
                     ]],
                     'usage' => ['prompt_tokens' => 420, 'completion_tokens' => 40, 'total_tokens' => 460],
                 ], 200),
-            '*/ai/run/@cf/baai/bge-reranker-base' => Http::response(['result' => ['response' => []], 'success' => true], 200),
+            '*/ai/run/@cf/baai/bge-reranker-base' => Http::sequence()
+                ->push(['result' => ['response' => [['id' => 0, 'score' => 0.11]]], 'success' => true], 200)
+                ->push(['result' => ['response' => [['id' => 0, 'score' => 0.90]]], 'success' => true], 200),
         ]);
 
         // 1. Simulate 10+ turns rolling summary through alternating fast-path buildSummary + LLM mergeCumulativeSummary
@@ -686,7 +698,7 @@ EOT;
         $this->assertStringContainsString('xanh dương', $summary);
         $this->assertStringContainsString('8 triệu', $summary);
 
-        // 2. Single-topic turn with global reasoning_effort='medium' still routes to System-1 (20b, effort='low'),
+        // 2. Out-of-Scope turn with global reasoning_effort='medium' still routes to System-1 (20b, effort='low'),
         // preserves Turn-1 anchored preferences in summary, and rejects company hotline 0909888777 as customer phone!
         $kb = "<file name=\"satek.txt\">\nHotline kỹ thuật: 0909888777. Business 1 Hosting NVMe giá 69.000đ/tháng. Website giới thiệu 7.900.000đ.\n</file>";
         $res1 = $this->postJson('/api/v1/chat/completions', [
@@ -695,7 +707,7 @@ EOT;
             'response_format' => $this->satekResponseFormat(),
             'messages' => [
                 ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(name: 'An', summary: $summary, kbContent: $kb)],
-                ['role' => 'user', 'content' => 'Gói Business 1 Hosting NVMe giá bao nhiêu?'],
+                ['role' => 'user', 'content' => 'Hôm nay ăn món gì ngon nhỉ?'],
             ],
         ])->assertOk();
 
@@ -716,7 +728,9 @@ EOT;
             ],
         ])->assertOk();
 
-        $recorded = Http::recorded();
+        $recorded = collect(Http::recorded())
+            ->filter(fn (array $pair): bool => str_contains($pair[0]->url(), '/chat/completions'))
+            ->values();
         $this->assertSame('openai/gpt-oss-20b', $recorded[0][0]->data()['model']);
         $this->assertSame('low', $recorded[0][0]->data()['reasoning_effort']);
         $this->assertSame('openai/gpt-oss-120b', $recorded[1][0]->data()['model']);
@@ -860,8 +874,11 @@ EOT;
         config([
             'cloudflare.env_keys' => [
                 ['provider' => 'groq', 'name' => 'GROQ1', 'account_id' => 'groq', 'api_token' => 'gsk_test_escalate_400'],
+                ['provider' => 'cloudflare', 'name' => 'CF_RERANK3', 'account_id' => '33333333333333333333333333333333', 'api_token' => 'cf-rerank-3'],
             ],
+            'cloudflare.pool_strategy' => 'groq_first',
             'cloudflare.adaptive_model_routing_enabled' => true,
+            'cloudflare.scope_routing_enabled' => true,
         ]);
 
         Http::fake([
@@ -886,15 +903,15 @@ EOT;
                             'content' => json_encode([
                                 'name' => null,
                                 'phone' => null,
-                                'summary' => 'Khách hỏi băng thông VPS NVMe.',
-                                'reply' => 'VPS NVMe tại Satek không giới hạn băng thông ạ.',
+                                'summary' => 'Khách hỏi thăm ngoài lề.',
+                                'reply' => 'Hôm nay trời mát mẻ! Nếu cần tư vấn VPS NVMe băng thông không giới hạn thì nhắn mình nhé.',
                             ], JSON_UNESCAPED_UNICODE),
                         ],
                         'finish_reason' => 'stop',
                     ]],
                     'usage' => ['prompt_tokens' => 420, 'completion_tokens' => 50, 'total_tokens' => 470],
                 ], 200),
-            '*/ai/run/@cf/baai/bge-reranker-base' => Http::response(['result' => ['response' => []], 'success' => true], 200),
+            '*/ai/run/@cf/baai/bge-reranker-base' => Http::response(['result' => ['response' => [['id' => 0, 'score' => 0.12]]], 'success' => true], 200),
         ]);
 
         $kb = "<file name=\"vps.txt\">\nVPS Premium Gold băng thông không giới hạn, giá từ 269.000đ/tháng.\n</file>";
@@ -904,14 +921,16 @@ EOT;
             'response_format' => $this->satekResponseFormat(),
             'messages' => [
                 ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(kbContent: $kb)],
-                ['role' => 'user', 'content' => 'Băng thông của VPS NVMe bên mình thế nào?'],
+                ['role' => 'user', 'content' => 'Kể cho mình nghe một câu chuyện vui ngắn đi'],
             ],
         ])->assertOk();
 
         $decoded = json_decode((string) $res->json('choices.0.message.content'), true);
-        $this->assertStringContainsString('không giới hạn băng thông', (string) ($decoded['reply'] ?? ''));
+        $this->assertStringContainsString('không giới hạn', (string) ($decoded['reply'] ?? ''));
 
-        $sentModels = collect(Http::recorded())->map(fn (array $pair): string => (string) ($pair[0]->data()['model'] ?? ''));
+        $sentModels = collect(Http::recorded())
+            ->filter(fn (array $pair): bool => str_contains($pair[0]->url(), '/chat/completions'))
+            ->map(fn (array $pair): string => (string) ($pair[0]->data()['model'] ?? ''));
         $this->assertSame(['openai/gpt-oss-20b', 'openai/gpt-oss-120b'], $sentModels->values()->all());
 
         // Both the 400 model_error attempt on 20b and the 200 fallback_system2 call on 120b must be logged in DB
@@ -925,7 +944,7 @@ EOT;
 
         // Key itself stays available (not penalized as rate-limited/down)
         $pool = app(\App\Services\Cloudflare\CfKeyPoolService::class);
-        $key = $pool->allKeys()->first();
+        $key = $pool->allKeys()->first(fn ($k) => $k->name === 'GROQ1');
         $this->assertSame('active', $pool->statusOf($key));
     }
 
@@ -1018,6 +1037,7 @@ EOT;
         );
 
         Http::fake([
+            '*/ai/run/@cf/baai/bge-reranker-base' => Http::response(['result' => ['response' => [['id' => 0, 'score' => 0.09]]], 'success' => true], 200),
             'https://api.groq.com/openai/v1/chat/completions' => Http::sequence()
                 ->push([
                     'error' => [
@@ -1038,18 +1058,17 @@ EOT;
                             'content' => json_encode([
                                 'name' => null,
                                 'phone' => null,
-                                'summary' => 'Khách hỏi gói Web1.',
-                                'reply' => 'Gói thuê website Web1 giá 129.000đ/tháng ạ.',
+                                'summary' => 'Khách trò chuyện ngoài lề.',
+                                'reply' => 'Chào bạn, rất vui được trò chuyện! Bên mình có gói thuê web Web1 giá 129.000đ/tháng nếu bạn cần nhé.',
                             ], JSON_UNESCAPED_UNICODE),
                         ],
                         'finish_reason' => 'stop',
                     ]],
                     'usage' => ['prompt_tokens' => 380, 'completion_tokens' => 45, 'total_tokens' => 425],
                 ], 200),
-            'https://api.cloudflare.com/*' => function () {
-                $this->fail('Cloudflare should not be called first when fast Groq 120b is available during fallback_system2.');
+            'https://api.cloudflare.com/*/chat/completions' => function () {
+                $this->fail('Cloudflare chat completions should not be called first when fast Groq 120b is available during fallback_system2.');
             },
-            '*/ai/run/@cf/baai/bge-reranker-base' => Http::response(['result' => ['response' => []], 'success' => true], 200),
         ]);
 
         $kb = "<file name=\"web.txt\">\nGói Web1 thuê 129.000đ/tháng, 10+ trang, Hosting 2 GB.\n</file>";
@@ -1058,14 +1077,16 @@ EOT;
             'response_format' => $this->satekResponseFormat(),
             'messages' => [
                 ['role' => 'system', 'content' => $this->buildSatekSystemPrompt(kbContent: $kb)],
-                ['role' => 'user', 'content' => 'Thuê web gói Web1 dùng sao?'],
+                ['role' => 'user', 'content' => 'Thời tiết Sài Gòn cuối tuần có mưa không?'],
             ],
         ])->assertOk();
 
         $decoded = json_decode((string) $res->json('choices.0.message.content'), true);
         $this->assertStringContainsString('129.000đ', (string) ($decoded['reply'] ?? ''));
 
-        $sentUrls = collect(Http::recorded())->map(fn (array $pair): string => $pair[0]->url());
+        $sentUrls = collect(Http::recorded())
+            ->filter(fn (array $pair): bool => str_contains($pair[0]->url(), '/chat/completions'))
+            ->map(fn (array $pair): string => $pair[0]->url());
         $this->assertSame([
             'https://api.groq.com/openai/v1/chat/completions',
             'https://api.groq.com/openai/v1/chat/completions',

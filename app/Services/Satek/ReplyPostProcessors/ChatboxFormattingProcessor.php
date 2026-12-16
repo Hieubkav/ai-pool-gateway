@@ -19,7 +19,7 @@ class ChatboxFormattingProcessor implements ReplyPostProcessorInterface
         }
 
         if (config('cloudflare.text_only_media_guard', true)) {
-            $candidate = $this->stripMarkdownImages($candidate);
+            $candidate = $this->stripMarkdownImages($candidate, $ctx);
         }
 
         $candidate = $this->unescapeLiteralNewlines($candidate);
@@ -30,7 +30,13 @@ class ChatboxFormattingProcessor implements ReplyPostProcessorInterface
         return trim($candidate) !== '' ? trim($candidate) : $reply;
     }
 
-    public function stripMarkdownImages(string $reply): string
+    /**
+     * Strip markdown images on text-only channels.
+     * Bug 4 fix: NEVER return the raw leaked `![alt](url)` if stripping leaves empty text.
+     *
+     * @param  array<string, mixed>  $ctx
+     */
+    public function stripMarkdownImages(string $reply, array $ctx = []): string
     {
         if (! str_contains($reply, '![')) {
             return $reply;
@@ -39,7 +45,13 @@ class ChatboxFormattingProcessor implements ReplyPostProcessorInterface
         $stripped = preg_replace('/!\[[^\]]*\]\([^\)]+\)/u', '', $reply) ?? $reply;
         $stripped = preg_replace('/\R{3,}/u', "\n\n", trim($stripped)) ?? trim($stripped);
 
-        return $stripped !== '' ? $stripped : $reply;
+        if ($stripped !== '') {
+            return $stripped;
+        }
+
+        return ($ctx['language'] ?? 'vi') === 'en'
+            ? 'Our chat channel supports text messages only and cannot display images directly. Please let me know if you need the details described in text.'
+            : 'Hiện kênh chat chỉ hỗ trợ nội dung văn bản nên không hiển thị được hình ảnh trực tiếp. Vui lòng cho biết nếu cần mô tả thêm chi tiết bằng chữ.';
     }
 
     /**

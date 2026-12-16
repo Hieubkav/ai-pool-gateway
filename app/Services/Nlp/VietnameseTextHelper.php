@@ -127,26 +127,55 @@ class VietnameseTextHelper
     }
 
     /**
+     * Accented Vietnamese content words whose accentless form collides with a stopword
+     * (e.g. "bán" = sell vs "bạn" = you) — never stripped when diacritics are present.
+     *
+     * @var list<string>
+     */
+    private const PROTECTED_ACCENTED_WORDS = [
+        'bán', 'bản', 'tên', 'đặt', 'cần', 'mới',
+    ];
+
+    /**
      * @return list<string>
      */
     public function tokenize(string $text, bool $removeStopWords = true): array
     {
-        $normalized = $this->normalizeForSearch($text);
-        if ($normalized === '') {
+        if (trim($text) === '') {
             return [];
         }
 
-        $parts = explode(' ', $normalized);
+        if (! $removeStopWords) {
+            $normalized = $this->normalizeForSearch($text);
+            if ($normalized === '') {
+                return [];
+            }
+
+            $tokens = [];
+            foreach (explode(' ', $normalized) as $word) {
+                if ($word !== '' && strlen($word) >= 2) {
+                    $tokens[] = $word;
+                }
+            }
+
+            return $tokens;
+        }
+
+        // Preserve accented substantive homographs (e.g. "bán" != "bạn") before stopword removal
+        $rawParts = preg_split('/[^\p{L}\p{N}]+/u', mb_strtolower($text, 'UTF-8'), -1, PREG_SPLIT_NO_EMPTY) ?: [];
         $tokens = [];
 
-        foreach ($parts as $word) {
-            if ($word === '' || strlen($word) < 2) {
+        foreach ($rawParts as $rawWord) {
+            $isProtectedAccented = in_array($rawWord, self::PROTECTED_ACCENTED_WORDS, true);
+            $ascii = $this->stripAccents($rawWord);
+            $ascii = preg_replace('/[^a-z0-9]+/i', '', $ascii) ?? $ascii;
+            if ($ascii === '' || strlen($ascii) < 2) {
                 continue;
             }
-            if ($removeStopWords && in_array($word, self::STOP_WORDS, true)) {
+            if (! $isProtectedAccented && in_array($ascii, self::STOP_WORDS, true)) {
                 continue;
             }
-            $tokens[] = $word;
+            $tokens[] = $ascii;
         }
 
         return $tokens;

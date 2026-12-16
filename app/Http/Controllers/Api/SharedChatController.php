@@ -243,6 +243,7 @@ class SharedChatController extends Controller
                 'reasoning_effort' => $widget->reasoning_effort ?: config('cloudflare.default_reasoning_effort', 'low'),
             ],
             widgetClient: $widget,
+            sessionKey: "widget:{$widget->id}:chat:{$chat->id}",
         );
 
         $reply = trim((string) ($result['data']['choices'][0]['message']['content'] ?? ''));

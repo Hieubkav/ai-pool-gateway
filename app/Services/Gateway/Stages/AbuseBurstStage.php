@@ -18,7 +18,8 @@ class AbuseBurstStage
      */
     public function handle(GatewayContext $context): ?array
     {
-        if (! $context->isSatek() || ! $this->satekGuard->isAbuseBurst($context->tokenName, $context->satekCtx)) {
+        $tenantScope = $context->sessionKey ?: ($context->widgetClient ? 'widget:'.$context->widgetClient->id : $context->tokenName);
+        if (! $this->satekGuard->isAbuseBurst($tenantScope, $context->satekCtx)) {
             return null;
         }
 
