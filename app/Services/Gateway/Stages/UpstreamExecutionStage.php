@@ -348,20 +348,31 @@ class UpstreamExecutionStage
             return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'memory-recall'];
         }
 
-        // Scope-Based Routing (F6): use F4 Reranker max_scope_score (fail-open to System-2 when reranker unavailable)
+        // Scope-Based Routing (F6): 3-Signal Safe Out-of-Scope Gate:
+        // Only downgrade to Out-of-Scope Lite (20B) when Reranker score < 0.35 AND zero KB vocabulary overlap
+        // AND zero universal business/catalog inquiry cues (protects broad "shop bán gì?" & UUID-filename KBs!).
         if (config('cloudflare.scope_routing_enabled', true)) {
             $scopeDetermined = ! empty($context->gatekeeperHints['scope_determined']);
             $maxScopeScore = (float) ($context->gatekeeperHints['max_scope_score'] ?? 0.0);
+            $hasKbOverlap = ! empty($context->gatekeeperHints['has_kb_overlap']);
+            $hasBusinessCue = ! empty($context->gatekeeperHints['has_business_cue']);
             $minScopeScore = max(0.05, min(0.95, (float) config('cloudflare.scope_routing_min_score', 0.35)));
 
-            if ($scopeDetermined && $maxScopeScore < $minScopeScore) {
+            if ($scopeDetermined && $maxScopeScore < $minScopeScore && ! $hasKbOverlap && ! $hasBusinessCue) {
                 return ['tier' => 'system1', 'model' => $system1Model, 'reason' => 'out-of-scope'];
             }
+
+            $inScopeReason = match (true) {
+                $scopeDetermined && $maxScopeScore >= $minScopeScore => sprintf('in-scope:%.2f', $maxScopeScore),
+                $hasKbOverlap => 'in-scope:kb-overlap',
+                $hasBusinessCue => 'in-scope:business-cue',
+                default => 'in-scope:fail-open',
+            };
 
             return [
                 'tier' => 'system2',
                 'model' => $system2Model,
-                'reason' => $scopeDetermined ? sprintf('in-scope:%.2f', $maxScopeScore) : 'in-scope:fail-open',
+                'reason' => $inScopeReason,
             ];
         }
 

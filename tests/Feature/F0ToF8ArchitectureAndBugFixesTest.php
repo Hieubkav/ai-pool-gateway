@@ -554,4 +554,92 @@ EOT;
         $pruned = app(SatekFaqCacheService::class)->pruneNow();
         $this->assertSame(1, $pruned);
     }
+
+    public function test_broad_catalog_query_and_uuid_filename_kb_never_false_downgrade_to_out_of_scope(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.env_keys' => [
+                ['provider' => 'groq', 'name' => 'GROQ1', 'account_id' => 'groq', 'api_token' => 'gsk_uuid_test'],
+                ['provider' => 'cloudflare', 'name' => 'CF1', 'account_id' => '55555555555555555555555555555555', 'api_token' => 'cf_uuid_test'],
+            ],
+            'cloudflare.pool_strategy' => 'groq_first',
+            'cloudflare.scope_routing_enabled' => true,
+            'cloudflare.faq_cache_enabled' => false,
+        ]);
+
+        $uuidKbSys = <<<'EOT'
+# VAI TRÒ VÀ ĐỊNH DANH
+Bạn là: Chuyên viên tư vấn Spa Thanh Xuân.
+Cách xưng hô với khách hàng: Em/ Anh-Chị (Thân mật, CSKH).
+
+# KHO KIẾN THỨC NGUỒN
+<knowledge_base>
+<file name="file-1796287367-4cecdf89-3abc-4e91-9ad6-4d535b315e10.txt">
+## Bảng giá Chăm sóc da & Massage
+- Chăm sóc da chuyên sâu Hydrafacial: 850.000đ/buổi.
+- Massage body đá nóng: 450.000đ/buổi.
+</file>
+</knowledge_base>
+EOT;
+
+        $chatModels = [];
+        $rerankContexts = [];
+        Http::fake(function (Request $request) use (&$chatModels, &$rerankContexts) {
+            if (str_contains($request->url(), '/ai/run/@cf/baai/bge-reranker-base')) {
+                $rerankContexts = array_map(
+                    static fn (array $c): string => (string) ($c['text'] ?? ''),
+                    $request->data()['contexts'] ?? []
+                );
+
+                // Even if reranker returns 0.01 for broad/UUID query, 3-signal guard MUST keep it In-Scope (120B)!
+                return Http::response(['result' => ['response' => [['id' => 0, 'score' => 0.01]]], 'success' => true], 200);
+            }
+
+            $chatModels[] = (string) ($request->data()['model'] ?? '');
+
+            return Http::response([
+                'id' => 'chatcmpl-spa',
+                'object' => 'chat.completion',
+                'created' => time(),
+                'model' => 'openai/gpt-oss-120b',
+                'choices' => [[
+                    'index' => 0,
+                    'message' => ['role' => 'assistant', 'content' => json_encode([
+                        'name' => null,
+                        'phone' => null,
+                        'summary' => 'Khách hỏi dịch vụ Spa.',
+                        'reply' => 'Dạ Spa Thanh Xuân hiện cung cấp Chăm sóc da Hydrafacial 850.000đ/buổi và Massage body đá nóng 450.000đ/buổi ạ.',
+                    ], JSON_UNESCAPED_UNICODE)],
+                    'finish_reason' => 'stop',
+                ]],
+                'usage' => ['prompt_tokens' => 300, 'completion_tokens' => 45, 'total_tokens' => 345],
+            ], 200);
+        });
+
+        // 1. Broad catalog question ("Shop có bán những dịch vụ gì?") -> stays In-Scope (120B) via business-cue guard
+        $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $uuidKbSys],
+                ['role' => 'user', 'content' => 'Shop có bán những món gì?'],
+            ],
+        ])->assertOk();
+
+        // 2. Specific KB term ("Hydrafacial") inside UUID filename -> stays In-Scope (120B) via kb-overlap guard + UUID stripped from reranker descriptor!
+        $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $uuidKbSys],
+                ['role' => 'user', 'content' => 'Hydrafacial giá bao nhiêu?'],
+            ],
+        ])->assertOk();
+
+        $this->assertSame(['openai/gpt-oss-120b', 'openai/gpt-oss-120b'], $chatModels);
+        $this->assertNotEmpty($rerankContexts);
+        $this->assertStringNotContainsString('file-1796287367', $rerankContexts[0], 'UUID filename noise must be stripped from reranker descriptors.');
+    }
 }

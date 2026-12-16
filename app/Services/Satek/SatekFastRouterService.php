@@ -248,6 +248,10 @@ class SatekFastRouterService
         $pass['qna_scores'] = $qnaScores;
         $pass['max_scope_score'] = round($maxScopeScore, 4);
         $pass['scope_determined'] = $scopeDetermined;
+        // High-precision domain signal: high-IDF corpus entities for multi-chunk KBs, or filtered vocab overlap for tiny (<=2 chunk) KBs
+        $docCount = (int) ($corpusIndex['doc_count'] ?? count($chunks));
+        $pass['has_kb_overlap'] = $kbEntities !== [] || ($docCount <= 2 && $this->hasKbVocabularyOverlapFromIndex($latest, $corpusIndex));
+        $pass['has_business_cue'] = $hasClearBusinessCue;
 
         // Priority 1: Direct Q&A Exit (router:qna_direct) — 0% hallucination, ~150ms, 0 LLM tokens
         if ($canFastRouteQna && $qnaScores !== []) {
@@ -605,16 +609,26 @@ class SatekFastRouterService
 
         $descriptors = [];
         foreach ($grouped as $source => $meta) {
-            $cleanStem = trim(preg_replace('/[_-]+/u', ' ', pathinfo($source, PATHINFO_FILENAME) ?: $source) ?? $source);
-            $titlesText = $meta['titles'] !== [] ? implode('; ', array_slice($meta['titles'], 0, 6)) : '';
-            $line = "File: {$cleanStem}";
+            $isUuidFilename = preg_match('/^file-\d+-[a-f0-9\-]+/i', $source) === 1;
+            $cleanStem = $isUuidFilename
+                ? ''
+                : trim(preg_replace('/[_-]+/u', ' ', pathinfo($source, PATHINFO_FILENAME) ?: $source) ?? $source);
+            $titlesText = $meta['titles'] !== [] ? implode('; ', array_slice($meta['titles'], 0, 10)) : '';
+
+            $parts = [];
+            if ($cleanStem !== '') {
+                $parts[] = "Tài liệu: {$cleanStem}";
+            }
             if ($titlesText !== '') {
-                $line .= " — {$titlesText}";
+                $parts[] = $titlesText;
             }
             if ($meta['preview'] !== '') {
-                $line .= ". {$meta['preview']}";
+                $parts[] = $meta['preview'];
             }
-            $descriptors[$source] = mb_substr($line, 0, 320, 'UTF-8');
+            $line = trim(implode(' — ', $parts));
+            if ($line !== '') {
+                $descriptors[$source] = mb_substr($line, 0, 380, 'UTF-8');
+            }
         }
 
         $maxFiles = max(5, (int) config('cloudflare.fast_router_max_batch_files', 20));
@@ -716,6 +730,8 @@ class SatekFastRouterService
             'ben', 'nha', 'nhe', 'nhieu', 'hay', 'nao', 'mot', 'hai', 'cau', 'bai',
             'lam', 'viet', 'giup', 'voi', 'cam', 'on', 'ten', 'sdt', 'dien', 'thoai',
             'hom', 'nay', 'vua', 'roi', 'may', 'gio', 'luc', 'khi', 'cua', 'cho',
+            'chuan', 'cach', 'huong', 'dan', 'noi', 'moi', 'rat', 'tot', 'dep', 'nhanh',
+            'ngon', 'trinh', 'quy', 'cao', 'thap', 'nho', 'lon', 'khach', 'hang',
         ];
 
         $queryTokens = array_values(array_filter(
@@ -769,6 +785,8 @@ class SatekFastRouterService
             'ben', 'nha', 'nhe', 'nhieu', 'hay', 'nao', 'mot', 'hai', 'cau', 'bai',
             'lam', 'viet', 'giup', 'voi', 'cam', 'on', 'ten', 'sdt', 'dien', 'thoai',
             'hom', 'nay', 'vua', 'roi', 'may', 'gio', 'luc', 'khi', 'cua', 'cho',
+            'chuan', 'cach', 'huong', 'dan', 'noi', 'moi', 'rat', 'tot', 'dep', 'nhanh',
+            'ngon', 'trinh', 'quy', 'cao', 'thap', 'nho', 'lon', 'khach', 'hang',
         ];
 
         $queryTokens = array_values(array_filter(
@@ -797,18 +815,22 @@ class SatekFastRouterService
         return false;
     }
 
+    /**
+     * Universal 100% domain-agnostic business/catalog inquiry cues (zero industry hardcoding;
+     * industry-specific terms are detected dynamically via `hasKbVocabularyOverlapFromIndex`).
+     */
     private function hasClearBusinessInquiryCue(string $text): bool
     {
         $low = mb_strtolower($text, 'UTF-8');
         $norm = $this->text->normalizeForSearch($text);
 
         // Diacritic-sensitive check for Vietnamese homographs ("mua" buy vs "mưa" rain, "bán" sell vs "bạn" you, "gói" package vs "gọi" call)
-        if (preg_match('/\b(?:mua|bán\s+hàng|có\s+bán|giá\s+bán|giá\s+gói|giá\s+thuê|gói)\b/u', $low)) {
+        if (preg_match('/\b(?:mua|bán(?:\s+hàng|\s+những|\s+gì|\s+món|\s+loại)?|có\s+bán|giá\s+bán|giá\s+gói|giá\s+thuê|gói)\b/u', $low)) {
             return true;
         }
 
         return (bool) preg_match(
-            '/\b(?:bang gia|bao gia|chi phi|dich vu|san pham|tu van|dang ky|thue|web|website|vps|hosting|domain|ten mien|email|ssl|bao hanh|ho tro|chinh sach|thanh toan|hoa don|khuyen mai|uu dai|ban hang|co ban|gia bao nhieu|gia sao|may tien|price|pricing|cost|quote|service|services|product|package|plan|build|buy|support)\b/u',
+            '/\b(?:bang gia|bao gia|chi phi|dich vu|san pham|kinh doanh|cung cap|tu van|dang ky|dat lich|dat hang|thue|bao hanh|ho tro|chinh sach|thanh toan|hoa don|khuyen mai|uu dai|ban hang|co ban|gia bao nhieu|gia sao|may tien|dia chi|lien he|hotline|gio lam viec|price|pricing|cost|quote|service|services|product|products|package|plan|warranty|policy|buy|support|contact)\b/u',
             $norm
         );
     }
