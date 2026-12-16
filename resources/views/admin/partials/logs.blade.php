@@ -96,6 +96,7 @@
                                 'response_text' => $log->response_text,
                                 'satek' => $satek,
                                 'reasoning_text' => $log->reasoning_text,
+                                'pipeline_trace' => $log->pipeline_trace,
                                 'error_message' => $log->error_message,
                             ];
                         @endphp

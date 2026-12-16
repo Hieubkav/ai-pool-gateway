@@ -33,6 +33,7 @@ class GatewayLogger
         $maintenance = $this->maintenance;
 
         $write = static function () use (
+            $context,
             $user,
             $widgetClient,
             $tokenName,
@@ -47,6 +48,10 @@ class GatewayLogger
             $reasoningText,
             $maintenance,
         ): void {
+            $pipelineTrace = ($context->traceEnabled && $context->traceSteps !== [])
+                ? $context->finalizeTrace($keyLabel)
+                : null;
+
             CfRequestLog::recordGatewayCall(
                 user: $user,
                 widgetClient: $widgetClient,
@@ -61,6 +66,7 @@ class GatewayLogger
                 requestMessages: $requestMessages,
                 responseText: $responseText,
                 reasoningText: $reasoningText,
+                pipelineTrace: $pipelineTrace,
             );
 
             try {

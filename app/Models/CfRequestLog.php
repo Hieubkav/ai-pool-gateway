@@ -17,6 +17,7 @@ class CfRequestLog extends Model
         'request_messages',
         'response_text',
         'reasoning_text',
+        'pipeline_trace',
         'status_code',
         'prompt_tokens',
         'completion_tokens',
@@ -30,6 +31,7 @@ class CfRequestLog extends Model
     {
         return [
             'request_messages' => 'array',
+            'pipeline_trace' => 'array',
             'status_code' => 'integer',
             'prompt_tokens' => 'integer',
             'completion_tokens' => 'integer',
@@ -69,6 +71,7 @@ class CfRequestLog extends Model
         ?array $requestMessages = null,
         ?string $responseText = null,
         ?string $reasoningText = null,
+        ?array $pipelineTrace = null,
     ): void {
         if (! config('cloudflare.log_requests', true)) {
             return;
@@ -87,6 +90,7 @@ class CfRequestLog extends Model
                 'request_messages' => $storeContent ? self::scrubUtf8Array($requestMessages) : null,
                 'response_text' => $storeContent ? self::scrubUtf8($responseText) : null,
                 'reasoning_text' => $storeContent ? self::scrubUtf8($reasoningText) : null,
+                'pipeline_trace' => $pipelineTrace !== null ? self::scrubUtf8Array($pipelineTrace) : null,
                 'status_code' => $statusCode,
                 'prompt_tokens' => isset($usage['prompt_tokens']) ? (int) $usage['prompt_tokens'] : null,
                 'completion_tokens' => isset($usage['completion_tokens']) ? (int) $usage['completion_tokens'] : null,

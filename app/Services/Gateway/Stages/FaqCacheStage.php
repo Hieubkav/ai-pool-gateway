@@ -41,6 +41,11 @@ class FaqCacheStage
                     ? $body['choices'][0]['message']['content']
                     : null;
 
+                $context->addTrace('F2', 'Tầng 1', 'Chào·SĐT & Exact/Alias Hash (trước 20B)', 'hit', $durationMs, 0, 0.0, $keyLabel, "Trúng Fast-Path 0ms ({$keyLabel}) → trả ngay 0 tok", [
+                    'route_key' => $keyLabel,
+                    'source' => 'Deterministic PHP Wrapper',
+                ]);
+
                 $this->logger->record(
                     context: $context,
                     keyLabel: $keyLabel,
@@ -52,11 +57,6 @@ class FaqCacheStage
                     responseText: $content,
                     reasoningText: is_string($det['reason'] ?? null) ? $det['reason'] : null,
                 );
-
-                $context->addTrace('F2', 'Tầng 1', 'Chào·SĐT & Exact/Alias Hash (trước 20B)', 'hit', $durationMs, 0, 0.0, $keyLabel, "Trúng Fast-Path 0ms ({$keyLabel}) → trả ngay 0 tok", [
-                    'route_key' => $keyLabel,
-                    'source' => 'Deterministic PHP Wrapper',
-                ]);
 
                 return [
                     'ok' => true,
@@ -91,6 +91,12 @@ class FaqCacheStage
         $matchType = (string) ($cached['match_type'] ?? 'exact');
         $keyLabel = $matchType === 'semantic' ? 'cache:faq_semantic' : 'cache:faq';
 
+        $context->addTrace('F2', 'Tầng 1', 'Chào·SĐT & Exact/Alias Hash (trước 20B)', 'hit', $durationMs, 0, (float) ($body['usage']['neurons'] ?? 0.0), $keyLabel, "Trúng Cache DB #{$cached['cache_id']} ({$matchType}, sim={$cached['similarity']}) → trả ngay 0 LLM tok", [
+            'cache_id' => $cached['cache_id'],
+            'match_type' => $matchType,
+            'similarity' => $cached['similarity'],
+        ]);
+
         $this->logger->record(
             context: $context,
             keyLabel: $keyLabel,
@@ -102,12 +108,6 @@ class FaqCacheStage
             responseText: $content,
             reasoningText: "F2 FAQ cache hit ({$matchType}) #{$cached['cache_id']} (similarity: {$cached['similarity']})",
         );
-
-        $context->addTrace('F2', 'Tầng 1', 'Chào·SĐT & Exact/Alias Hash (trước 20B)', 'hit', $durationMs, 0, (float) ($body['usage']['neurons'] ?? 0.0), $keyLabel, "Trúng Cache DB #{$cached['cache_id']} ({$matchType}, sim={$cached['similarity']}) → trả ngay 0 LLM tok", [
-            'cache_id' => $cached['cache_id'],
-            'match_type' => $matchType,
-            'similarity' => $cached['similarity'],
-        ]);
 
         return [
             'ok' => true,

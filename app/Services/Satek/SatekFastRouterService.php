@@ -248,9 +248,8 @@ class SatekFastRouterService
         $pass['qna_scores'] = $qnaScores;
         $pass['max_scope_score'] = round($maxScopeScore, 4);
         $pass['scope_determined'] = $scopeDetermined;
-        // High-precision domain signal: high-IDF corpus entities for multi-chunk KBs, or filtered vocab overlap for tiny (<=2 chunk) KBs
-        $docCount = (int) ($corpusIndex['doc_count'] ?? count($chunks));
-        $pass['has_kb_overlap'] = $kbEntities !== [] || ($docCount <= 2 && $this->hasKbVocabularyOverlapFromIndex($latest, $corpusIndex));
+        // High-precision diacritic-preserving domain signal for F6 Scope Routing (never accent-stripped/fuzzy!)
+        $pass['has_kb_overlap'] = $this->cloudRag->hasExactScopeEntityMatch($latest, $corpusIndex, $maxScopeScore);
         $pass['has_business_cue'] = $hasClearBusinessCue;
 
         // Priority 1: Direct Q&A Exit (router:qna_direct) — 0% hallucination, ~150ms, 0 LLM tokens

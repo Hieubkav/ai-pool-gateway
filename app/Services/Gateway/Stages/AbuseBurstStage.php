@@ -30,6 +30,10 @@ class AbuseBurstStage
             : null;
         $durationMs = max(1, GatewayContext::elapsedMs($startedAt));
 
+        $context->addTrace('F1', 'Tầng 1', 'Chặn 0ms (Hack / Quá dài / Spam / Chỉ ảnh)', 'blocked', $durationMs, 0, 0.0, 'Abuse Burst Shield', 'Phát hiện spam lặp lại liên tục → chặn ngay 0 tok', [
+            'shield' => 'shield:abuse',
+        ]);
+
         $this->logger->record(
             context: $context,
             keyLabel: 'shield:abuse',

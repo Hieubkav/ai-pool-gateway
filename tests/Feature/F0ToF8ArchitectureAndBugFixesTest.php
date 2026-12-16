@@ -736,5 +736,134 @@ EOT;
         $this->assertSame('executed', $llmTrace['steps'][6]['status']);
         $this->assertSame(458, $llmTrace['steps'][6]['tokens']);
         $this->assertSame('deferred', $llmTrace['steps'][8]['status']);
+
+        // Verify CfRequestLog persisted real pipeline_trace AND Logs tab renders Tab 4 Sơ đồ F0 -> F8
+        $persistedLog = CfRequestLog::query()->latest('id')->firstOrFail();
+        $this->assertIsArray($persistedLog->pipeline_trace);
+        $this->assertCount(9, $persistedLog->pipeline_trace['steps']);
+        $this->assertSame(458, $persistedLog->pipeline_trace['total_tokens']);
+
+        $logsPage = $this->withSession(['admin_authenticated' => true])
+            ->get('/admin?tab=logs')
+            ->assertOk();
+        $logsPage->assertSee('data-log-tab="flow"', false);
+        $logsPage->assertSee('id="log-flow-svg"', false);
+        $logsPage->assertSee('renderLogFlowTab', false);
+    }
+
+    public function test_f6_diacritic_safe_scope_routing_stops_vietnamese_homograph_false_positives_to_120b(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.env_keys' => [
+                ['provider' => 'groq', 'name' => 'GROQ1', 'account_id' => 'groq', 'api_token' => 'gsk_f6_homo_test'],
+                ['provider' => 'cloudflare', 'name' => 'CF1', 'account_id' => 'acc_homo', 'api_token' => 'cf_tok_homo'],
+            ],
+            'cloudflare.pool_strategy' => 'groq_first',
+            'cloudflare.fast_router_enabled' => true,
+            'cloudflare.reranker_enabled' => true,
+            'cloudflare.scope_routing_enabled' => true,
+            'cloudflare.scope_routing_min_score' => 0.35,
+            'cloudflare.faq_cache_enabled' => false,
+            'cloudflare.hallucination_guard_enabled' => false,
+            'cloudflare.output_quality_guard_enabled' => false,
+            'cloudflare.query_normalizer_enabled' => false,
+        ]);
+
+        // Multi-tenant KB containing common Vietnamese words whose accentless/fuzzy forms collide with off-topic words:
+        // "nâng cấp", "tính năng", "còn lại", "phổ biến", "dung lượng", "bộ công cụ", "Hà Nội"
+        $kbSys = <<<'SYS'
+Bạn là trợ lý tư vấn phần mềm quản lý bán hàng CloudPOS.
+<knowledge_base>
+[Tài liệu: bang_gia.txt]
+Gói CloudPOS Pro50 hỗ trợ nâng cấp dung lượng không giới hạn, đầy đủ tính năng phổ biến và bộ công cụ báo cáo chi tiết, hỗ trợ chi nhánh Hà Nội. Số lượng tài khoản còn lại hiển thị trực tiếp trên trang quản trị.
+[Tài liệu: dich_vu_khac.txt]
+Hỗ trợ cài đặt máy in hóa đơn và kết nối API thanh toán QR tự động.
+[Tài liệu: bao_hanh.txt]
+Chính sách bảo hành phần mềm trọn đời và hỗ trợ kỹ thuật 24/7.
+</knowledge_base>
+SYS;
+
+        $usedModels = [];
+        Http::fake(function ($request) use (&$usedModels) {
+            $url = $request->url();
+            if (str_contains($url, 'bge-reranker-base')) {
+                $body = $request->data();
+                $contexts = $body['contexts'] ?? [];
+                $results = [];
+                foreach ($contexts as $idx => $ctx) {
+                    $results[] = ['id' => $idx, 'score' => 0.001];
+                }
+
+                return Http::response(['success' => true, 'result' => ['response' => $results]], 200);
+            }
+
+            if (str_contains($url, 'api.groq.com/openai/v1/chat/completions')) {
+                $body = $request->data();
+                $usedModels[] = (string) ($body['model'] ?? '');
+
+                return Http::response([
+                    'id' => 'chatcmpl-homo-'.count($usedModels),
+                    'object' => 'chat.completion',
+                    'created' => time(),
+                    'model' => (string) ($body['model'] ?? 'openai/gpt-oss-20b'),
+                    'choices' => [[
+                        'index' => 0,
+                        'message' => ['role' => 'assistant', 'content' => json_encode([
+                            'name' => null,
+                            'phone' => null,
+                            'summary' => 'Khách hỏi thông tin ngoài phạm vi.',
+                            'reply' => 'Dạ em không có thông tin về nội dung này ạ. Anh/chị cần tư vấn về gói CloudPOS không ạ?',
+                        ], JSON_UNESCAPED_UNICODE)],
+                        'finish_reason' => 'stop',
+                    ]],
+                    'usage' => ['prompt_tokens' => 240, 'completion_tokens' => 30, 'total_tokens' => 270],
+                ], 200);
+            }
+
+            return Http::response(['success' => false], 500);
+        });
+
+        // All 4 off-topic Vietnamese queries have accentless/fuzzy collisions ("nặng/nắng"->"nâng/năng", "phở bò"->"phổ bộ", "nướng"->"lượng", "con"->"còn")
+        // -> ALL 4 MUST route to System-1 (openai/gpt-oss-20b) when Reranker returns 0.001!
+        foreach ([
+            'con voi nặng mấy ký',
+            'hôm nay trời có nắng không',
+            'Hướng dẫn nấu phở bò Hà Nội',
+            'cách làm bánh mì thịt nướng',
+        ] as $offTopicQuery) {
+            $this->postJson('/api/v1/chat/completions', [
+                'model' => 'default',
+                'response_format' => $this->satekFormat(),
+                'messages' => [
+                    ['role' => 'system', 'content' => $kbSys],
+                    ['role' => 'user', 'content' => $offTopicQuery],
+                ],
+            ])->assertOk();
+        }
+
+        // Exact SKU ("Pro50") inside KB MUST STILL rescue to System-2 (120B) even if Reranker returns 0.001!
+        $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $kbSys],
+                ['role' => 'user', 'content' => 'Pro50 chạy ổn không?'],
+            ],
+        ])->assertOk();
+
+        $this->assertSame([
+            'openai/gpt-oss-20b',
+            'openai/gpt-oss-20b',
+            'openai/gpt-oss-20b',
+            'openai/gpt-oss-20b',
+            'openai/gpt-oss-120b',
+        ], $usedModels);
+
+        // Also assert latest persisted log carries real 9-step pipeline_trace with F6 tier=system2
+        $lastLog = CfRequestLog::query()->latest('id')->firstOrFail();
+        $this->assertIsArray($lastLog->pipeline_trace);
+        $this->assertSame('system2', $lastLog->pipeline_trace['steps'][6]['details']['tier'] ?? null);
     }
 }

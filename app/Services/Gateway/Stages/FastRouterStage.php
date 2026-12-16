@@ -57,6 +57,11 @@ class FastRouterStage
             ? $body['choices'][0]['message']['content']
             : null;
 
+        $context->addTrace('F4', 'Tầng 2', '1-Call Batch Reranker (Q&A · Semantic Cache · File)', 'hit', $durationMs, 0, $neurons, "{$rerankerEngine} → {$keyLabel}", (string) ($hints['reason'] ?? "Trúng {$keyLabel} (0 LLM tok)"), [
+            'route_key' => $keyLabel,
+            'max_scope_score' => round((float) ($hints['max_scope_score'] ?? 0.0), 4),
+        ]);
+
         $this->logger->record(
             context: $context,
             keyLabel: $keyLabel,
@@ -68,11 +73,6 @@ class FastRouterStage
             responseText: $content,
             reasoningText: is_string($hints['reason'] ?? null) ? $hints['reason'] : null,
         );
-
-        $context->addTrace('F4', 'Tầng 2', '1-Call Batch Reranker (Q&A · Semantic Cache · File)', 'hit', $durationMs, 0, $neurons, "{$rerankerEngine} → {$keyLabel}", (string) ($hints['reason'] ?? "Trúng {$keyLabel} (0 LLM tok)"), [
-            'route_key' => $keyLabel,
-            'max_scope_score' => round((float) ($hints['max_scope_score'] ?? 0.0), 4),
-        ]);
 
         return [
             'ok' => true,

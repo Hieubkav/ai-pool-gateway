@@ -88,6 +88,11 @@ class QueryNormalizationStage
                 : null;
             $elapsed = max(1, GatewayContext::elapsedMs($startedAt));
 
+            $context->addTrace('F3', 'Tầng 1', 'Chuẩn hóa tiếng Việt chọn lọc (20B / Luna fast)', 'blocked', $elapsed, $normTokens, 0.0, $normKey, "Dịch xong phát hiện Injection ẩn → chặn ngay sau Re-lint", [
+                'raw' => $rawOriginal,
+                'normalized' => $normalized,
+            ]);
+
             $this->logger->record(
                 context: $context,
                 keyLabel: 'shield:injection',
@@ -99,11 +104,6 @@ class QueryNormalizationStage
                 responseText: $content,
                 reasoningText: "[F3 Post-Norm SecurityShield blocked obfuscated injection after normalizing to: \"{$normalized}\"]",
             );
-
-            $context->addTrace('F3', 'Tầng 1', 'Chuẩn hóa tiếng Việt chọn lọc (20B / Luna fast)', 'blocked', $elapsed, $normTokens, 0.0, $normKey, "Dịch xong phát hiện Injection ẩn → chặn ngay sau Re-lint", [
-                'raw' => $rawOriginal,
-                'normalized' => $normalized,
-            ]);
 
             return [
                 'ok' => true,
@@ -123,6 +123,12 @@ class QueryNormalizationStage
                 : null;
             $elapsed = max(1, GatewayContext::elapsedMs($startedAt));
 
+            $context->addTrace('F3', 'Tầng 1', 'Chuẩn hóa tiếng Việt chọn lọc (20B / Luna fast)', 'hit', $elapsed, $normTokens, 0.0, "{$normKey} → {$keyLabel}", "Chuẩn hóa \"{$rawOriginal}\" → \"{$normalized}\" và khớp Fast-Path {$keyLabel}", [
+                'raw' => $rawOriginal,
+                'normalized' => $normalized,
+                'route_key' => $keyLabel,
+            ]);
+
             $this->logger->record(
                 context: $context,
                 keyLabel: $keyLabel,
@@ -134,12 +140,6 @@ class QueryNormalizationStage
                 responseText: $content,
                 reasoningText: "[F3 Post-Norm {$keyLabel}: \"{$normalized}\"]",
             );
-
-            $context->addTrace('F3', 'Tầng 1', 'Chuẩn hóa tiếng Việt chọn lọc (20B / Luna fast)', 'hit', $elapsed, $normTokens, 0.0, "{$normKey} → {$keyLabel}", "Chuẩn hóa \"{$rawOriginal}\" → \"{$normalized}\" và khớp Fast-Path {$keyLabel}", [
-                'raw' => $rawOriginal,
-                'normalized' => $normalized,
-                'route_key' => $keyLabel,
-            ]);
 
             return [
                 'ok' => true,
@@ -160,6 +160,12 @@ class QueryNormalizationStage
             $keyLabel = $matchType === 'semantic' ? 'cache:faq_semantic' : 'cache:faq';
             $elapsed = max(1, GatewayContext::elapsedMs($startedAt));
 
+            $context->addTrace('F3', 'Tầng 1', 'Chuẩn hóa tiếng Việt chọn lọc (20B / Luna fast)', 'hit', $elapsed, $normTokens, 0.0, "{$normKey} → {$keyLabel}", "Chuẩn hóa \"{$rawOriginal}\" → \"{$normalized}\" → trúng Cache #{$cached['cache_id']} (+lưu Alias)", [
+                'raw' => $rawOriginal,
+                'normalized' => $normalized,
+                'cache_id' => $cached['cache_id'],
+            ]);
+
             $this->logger->record(
                 context: $context,
                 keyLabel: $keyLabel,
@@ -171,12 +177,6 @@ class QueryNormalizationStage
                 responseText: $content,
                 reasoningText: "F3 Post-Norm FAQ cache hit ({$matchType}) #{$cached['cache_id']} (similarity: {$cached['similarity']}) · normalized: \"{$normalized}\"",
             );
-
-            $context->addTrace('F3', 'Tầng 1', 'Chuẩn hóa tiếng Việt chọn lọc (20B / Luna fast)', 'hit', $elapsed, $normTokens, 0.0, "{$normKey} → {$keyLabel}", "Chuẩn hóa \"{$rawOriginal}\" → \"{$normalized}\" → trúng Cache #{$cached['cache_id']} (+lưu Alias)", [
-                'raw' => $rawOriginal,
-                'normalized' => $normalized,
-                'cache_id' => $cached['cache_id'],
-            ]);
 
             return [
                 'ok' => true,

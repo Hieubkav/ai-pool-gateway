@@ -10,7 +10,7 @@ class SatekCloudRagService
 {
     private const RRF_K = 60.0;
 
-    private const RAG_INDEX_CACHE_VERSION = 'v15';
+    private const RAG_INDEX_CACHE_VERSION = 'v16';
 
     /** @var array<string, array<string, mixed>> Per-request in-memory memo to avoid duplicate Cache::get calls */
     private array $requestIndexMemo = [];
@@ -243,6 +243,40 @@ class SatekCloudRagService
             $chunkTitleTokenSets = [];
             $chunkCleanTitles = [];
             $kbVocabSet = [];
+            $exactTokenDf = [];
+            $exactBigrams = [];
+            $exactAcronyms = [];
+
+            $indexExactText = static function (string $rawText) use (&$exactTokenDf, &$exactBigrams, &$exactAcronyms): void {
+                if (trim($rawText) === '') {
+                    return;
+                }
+                if (preg_match_all('/\b[A-Z][A-Z0-9]{1,7}\b/u', $rawText, $acrMatches)) {
+                    foreach ($acrMatches[0] as $acr) {
+                        $exactAcronyms[strtolower($acr)] = true;
+                    }
+                }
+                $lower = mb_strtolower($rawText, 'UTF-8');
+                if (preg_match_all('/[\p{L}\p{N}]+/u', $lower, $wordMatches)) {
+                    $words = $wordMatches[0];
+                    $seenInDoc = [];
+                    $count = count($words);
+                    for ($i = 0; $i < $count; $i++) {
+                        $w = $words[$i];
+                        if (mb_strlen($w, 'UTF-8') >= 2 && ! isset($seenInDoc[$w])) {
+                            $seenInDoc[$w] = true;
+                            $exactTokenDf[$w] = ($exactTokenDf[$w] ?? 0) + 1;
+                        }
+                        if ($i + 1 < $count) {
+                            $next = $words[$i + 1];
+                            if (mb_strlen($w, 'UTF-8') >= 2 && mb_strlen($next, 'UTF-8') >= 2) {
+                                $exactBigrams[$w.' '.$next] = true;
+                            }
+                        }
+                    }
+                }
+            };
+
             foreach ($chunks as $idx => $chunk) {
                 $cleanSource = $this->cleanSourceName((string) $chunk['source']);
                 $cleanTitle = $chunk['title'] !== '' && $chunk['title'] !== $chunk['source']
@@ -257,6 +291,11 @@ class SatekCloudRagService
                 foreach ($tokensAll as $tok) {
                     $kbVocabSet[$tok] = true;
                 }
+                $indexExactText($cleanTitle.' '.$chunk['content']);
+            }
+
+            foreach ($qnaItems as $qa) {
+                $indexExactText(((string) ($qa['question'] ?? '')).' '.((string) ($qa['answer'] ?? '')));
             }
 
             return [
@@ -272,6 +311,10 @@ class SatekCloudRagService
                 'chunk_title_token_sets' => $chunkTitleTokenSets,
                 'chunk_clean_titles' => $chunkCleanTitles,
                 'kb_vocab_set' => $kbVocabSet,
+                'exact_token_df' => $exactTokenDf,
+                'exact_bigrams' => $exactBigrams,
+                'exact_acronyms' => $exactAcronyms,
+                'exact_doc_count' => max(1, count($chunks) + count($qnaItems)),
             ];
         });
 
@@ -429,6 +472,105 @@ class SatekCloudRagService
         sort($entities);
 
         return $entities;
+    }
+
+    /**
+     * High-precision, diacritic-preserving domain-entity match for F6 Scope Routing (0% hardcode, 100% multi-tenant).
+     * Never strips Vietnamese diacritics and never applies fuzzy edit-distance, eliminating homograph collisions
+     * ("nặng"/"nắng" vs "nâng"/"năng", "phở" vs "phổ", "bò" vs "bộ", "nướng" vs "lượng", "con" vs "còn")
+     * while reliably rescuing genuine SKU/technical/product entities hidden inside UUID-filename KBs.
+     *
+     * @param  array<string, mixed>  $corpusIndex
+     */
+    public function hasExactScopeEntityMatch(string $query, array $corpusIndex, float $rerankerScore = 0.0): bool
+    {
+        $trimmed = trim($query);
+        if ($trimmed === '') {
+            return false;
+        }
+
+        $exactDf = is_array($corpusIndex['exact_token_df'] ?? null) ? $corpusIndex['exact_token_df'] : [];
+        $exactBigrams = is_array($corpusIndex['exact_bigrams'] ?? null) ? $corpusIndex['exact_bigrams'] : [];
+        $exactAcronyms = is_array($corpusIndex['exact_acronyms'] ?? null) ? $corpusIndex['exact_acronyms'] : [];
+        $docTotal = max(1, (int) ($corpusIndex['exact_doc_count'] ?? ($corpusIndex['doc_count'] ?? 1)));
+
+        if ($exactDf === []) {
+            return false;
+        }
+
+        $lower = mb_strtolower($trimmed, 'UTF-8');
+        if (! preg_match_all('/[\p{L}\p{N}]+/u', $lower, $m)) {
+            return false;
+        }
+
+        $words = $m[0];
+        $stopExact = [
+            'của', 'và', 'cho', 'với', 'thì', 'mà', 'là', 'có', 'được', 'không', 'nhưng', 'hoặc',
+            'này', 'kia', 'đó', 'những', 'các', 'một', 'hai', 'ba', 'mấy', 'nhiều', 'rất', 'quá',
+            'khi', 'lúc', 'nào', 'đâu', 'sao', 'gì', 'ai', 'như', 'thế', 'vậy', 'đang', 'đã', 'sẽ',
+            'tôi', 'mình', 'em', 'anh', 'chị', 'bạn', 'quý', 'khách', 'shop', 'bên', 'hỏi', 'xem',
+            'biết', 'cần', 'muốn', 'làm', 'hướng', 'dẫn', 'cách', 'hôm', 'nay', 'ngày', 'mai', 'qua',
+            'con', 'cái', 'chiếc', 'bộ', 'món', 'người', 'việc', 'trong', 'ngoài', 'trên', 'dưới',
+            'hà', 'nội', 'hồ', 'chí', 'minh', 'đà', 'nẵng', 'việt', 'nam', 'sài', 'gòn',
+            'the', 'and', 'for', 'with', 'from', 'that', 'this', 'what', 'how', 'much', 'does',
+            'your', 'about', 'have', 'need', 'want', 'can', 'you', 'please', 'help', 'info',
+            'detail', 'details', 'good', 'best', 'very', 'more', 'most', 'only', 'also', 'hello',
+            'thank', 'thanks', 'today', 'tomorrow', 'yesterday', 'weight', 'heavy', 'weather',
+        ];
+        $stopSet = array_flip($stopExact);
+
+        // 1. Exact SKU / alphanumeric code (e.g. Web2, Pro50, VPS1) OR known KB uppercase acronym (VPS, SSL, CRM, NVMe)
+        //    OR exact rare >= 5-char pure-ASCII technical/brand word (e.g. hydrafacial, invisalign, wordpress, hosting)
+        foreach ($words as $w) {
+            if (isset($stopSet[$w]) || ! isset($exactDf[$w])) {
+                continue;
+            }
+            $dfRatio = $exactDf[$w] / $docTotal;
+
+            $isSku = preg_match('/^(?:[a-z]{2,14}\d{1,4}|\d{1,3}[a-z]{2,8})$/', $w) === 1;
+            if ($isSku) {
+                return true;
+            }
+
+            if (isset($exactAcronyms[$w]) && strlen($w) >= 2 && strlen($w) <= 8 && ! in_array($w, ['vn', 'tp', 'vnđ', 'vnd', 'usd', 'vat', 'ok', 'no', 'ai'], true)) {
+                return true;
+            }
+
+            // Pure ASCII non-diacritic technical/foreign word >= 5 chars (cannot be a short VI syllable homograph)
+            $isPureAsciiLong = preg_match('/^[a-z]{5,24}$/', $w) === 1;
+            if ($isPureAsciiLong && $dfRatio <= 0.45 && ! in_array($w, self::GENERIC_BOILERPLATE_TOKENS, true)) {
+                return true;
+            }
+        }
+
+        // 2. Exact diacritic-preserved 2-word domain bigram (e.g. "niềng răng", "tên miền", "căn hộ", "bọc sứ")
+        //    Requires both words to be non-stopwords and at least one rare (DF <= 35% of docs or small KB <= 4 docs),
+        //    OR any non-stopword exact bigram when Reranker shows non-trivial signal (score >= 0.08).
+        $wordCount = count($words);
+        for ($i = 0; $i + 1 < $wordCount; $i++) {
+            $w1 = $words[$i];
+            $w2 = $words[$i + 1];
+            $bg = $w1.' '.$w2;
+            if (! isset($exactBigrams[$bg])) {
+                continue;
+            }
+            if (isset($stopSet[$w1]) && isset($stopSet[$w2])) {
+                continue;
+            }
+            if ($rerankerScore >= 0.08) {
+                return true;
+            }
+            // At near-zero reranker score (< 0.08), require BOTH words non-stopword AND at least one genuinely rare in KB
+            if (! isset($stopSet[$w1]) && ! isset($stopSet[$w2])) {
+                $r1 = ($exactDf[$w1] ?? $docTotal) / $docTotal;
+                $r2 = ($exactDf[$w2] ?? $docTotal) / $docTotal;
+                if ($docTotal <= 4 || min($r1, $r2) <= 0.35) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /**
