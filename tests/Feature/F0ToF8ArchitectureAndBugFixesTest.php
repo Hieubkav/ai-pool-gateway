@@ -672,12 +672,13 @@ EOT;
             ], 200),
         ]);
 
-        // Verify Simulator Blade view renders Notebook Inspector container & controls
+        // Verify Simulator Blade view renders Live 3-Tier SVG Flowchart container & controls
         $page = $this->withSession(['admin_authenticated' => true])
             ->get('/admin?tab=simulator')
             ->assertOk();
-        $page->assertSee('Pipeline Notebook · Luồng chạy F0 → F8', false);
-        $page->assertSee('simNbReplayStepByStep', false);
+        $page->assertSee('Sơ đồ luồng xử lý trực tiếp · F0 → F8', false);
+        $page->assertSee('simFlowReplay', false);
+        $page->assertSee('id="sim-flow-svg"', false);
 
         // 1. 0ms F1 Injection shield trace -> 9 ordered steps F0..F8, exit_step=F1, total_tokens=0
         $resShield = $this->withSession(['admin_authenticated' => true])

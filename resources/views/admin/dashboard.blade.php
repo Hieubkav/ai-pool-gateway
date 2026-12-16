@@ -1384,333 +1384,173 @@
             gap: 8px;
         }
 
-        /* Pipeline Notebook Inspector (Colab-style F0 -> F8 · Refactoring UI RUI-015/060/075/122) */
-        .sim-nb-card {
+        /* Live Interactive 3-Tier ISO Flowchart (F0 -> F8 · Zero Emoji) */
+        .sim-flow-card {
             margin-top: 18px;
             overflow: hidden;
         }
-        .sim-nb-head {
+        .sim-flow-head {
             padding: 14px 18px;
             align-items: center;
             gap: 12px;
         }
-        .sim-nb-empty {
-            padding: 22px 18px 24px;
-            background: var(--canvas);
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            text-align: center;
-            gap: 14px;
-        }
-        .sim-nb-empty[hidden],
-        .sim-nb-loading[hidden],
-        #sim-nb-body[hidden] { display: none !important; }
-        .sim-nb-empty-rail {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            justify-content: center;
-            gap: 6px;
-        }
-        .sim-nb-mini-node {
-            padding: 4px 10px;
-            border-radius: 999px;
-            background: var(--surface);
-            border: 1px solid var(--grey-200);
+        .sim-flow-top-stat {
             font-size: 12px;
             font-weight: 600;
             color: var(--grey-700);
-        }
-        .sim-nb-arrow {
-            color: var(--grey-400);
-            font-size: 12px;
-            font-weight: 700;
-        }
-        .sim-nb-empty-desc {
-            margin: 0;
-            max-width: 62ch;
-            font-size: 13px;
-            color: var(--grey-700);
-            line-height: 1.55;
-        }
-        .sim-nb-demo-row {
-            display: flex;
-            flex-wrap: wrap;
-            justify-content: center;
-            gap: 8px;
-        }
-        .sim-nb-loading {
-            padding: 20px 18px;
+            padding: 4px 10px;
+            border-radius: var(--radius-sm);
             background: var(--canvas);
+            border: 1px solid var(--grey-200);
+            white-space: nowrap;
+        }
+        .sim-flow-top-stat[hidden],
+        .sim-flow-loading[hidden],
+        #sim-flow-dev-details[hidden] { display: none !important; }
+        .sim-flow-loading {
+            padding: 10px 18px;
+            background: var(--canvas);
+            border-bottom: 1px solid var(--grey-200);
             display: flex;
             align-items: center;
-            gap: 12px;
+            gap: 10px;
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--primary-700);
         }
-        .sim-nb-spinner {
-            width: 18px;
-            height: 18px;
+        .sim-flow-spinner {
+            width: 14px;
+            height: 14px;
             border-radius: 50%;
             border: 2px solid var(--grey-300);
             border-top-color: var(--primary-500);
-            animation: simNbSpin 700ms linear infinite;
+            animation: simFlowSpin 700ms linear infinite;
             flex-shrink: 0;
         }
-        @keyframes simNbSpin { to { transform: rotate(360deg); } }
+        @keyframes simFlowSpin { to { transform: rotate(360deg); } }
 
-        .sim-nb-kpis {
-            display: grid;
-            grid-template-columns: repeat(4, minmax(0, 1fr));
-            gap: 12px;
-            padding: 14px 18px;
-            background: var(--canvas);
-            border-bottom: 1px solid var(--grey-200);
-        }
-        @media (max-width: 880px) {
-            .sim-nb-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        }
-        @media (max-width: 480px) {
-            .sim-nb-kpis { grid-template-columns: 1fr; }
-        }
-        .sim-nb-kpi {
-            background: var(--surface);
-            border-radius: var(--radius-md);
-            padding: 11px 14px;
-            box-shadow: 0 1px 2px hsla(215, 25%, 15%, 0.05);
-            display: flex;
-            flex-direction: column;
-            gap: 3px;
-            min-width: 0;
-        }
-        .sim-nb-kpi-label {
-            font-size: 11px;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.04em;
-            color: var(--grey-500);
-        }
-        .sim-nb-kpi-val {
-            font-size: 18px;
-            font-weight: 700;
-            letter-spacing: -0.02em;
-            color: var(--grey-900);
-            line-height: 1.25;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }
-        .sim-nb-kpi-val.is-ok { color: var(--ok-fg); }
-        .sim-nb-kpi-val.is-err { color: var(--err-fg); }
-        .sim-nb-kpi-val.is-primary { color: var(--primary-700); }
-        .sim-nb-kpi-sub {
-            font-size: 12px;
-            color: var(--grey-500);
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }
-
-        .sim-nb-rail-wrap {
-            padding: 12px 18px;
-            background: var(--surface);
-            border-bottom: 1px solid var(--grey-200);
+        .sim-flow-canvas-wrap {
+            width: 100%;
             overflow-x: auto;
-        }
-        .sim-nb-rail {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            min-width: max-content;
-        }
-        .sim-nb-node {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            padding: 6px 10px;
-            border-radius: var(--radius-md);
-            border: 1px solid var(--grey-200);
-            background: var(--canvas);
-            color: var(--grey-700);
-            font-family: inherit;
-            font-size: 12px;
-            font-weight: 600;
-            cursor: pointer;
-            transition: transform 120ms ease, border-color 120ms ease, background-color 120ms ease;
-        }
-        .sim-nb-node:hover { border-color: var(--primary-500); }
-        .sim-nb-node:focus-visible { outline: 2px solid var(--primary-500); outline-offset: 1px; }
-        .sim-nb-node.st-passed { background: var(--ok-bg); color: var(--ok-fg); border-color: transparent; }
-        .sim-nb-node.st-hit { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-dot); box-shadow: 0 0 0 1px var(--ok-dot); }
-        .sim-nb-node.st-executed { background: var(--primary-100); color: var(--primary-900); border-color: var(--primary-500); }
-        .sim-nb-node.st-blocked { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-accent); }
-        .sim-nb-node.st-repaired { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-dot); }
-        .sim-nb-node.st-deferred { background: var(--cf-bg); color: var(--cf-fg); border-color: transparent; }
-        .sim-nb-node.st-skipped { background: var(--well); color: var(--grey-400); border-color: var(--grey-200); font-weight: 500; }
-        .sim-nb-node.is-playing { transform: scale(1.04); box-shadow: 0 0 0 2px var(--primary-500); }
-        .sim-nb-node-meta {
-            font-size: 11px;
-            font-weight: 500;
-            opacity: 0.85;
-        }
-
-        .sim-nb-cells {
-            padding: 14px 18px 18px;
-            background: var(--canvas);
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-        }
-        .sim-nb-cell {
-            display: grid;
-            grid-template-columns: 92px minmax(0, 1fr);
+            padding: 12px 14px;
             background: var(--surface);
-            border-radius: var(--radius-md);
-            box-shadow: 0 1px 2px hsla(215, 25%, 15%, 0.05);
-            border-left: 3px solid var(--grey-300);
-            overflow: hidden;
-            transition: opacity 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
         }
-        @media (max-width: 560px) {
-            .sim-nb-cell { grid-template-columns: 1fr; }
+        .sim-flow-svg {
+            display: block;
+            width: 100%;
+            min-width: 740px;
+            height: auto;
         }
-        .sim-nb-cell.st-passed { border-left-color: var(--ok-dot); }
-        .sim-nb-cell.st-hit { border-left-color: var(--ok-dot); background: hsl(146, 50%, 99%); }
-        .sim-nb-cell.st-executed { border-left-color: var(--primary-500); }
-        .sim-nb-cell.st-blocked { border-left-color: var(--err-accent); background: hsl(356, 70%, 99%); }
-        .sim-nb-cell.st-repaired { border-left-color: var(--warn-dot); background: hsl(44, 70%, 99%); }
-        .sim-nb-cell.st-deferred { border-left-color: hsl(212, 72%, 52%); }
-        .sim-nb-cell.st-skipped {
-            border-left-color: var(--grey-200);
-            background: var(--well);
-            box-shadow: none;
+        .sim-flow-svg text {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            user-select: none;
         }
-        .sim-nb-cell.is-queued { opacity: 0.32; }
-        .sim-nb-cell.is-playing { box-shadow: 0 0 0 2px var(--primary-500), var(--shadow-card); }
-        .sim-nb-cell.is-focused { box-shadow: 0 0 0 2px var(--primary-500); }
-
-        .sim-nb-gutter {
-            background: var(--well);
-            padding: 10px 10px;
-            display: flex;
-            flex-direction: column;
-            align-items: flex-start;
-            justify-content: flex-start;
-            gap: 4px;
-            border-right: 1px solid var(--grey-200);
+        .sf-node {
+            cursor: pointer;
+            transition: opacity 200ms ease;
+            outline: none;
         }
-        @media (max-width: 560px) {
-            .sim-nb-gutter {
-                flex-direction: row;
-                align-items: center;
-                justify-content: space-between;
-                border-right: 0;
-                border-bottom: 1px solid var(--grey-200);
-                padding: 7px 12px;
-            }
+        .sf-node:hover rect,
+        .sf-node:hover polygon {
+            stroke-width: 2.3px;
         }
-        .sim-nb-in-code {
-            font-size: 12px;
-            font-weight: 700;
-            color: var(--grey-800);
-            display: inline-flex;
-            align-items: center;
-            gap: 5px;
+        .sf-node:focus-visible rect,
+        .sf-node:focus-visible polygon {
+            stroke-width: 2.6px;
         }
-        .sim-nb-cell.st-skipped .sim-nb-in-code { color: var(--grey-500); font-weight: 600; }
-        .sim-nb-tier-tag {
-            font-size: 10px;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.04em;
-            color: var(--grey-500);
+        .sf-edge {
+            fill: none;
+            transition: opacity 200ms ease, stroke 200ms ease, stroke-width 200ms ease;
+        }
+        .sf-dim {
+            opacity: 0.24;
+        }
+        .sf-focus rect,
+        .sf-focus polygon {
+            stroke-width: 2.6px !important;
+        }
+        @keyframes sfDashFlow {
+            to { stroke-dashoffset: -20; }
+        }
+        .sf-edge-anim {
+            stroke-dasharray: 6 4;
+            animation: sfDashFlow 680ms linear infinite;
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .sf-edge-anim { animation: none; stroke-dasharray: none; }
+            .sf-node, .sf-edge { transition: none !important; }
+            .sim-flow-spinner { animation: none; }
         }
 
-        .sim-nb-main {
-            padding: 10px 14px;
-            min-width: 0;
+        .sim-flow-caption {
             display: flex;
-            flex-direction: column;
-            gap: 6px;
-        }
-        .sim-nb-cell.st-skipped .sim-nb-main {
-            padding: 8px 14px;
-        }
-        .sim-nb-row-top {
-            display: flex;
+            flex-wrap: wrap;
             align-items: center;
             justify-content: space-between;
             gap: 10px;
-            flex-wrap: wrap;
-        }
-        .sim-nb-title-group {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            flex-wrap: wrap;
-            min-width: 0;
-        }
-        .sim-nb-cell-title {
+            padding: 11px 18px;
+            background: var(--canvas);
+            border-top: 1px solid var(--grey-200);
             font-size: 13px;
-            font-weight: 600;
-            color: var(--grey-900);
+            line-height: 1.5;
         }
-        .sim-nb-cell.st-skipped .sim-nb-cell-title {
-            color: var(--grey-500);
-            font-weight: 500;
+        .sim-flow-cap-main {
+            min-width: 0;
+            flex: 1 1 420px;
         }
-        .sim-nb-metrics {
-            display: flex;
-            align-items: center;
-            gap: 10px;
+        .sim-flow-cap-label {
+            font-weight: 700;
+            color: var(--primary-700);
+            margin-right: 6px;
+        }
+        .sim-flow-cap-text {
+            color: var(--grey-800);
+        }
+        .sim-flow-cap-right {
             font-size: 12px;
-            font-weight: 600;
+            font-weight: 700;
             color: var(--grey-700);
             white-space: nowrap;
         }
-        .sim-nb-tok-pill {
-            padding: 1px 7px;
-            border-radius: 999px;
-            font-size: 11px;
-            font-weight: 700;
-            background: var(--primary-100);
-            color: var(--primary-900);
-        }
-        .sim-nb-tok-pill.is-zero {
-            background: var(--ok-bg);
-            color: var(--ok-fg);
-        }
-        .sim-nb-out {
-            font-size: 13px;
-            color: var(--grey-800);
-            line-height: 1.5;
-            background: var(--canvas);
-            border-radius: var(--radius-sm);
-            padding: 7px 10px;
-        }
-        .sim-nb-cell.st-skipped .sim-nb-out {
-            background: transparent;
-            padding: 0;
+
+        .sim-flow-dev {
+            border-top: 1px solid var(--grey-200);
+            background: var(--surface);
+            padding: 9px 18px;
             font-size: 12px;
             color: var(--grey-500);
         }
-        .sim-nb-kv-row {
+        .sim-flow-dev > summary {
+            cursor: pointer;
+            font-weight: 600;
+            color: var(--grey-600);
+            user-select: none;
+        }
+        .sim-flow-dev-table {
+            margin-top: 10px;
             display: flex;
-            flex-wrap: wrap;
+            flex-direction: column;
             gap: 6px;
-            margin-top: 6px;
         }
-        .sim-nb-kv {
-            display: inline-flex;
-            align-items: center;
-            gap: 4px;
-            padding: 2px 7px;
-            border-radius: 5px;
-            background: var(--surface);
-            border: 1px solid var(--grey-200);
-            font-size: 11px;
-            color: var(--grey-700);
+        .sim-flow-dev-row {
+            display: grid;
+            grid-template-columns: 44px 104px 128px minmax(0, 1fr) 136px;
+            gap: 8px;
+            align-items: baseline;
+            padding: 6px 10px;
+            border-radius: var(--radius-sm);
+            background: var(--canvas);
+            font-size: 11.5px;
+            color: var(--grey-800);
         }
-        .sim-nb-kv b { color: var(--grey-900); font-weight: 600; }
+        .sim-flow-dev-row.is-skip {
+            opacity: 0.55;
+        }
+        @media (max-width: 760px) {
+            .sim-flow-dev-row {
+                grid-template-columns: 42px 1fr;
+            }
+        }
 
         .sim-trace-link-btn {
             border: 1px solid var(--grey-300);
@@ -3194,333 +3034,528 @@
 
         var simTraceRuns = [];
         var simActiveTraceIdx = -1;
-        var simNbFilter = 'all';
-        var simNbReplayTimers = [];
+        var simFlowTimers = [];
 
-        function simNbClearTimers() {
-            while (simNbReplayTimers.length) {
-                clearTimeout(simNbReplayTimers.pop());
+        var SIM_FLOW_ALL_NODES = ['F0', 'F1', 'F1_EXIT', 'F2', 'F2_EXIT', 'F3', 'F3B', 'F4', 'F4_EXIT', 'F5', 'F6', 'F6A', 'F6B', 'F7', 'OUT'];
+        var SIM_FLOW_ALL_EDGES = [
+            'sf-e-f0-f1', 'sf-e-f1-exit', 'sf-e-f1-f2', 'sf-e-f2-exit', 'sf-e-f2-f3',
+            'sf-e-f3-f3b', 'sf-e-f3-f4', 'sf-e-f3b-f4', 'sf-e-f4-exit', 'sf-e-f4-f5',
+            'sf-e-f5-f6', 'sf-e-f6-f6a', 'sf-e-f6-f6b', 'sf-e-f6a-f7', 'sf-e-f6b-f7', 'sf-e-f7-out'
+        ];
+        var SIM_FLOW_DEFAULT_METRICS = {
+            F0: 'Header FE · kb_hash',
+            F1: 'Hack · Dài · Spam',
+            F1_EXIT: 'Chặn ngay · 0 tok',
+            F2: 'Chào · Exact · Alias',
+            F2_EXIT: 'Trả ngay · 0 tok',
+            F3: 'Không dấu / Telex',
+            F3B: 'Sửa tiếng Việt chuẩn',
+            F4: 'Q&A · Cache · Scope',
+            F4_EXIT: 'Trúng Q&A / Cache · 0 tok',
+            F5: 'Lọc đúng đoạn tài liệu + Q&A liên quan nhất + 6 tin gần nhất + Summary',
+            F6: 'Chọn não AI',
+            F6A: 'Luna medium · Tư vấn chuẩn',
+            F6B: 'Luna fast · Ngoài lề tiết kiệm',
+            F7: 'Chống bịa giá · Bóc Tên/SĐT',
+            OUT: 'Lưu Cache 0đ · Dọn DB 6h'
+        };
+        var SIM_FLOW_IDLE_GUIDE = {
+            F0: { label: 'F0 · Tiếp nhận đầu vào', text: 'Đọc câu hỏi khách hàng, ngôn ngữ, xưng hô FE và băm vân tay cấu hình (kb_hash) mà chưa cần tải kho tài liệu nặng.', cost: '0 tok' },
+            F1: { label: 'F1 · Cổng Bảo vệ 0ms', text: 'Chặn ngay câu tấn công Prompt Injection (kể cả không dấu), tin nhắn quá dài (>1.500 ký tự), spam và tin chỉ có ảnh mà không tốn đồng AI nào.', cost: '0ms · 0 tok' },
+            F2: { label: 'F2 · Trả lời nhanh & Cache 0đ', text: 'Khớp lời chào, cập nhật SĐT hoặc câu đã hỏi trùng trong Cache 7 ngày / Alias 24h → trả khách ngay trong ~15ms, tốn 0 token.', cost: '~15ms · 0 tok' },
+            F3: { label: 'F3 · Phát hiện & Sửa lỗi gõ', text: 'Chỉ gọi Model nhẹ 20B sửa tiếng Việt khi khách gõ không dấu, dính Telex hoặc teencode; câu đã gõ chuẩn đi thẳng 0ms.', cost: '0ms hoặc ~135 tok' },
+            F4: { label: 'F4 · Reranker so khớp 1-Call', text: 'Chấm điểm đồng thời Q&A mẫu, Cache ngữ nghĩa và mức liên quan kho tài liệu trong duy nhất 1 lượt gọi Reranker (0 LLM token).', cost: '0 LLM tok' },
+            F5: { label: 'F5 · Nén ngữ cảnh AI', text: 'Nếu trong phạm vi shop: nén kho tài liệu gốc xuống còn 3 đoạn sát nhất + Top Q&A (giảm ~80% token). Nếu ngoài lề: dùng chế độ Lite bỏ toàn bộ tài liệu nặng.', cost: 'Tiết kiệm 80-92%' },
+            F6: { label: 'F6 · Định tuyến não AI theo Scope', text: 'Câu hỏi trong phạm vi dịch vụ giao cho AI Chính (120B) để tư vấn chính xác; câu ngoài lề giao cho AI Nhẹ (20B Lite) để tiết kiệm quota.', cost: '120B hoặc 20B' },
+            F7: { label: 'F7 · Hậu kiểm & Chuẩn hóa xưng hô', text: 'Kiểm tra chống bịa giá/link/ảnh (tự sửa tối đa 1 vòng nếu phát hiện lỗi), chuẩn hóa xưng hô FE và bóc tách Tên/SĐT khách hàng.', cost: '0ms kiểm tra' },
+            F8: { label: 'Trả khách + F8 Lưu ngầm defer()', text: 'Trả kết quả ngay cho khách rồi mới ghi log, lưu Cache 0đ và tự dọn dữ liệu cũ mỗi 6 giờ mà không cần Worker hay Cron.', cost: 'Chạy ngầm 0ms' }
+        };
+
+        function simFlowClearTimers() {
+            while (simFlowTimers.length) {
+                clearTimeout(simFlowTimers.pop());
             }
         }
 
-        function simNbReset() {
-            simNbClearTimers();
-            simTraceRuns = [];
-            simActiveTraceIdx = -1;
-            var empty = document.getElementById('sim-nb-empty');
-            var loading = document.getElementById('sim-nb-loading');
-            var body = document.getElementById('sim-nb-body');
-            var controls = document.getElementById('sim-nb-controls');
-            var turnBadge = document.getElementById('sim-nb-turn-badge');
-            var exitBadge = document.getElementById('sim-nb-exit-badge');
-            if (empty) empty.hidden = false;
-            if (loading) loading.hidden = true;
-            if (body) body.hidden = true;
-            if (controls) controls.hidden = true;
-            if (turnBadge) turnBadge.hidden = true;
-            if (exitBadge) exitBadge.hidden = true;
-        }
-
-        function simNbShowLoading(queryText) {
-            simNbClearTimers();
-            var empty = document.getElementById('sim-nb-empty');
-            var loading = document.getElementById('sim-nb-loading');
-            var body = document.getElementById('sim-nb-body');
-            var qEl = document.getElementById('sim-nb-loading-query');
-            if (empty) empty.hidden = true;
-            if (body) body.hidden = true;
-            if (loading) loading.hidden = false;
-            if (qEl) qEl.textContent = 'Input: "' + String(queryText || '').slice(0, 120) + '"';
-        }
-
-        function simNbSetFilter(mode) {
-            simNbFilter = mode === 'active' ? 'active' : 'all';
-            var btnAll = document.getElementById('sim-nb-filter-all');
-            var btnAct = document.getElementById('sim-nb-filter-active');
-            if (btnAll) btnAll.setAttribute('aria-pressed', simNbFilter === 'all' ? 'true' : 'false');
-            if (btnAct) btnAct.setAttribute('aria-pressed', simNbFilter === 'active' ? 'true' : 'false');
-            if (simActiveTraceIdx >= 0 && simTraceRuns[simActiveTraceIdx]) {
-                simNbRenderRun(simActiveTraceIdx, false);
-            }
-        }
-
-        function simNbStatusIcon(status) {
-            switch (status) {
-                case 'hit': return '✓';
-                case 'passed': return '✓';
-                case 'executed': return '⚡';
-                case 'blocked': return '⛔';
-                case 'repaired': return '↻';
-                case 'deferred': return '🕒';
-                default: return '—';
-            }
-        }
-
-        function simNbStatusLabel(status) {
-            switch (status) {
-                case 'hit': return 'Trúng & Trả ngay';
-                case 'passed': return 'Đi qua';
-                case 'executed': return 'Đã thực thi';
-                case 'blocked': return 'Đã chặn 0ms';
-                case 'repaired': return 'Đã tự sửa 1 vòng';
-                case 'deferred': return 'Chạy ngầm defer()';
-                default: return 'Bỏ qua';
-            }
-        }
-
-        function simNbFormatExitHeadline(trace) {
-            if (!trace) return 'Hoàn tất';
-            var key = String(trace.key_name || '');
-            if (key.indexOf('shield:') === 0) return trace.exit_step + ' · Chặn 0ms (' + key + ')';
-            if (key.indexOf('cache:') === 0) return trace.exit_step + ' · Trúng Cache 0đ';
-            if (key.indexOf('router:') === 0) return trace.exit_step + ' · Fast-Path 0đ (' + key + ')';
-            var f6 = (trace.steps || []).find(function (s) { return s.id === 'F6'; });
-            if (f6 && f6.details && f6.details.tier === 'system1') return 'F6b · Model nhẹ 20B (Lite)';
-            if (f6 && f6.details && f6.details.tier === 'system2') return 'F6a · Model chính 120B';
-            return trace.exit_step + ' · ' + (key || 'Hoàn tất');
-        }
-
-        function simNbFocusStep(stepId) {
-            var cells = document.querySelectorAll('#sim-nb-cells .sim-nb-cell');
-            cells.forEach(function (el) { el.classList.remove('is-focused'); });
-            var target = document.getElementById('sim-nb-cell-' + stepId);
-            if (!target && simNbFilter === 'active') {
-                simNbSetFilter('all');
-                target = document.getElementById('sim-nb-cell-' + stepId);
-            }
-            if (target) {
-                target.classList.add('is-focused');
-                target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-            }
-        }
-
-        function simNbRenderRun(runIdx, scrollIntoView) {
-            var run = simTraceRuns[runIdx];
-            if (!run || !run.trace) return;
-            simNbClearTimers();
-            simActiveTraceIdx = runIdx;
-
-            var trace = run.trace;
-            var steps = Array.isArray(trace.steps) ? trace.steps : [];
-
-            document.getElementById('sim-nb-empty').hidden = true;
-            document.getElementById('sim-nb-loading').hidden = true;
-            document.getElementById('sim-nb-body').hidden = false;
-            document.getElementById('sim-nb-controls').hidden = false;
-
-            var turnBadge = document.getElementById('sim-nb-turn-badge');
-            turnBadge.hidden = false;
-            turnBadge.textContent = 'Lượt #' + run.turn + ' · "' + String(run.query || '').slice(0, 46) + (String(run.query || '').length > 46 ? '…' : '') + '"';
-
-            var exitBadge = document.getElementById('sim-nb-exit-badge');
-            exitBadge.hidden = false;
-            var exitHeadline = simNbFormatExitHeadline(trace);
-            exitBadge.textContent = exitHeadline;
-            exitBadge.className = 'pill ' + (String(trace.key_name || '').indexOf('shield:') === 0 ? 'pill-err' : (Number(trace.total_tokens || 0) === 0 ? 'pill-ok' : 'pill-cf'));
-
-            // 1. KPI Strip (4 real tabular-nums cards)
-            var tokBreakdown = steps
-                .filter(function (s) { return Number(s.tokens || 0) > 0; })
-                .map(function (s) { return s.id + ': ' + Number(s.tokens).toLocaleString('en-US'); })
-                .join(' · ') || 'Không tốn token LLM nào';
-
-            var savedTitle = Number(trace.total_tokens || 0) === 0
-                ? '100% LLM (0đ)'
-                : (Number(trace.saved_percent || 0) > 0 ? '-' + trace.saved_percent + '% ngữ cảnh' : 'Nạp nguyên văn');
-            var savedSub = Number(trace.total_tokens || 0) === 0
-                ? 'Dừng sớm tại ' + trace.exit_step + ' · bỏ qua gọi AI chính'
-                : (Number(trace.original_context_tokens || 0) > 0
-                    ? Number(trace.original_context_tokens).toLocaleString('en-US') + ' → ' + Number(trace.compressed_context_tokens).toLocaleString('en-US') + ' tok'
-                    : 'KB nhỏ hơn ngưỡng nén RAG');
-
-            var totalMs = Number(run.duration_ms || trace.total_ms || 0);
-            var totalNeu = Number(trace.total_neurons || 0);
-            var activeCount = steps.filter(function (s) { return s.status !== 'skipped'; }).length;
-
-            var kpisEl = document.getElementById('sim-nb-kpis');
-            kpisEl.innerHTML = ''
-                + '<div class="sim-nb-kpi">'
-                + '  <span class="sim-nb-kpi-label">Điểm dừng Pipeline</span>'
-                + '  <span class="sim-nb-kpi-val ' + (String(trace.key_name || '').indexOf('shield:') === 0 ? 'is-err' : (Number(trace.total_tokens || 0) === 0 ? 'is-ok' : 'is-primary')) + '">' + simEscHtml(exitHeadline) + '</span>'
-                + '  <span class="sim-nb-kpi-sub num">Chạy ' + activeCount + '/9 bước · Key: ' + simEscHtml(trace.key_name || 'none') + '</span>'
-                + '</div>'
-                + '<div class="sim-nb-kpi">'
-                + '  <span class="sim-nb-kpi-label">Tổng Token thật</span>'
-                + '  <span class="sim-nb-kpi-val num ' + (Number(trace.total_tokens || 0) === 0 ? 'is-ok' : '') + '" id="sim-nb-live-tok">' + Number(trace.total_tokens || 0).toLocaleString('en-US') + ' tok</span>'
-                + '  <span class="sim-nb-kpi-sub num">' + simEscHtml(tokBreakdown) + '</span>'
-                + '</div>'
-                + '<div class="sim-nb-kpi">'
-                + '  <span class="sim-nb-kpi-label">Hiệu quả tiết kiệm</span>'
-                + '  <span class="sim-nb-kpi-val num is-ok">' + simEscHtml(savedTitle) + '</span>'
-                + '  <span class="sim-nb-kpi-sub num">' + simEscHtml(savedSub) + '</span>'
-                + '</div>'
-                + '<div class="sim-nb-kpi">'
-                + '  <span class="sim-nb-kpi-label">Thời gian &amp; Neurons</span>'
-                + '  <span class="sim-nb-kpi-val num">' + totalMs.toLocaleString('en-US') + ' ms</span>'
-                + '  <span class="sim-nb-kpi-sub num">CF Reranker/Embed: ' + totalNeu.toFixed(3) + ' neu</span>'
-                + '</div>';
-
-            // 2. Interactive 9-Node Visual Rail (mirrors Image 2 F0 -> F8)
-            var railEl = document.getElementById('sim-nb-rail');
-            railEl.innerHTML = '';
-            steps.forEach(function (step, idx) {
-                if (idx > 0) {
-                    var arr = document.createElement('span');
-                    arr.className = 'sim-nb-arrow';
-                    arr.setAttribute('aria-hidden', 'true');
-                    arr.textContent = '→';
-                    railEl.appendChild(arr);
-                }
-                var node = document.createElement('button');
-                node.type = 'button';
-                node.id = 'sim-nb-node-' + step.id;
-                node.className = 'sim-nb-node st-' + step.status;
-                node.setAttribute('role', 'listitem');
-                node.title = step.id + ': ' + step.title + ' (' + simNbStatusLabel(step.status) + ')';
-                node.onclick = function () { simNbFocusStep(step.id); };
-
-                var metaTxt = step.status === 'skipped'
-                    ? '0đ'
-                    : (Number(step.tokens || 0) > 0
-                        ? (Number(step.tokens).toLocaleString('en-US') + 't')
-                        : (Number(step.duration_ms || 0) + 'ms'));
-
-                node.innerHTML = '<span aria-hidden="true">' + simNbStatusIcon(step.status) + '</span>'
-                    + '<span>' + simEscHtml(step.id) + '</span>'
-                    + '<span class="sim-nb-node-meta num">' + simEscHtml(metaTxt) + '</span>';
-                railEl.appendChild(node);
-            });
-
-            // 3. Google Colab / Jupyter Notebook Cells (In [F0] -> In [F8])
-            var cellsEl = document.getElementById('sim-nb-cells');
-            cellsEl.innerHTML = '';
-            steps.forEach(function (step) {
-                if (simNbFilter === 'active' && step.status === 'skipped') {
+        function simFlowApplyEdges(edgeMap, animatedEdgeId) {
+            SIM_FLOW_ALL_EDGES.forEach(function (id) {
+                var el = document.getElementById(id);
+                if (!el) return;
+                el.classList.remove('sf-edge-anim');
+                var kind = edgeMap ? edgeMap[id] : null;
+                if (edgeMap === null) {
+                    el.classList.remove('sf-dim');
+                    el.setAttribute('stroke', 'var(--grey-400)');
+                    el.setAttribute('stroke-width', '1.6');
+                    if (el.hasAttribute('marker-end')) el.setAttribute('marker-end', 'url(#sf-arr-muted)');
                     return;
                 }
-                var cell = document.createElement('article');
-                cell.id = 'sim-nb-cell-' + step.id;
-                cell.className = 'sim-nb-cell st-' + step.status;
-
-                var tokNum = Number(step.tokens || 0);
-                var msNum = Number(step.duration_ms || 0);
-                var neuNum = Number(step.neurons || 0);
-
-                var kvHtml = '';
-                if (step.details && typeof step.details === 'object' && step.status !== 'skipped') {
-                    var kvItems = [];
-                    Object.keys(step.details).forEach(function (k) {
-                        var v = step.details[k];
-                        if (v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0)) return;
-                        var valStr = Array.isArray(v) ? v.join(', ') : (typeof v === 'boolean' ? (v ? 'Có' : 'Không') : String(v));
-                        kvItems.push('<span class="sim-nb-kv mono"><span>' + simEscHtml(k) + ':</span><b>' + simEscHtml(valStr.slice(0, 90)) + '</b></span>');
-                    });
-                    if (kvItems.length) {
-                        kvHtml = '<div class="sim-nb-kv-row">' + kvItems.join('') + '</div>';
+                if (!kind) {
+                    el.classList.add('sf-dim');
+                    el.setAttribute('stroke', 'var(--grey-400)');
+                    el.setAttribute('stroke-width', '1.4');
+                    if (el.hasAttribute('marker-end')) el.setAttribute('marker-end', 'url(#sf-arr-muted)');
+                } else {
+                    el.classList.remove('sf-dim');
+                    var color = kind === 'ok' ? 'var(--ok-dot)'
+                        : (kind === 'err' ? 'var(--err-accent)'
+                        : (kind === 'warn' ? 'var(--warn-dot)' : 'var(--primary-500)'));
+                    var marker = kind === 'ok' ? 'url(#sf-arr-ok)'
+                        : (kind === 'err' ? 'url(#sf-arr-err)'
+                        : (kind === 'warn' ? 'url(#sf-arr-warn)' : 'url(#sf-arr-primary)'));
+                    el.setAttribute('stroke', color);
+                    el.setAttribute('stroke-width', '2.4');
+                    if (el.hasAttribute('marker-end')) el.setAttribute('marker-end', marker);
+                    if (animatedEdgeId && animatedEdgeId === id) {
+                        el.classList.add('sf-edge-anim');
                     }
                 }
+            });
+        }
 
-                var engineHtml = step.engine
-                    ? '<span class="pill pill-neutral" style="font-size:11px;padding:1px 7px;">' + simEscHtml(step.engine) + '</span>'
-                    : '';
+        function simFlowReset() {
+            simFlowClearTimers();
+            simTraceRuns = [];
+            simActiveTraceIdx = -1;
 
-                var statusPillClass = step.status === 'blocked' ? 'pill-err'
-                    : (step.status === 'repaired' ? 'pill-warn'
-                    : ((step.status === 'hit' || step.status === 'passed') ? 'pill-ok'
-                    : (step.status === 'executed' ? 'pill-cf' : 'pill-neutral')));
+            var loading = document.getElementById('sim-flow-loading');
+            var turnBadge = document.getElementById('sim-flow-turn-badge');
+            var verdictBadge = document.getElementById('sim-flow-verdict-badge');
+            var topStat = document.getElementById('sim-flow-top-stat');
+            var replayBtn = document.getElementById('sim-flow-replay-btn');
+            var devDetails = document.getElementById('sim-flow-dev-details');
+            var subtitle = document.getElementById('sim-flow-subtitle');
 
-                var metricsHtml = step.status === 'skipped'
-                    ? '<span style="color:var(--grey-400)">0 ms · 0 tok</span>'
-                    : '<span>' + msNum.toLocaleString('en-US') + ' ms</span>'
-                      + '<span class="sim-nb-tok-pill ' + (tokNum === 0 ? 'is-zero' : '') + '">' + tokNum.toLocaleString('en-US') + ' tok</span>'
-                      + (neuNum > 0 ? '<span style="color:var(--cf-fg)">' + neuNum.toFixed(3) + ' neu</span>' : '');
+            if (loading) loading.hidden = true;
+            if (turnBadge) turnBadge.hidden = true;
+            if (verdictBadge) verdictBadge.hidden = true;
+            if (topStat) topStat.hidden = true;
+            if (replayBtn) replayBtn.hidden = true;
+            if (devDetails) { devDetails.hidden = true; devDetails.open = false; }
+            if (subtitle) subtitle.textContent = 'Bấm chọn câu mẫu phía trên hoặc gõ tin nhắn — đường chạy thật sẽ sáng đèn kèm thời gian và token từng bước.';
 
-                cell.innerHTML = ''
-                    + '<div class="sim-nb-gutter">'
-                    + '  <span class="sim-nb-in-code mono"><span aria-hidden="true">' + simNbStatusIcon(step.status) + '</span>In [' + simEscHtml(step.id) + ']</span>'
-                    + '  <span class="sim-nb-tier-tag">' + simEscHtml(step.tier || '') + '</span>'
-                    + '</div>'
-                    + '<div class="sim-nb-main">'
-                    + '  <div class="sim-nb-row-top">'
-                    + '    <div class="sim-nb-title-group">'
-                    + '      <span class="sim-nb-cell-title">' + simEscHtml(step.title) + '</span>'
-                    + '      <span class="pill ' + statusPillClass + '" style="font-size:10px;padding:1px 6px;">' + simEscHtml(simNbStatusLabel(step.status)) + '</span>'
-                    + '      ' + engineHtml
-                    + '    </div>'
-                    + '    <div class="sim-nb-metrics num">' + metricsHtml + '</div>'
-                    + '  </div>'
-                    + '  <div class="sim-nb-out">'
-                    + '    <div>' + simEscHtml(step.summary || '') + '</div>'
-                    + '    ' + kvHtml
-                    + '  </div>'
-                    + '</div>';
+            Object.keys(SIM_FLOW_DEFAULT_METRICS).forEach(function (k) {
+                var m = document.getElementById('sf-m-' + k);
+                if (m) m.textContent = SIM_FLOW_DEFAULT_METRICS[k];
+            });
+            SIM_FLOW_ALL_NODES.forEach(function (id) {
+                var g = document.getElementById('sf-n-' + id);
+                if (g) g.classList.remove('sf-dim', 'sf-focus');
+            });
+            simFlowApplyEdges(null, null);
 
-                cellsEl.appendChild(cell);
+            var capLabel = document.getElementById('sim-flow-cap-label');
+            var capText = document.getElementById('sim-flow-cap-text');
+            var capCost = document.getElementById('sim-flow-cap-cost');
+            if (capLabel) capLabel.textContent = 'Sẵn sàng:';
+            if (capText) capText.textContent = 'Gửi 1 tin nhắn trong khung chat phía trên hoặc bấm vào bất kỳ ô nào trên sơ đồ để xem cách xử lý & số token thực tế.';
+            if (capCost) capCost.textContent = '';
+        }
+
+        function simFlowShowLoading(queryText) {
+            simFlowClearTimers();
+            var loading = document.getElementById('sim-flow-loading');
+            var loadingText = document.getElementById('sim-flow-loading-text');
+            if (loading) loading.hidden = false;
+            if (loadingText) {
+                var q = String(queryText || '').trim();
+                loadingText.textContent = 'Đang chạy "' + q.slice(0, 72) + (q.length > 72 ? '…' : '') + '" qua Pipeline F0 → F8…';
+            }
+        }
+
+        function simFlowFormatMs(ms) {
+            var n = Number(ms || 0);
+            if (n >= 1000) return (n / 1000).toFixed(1) + 's';
+            return Math.round(n) + 'ms';
+        }
+
+        function simFlowStepMap(trace) {
+            var map = {};
+            ((trace && Array.isArray(trace.steps)) ? trace.steps : []).forEach(function (s) {
+                map[s.id] = s;
+            });
+            return map;
+        }
+
+        function simFlowBuildExecution(run) {
+            var trace = run.trace || {};
+            var map = simFlowStepMap(trace);
+            var f0 = map.F0 || {};
+            var f1 = map.F1 || {};
+            var f2 = map.F2 || {};
+            var f3 = map.F3 || {};
+            var f4 = map.F4 || {};
+            var f5 = map.F5 || {};
+            var f6 = map.F6 || {};
+            var f7 = map.F7 || {};
+            var f8 = map.F8 || {};
+
+            var activeNodes = ['F0', 'F1'];
+            var edgePairs = [{ edge: 'sf-e-f0-f1', to: 'F1', kind: f1.status === 'blocked' ? 'err' : 'ok' }];
+
+            if (f1.status === 'blocked') {
+                activeNodes.push('F1_EXIT');
+                edgePairs.push({ edge: 'sf-e-f1-exit', to: 'F1_EXIT', kind: 'err' });
+            } else {
+                activeNodes.push('F2');
+                edgePairs.push({ edge: 'sf-e-f1-f2', to: 'F2', kind: 'ok' });
+
+                if (f2.status === 'hit') {
+                    activeNodes.push('F2_EXIT');
+                    edgePairs.push({ edge: 'sf-e-f2-exit', to: 'F2_EXIT', kind: 'ok' });
+                } else {
+                    activeNodes.push('F3');
+                    edgePairs.push({ edge: 'sf-e-f2-f3', to: 'F3', kind: 'primary' });
+
+                    var f3Ran20b = f3.status === 'executed' || f3.status === 'hit' || f3.status === 'blocked'
+                        || Number(f3.tokens || 0) > 0
+                        || Boolean(f3.details && f3.details.normalized);
+
+                    if (f3Ran20b) {
+                        activeNodes.push('F3B');
+                        edgePairs.push({
+                            edge: 'sf-e-f3-f3b',
+                            to: 'F3B',
+                            kind: f3.status === 'blocked' ? 'err' : (f3.status === 'hit' ? 'ok' : 'primary')
+                        });
+                    }
+
+                    if (f3.status !== 'blocked' && f3.status !== 'hit') {
+                        activeNodes.push('F4');
+                        edgePairs.push({
+                            edge: f3Ran20b ? 'sf-e-f3b-f4' : 'sf-e-f3-f4',
+                            to: 'F4',
+                            kind: 'primary'
+                        });
+
+                        if (f4.status === 'hit') {
+                            activeNodes.push('F4_EXIT');
+                            edgePairs.push({ edge: 'sf-e-f4-exit', to: 'F4_EXIT', kind: 'ok' });
+                        } else {
+                            activeNodes.push('F5', 'F6');
+                            edgePairs.push({ edge: 'sf-e-f4-f5', to: 'F5', kind: 'primary' });
+                            edgePairs.push({ edge: 'sf-e-f5-f6', to: 'F6', kind: 'primary' });
+
+                            var isLite20b = Boolean(f6.details && f6.details.tier === 'system1');
+                            if (isLite20b) {
+                                activeNodes.push('F6B');
+                                edgePairs.push({ edge: 'sf-e-f6-f6b', to: 'F6B', kind: 'primary' });
+                                edgePairs.push({ edge: 'sf-e-f6b-f7', to: 'F7', kind: f7.status === 'repaired' ? 'warn' : 'primary' });
+                            } else {
+                                activeNodes.push('F6A');
+                                edgePairs.push({ edge: 'sf-e-f6-f6a', to: 'F6A', kind: 'primary' });
+                                edgePairs.push({ edge: 'sf-e-f6a-f7', to: 'F7', kind: f7.status === 'repaired' ? 'warn' : 'primary' });
+                            }
+                            activeNodes.push('F7', 'OUT');
+                            edgePairs.push({ edge: 'sf-e-f7-out', to: 'OUT', kind: f7.status === 'repaired' ? 'warn' : 'ok' });
+                        }
+                    }
+                }
+            }
+
+            var activeEdges = {};
+            edgePairs.forEach(function (p) { activeEdges[p.edge] = p.kind; });
+
+            var totalTok = Number(trace.total_tokens || 0);
+            var totalMs = Number(run.duration_ms || trace.total_ms || 0);
+            var keyName = String(trace.key_name || '');
+            var isLite = Boolean(f6.details && f6.details.tier === 'system1');
+
+            var f1Reason = (f1.details && f1.details.reason) ? String(f1.details.reason) : '';
+            var f1ExitLabel = f1Reason.indexOf('injection') >= 0 ? 'Chặn Hack · 0 tok'
+                : (f1Reason.indexOf('too_long') >= 0 ? 'Chặn Quá dài · 0 tok'
+                : (f1Reason.indexOf('rate_limit') >= 0 ? 'Chặn Spam · 0 tok' : 'Chặn ngay · 0 tok'));
+
+            var f5Metric = 'Không cần nạp kho';
+            if (f5.status && f5.status !== 'skipped') {
+                var origTok = Number(trace.original_context_tokens || 0);
+                var compTok = Number(trace.compressed_context_tokens || 0);
+                var savedPct = Number(trace.saved_percent || 0);
+                if (origTok > 0 && savedPct > 0) {
+                    f5Metric = (isLite ? 'Chế độ Lite: ' : 'Nén ')
+                        + origTok.toLocaleString('en-US') + ' → ' + compTok.toLocaleString('en-US')
+                        + ' tok (-' + savedPct + '%)';
+                } else {
+                    f5Metric = String(f5.summary || 'Đã dựng ngữ cảnh AI').slice(0, 72);
+                }
+            }
+
+            var metrics = {
+                F0: simFlowFormatMs(f0.duration_ms) + ' · 0 tok',
+                F1: f1.status === 'blocked' ? 'Phát hiện chặn' : ('Sạch · ' + simFlowFormatMs(f1.duration_ms)),
+                F1_EXIT: f1ExitLabel,
+                F2: f2.status === 'hit' ? ('Trúng · ' + simFlowFormatMs(f2.duration_ms)) : (f2.status === 'skipped' ? 'Đã dừng' : ('Trượt · ' + simFlowFormatMs(f2.duration_ms))),
+                F2_EXIT: 'Trả ngay · 0 tok',
+                F3: (f3.status === 'executed' || f3.status === 'hit' || f3.status === 'blocked')
+                    ? 'Có lỗi gõ'
+                    : (f3.status === 'skipped' ? 'Đã dừng' : 'Đã chuẩn dấu'),
+                F3B: Number(f3.tokens || 0) > 0
+                    ? (Number(f3.tokens).toLocaleString('en-US') + ' tok · ' + simFlowFormatMs(f3.duration_ms))
+                    : ((f3.status === 'executed' || f3.status === 'hit' || f3.status === 'blocked') ? simFlowFormatMs(f3.duration_ms) : 'Bỏ qua · 0ms'),
+                F4: f4.status === 'hit'
+                    ? ('Trúng · ' + simFlowFormatMs(f4.duration_ms))
+                    : (f4.status === 'skipped' ? 'Bỏ qua' : ((isLite ? 'Ngoài lề · ' : 'Trong Scope · ') + simFlowFormatMs(f4.duration_ms))),
+                F4_EXIT: 'Trúng Q&A / Cache · 0 tok',
+                F5: f5Metric,
+                F6: f6.status === 'skipped' ? 'Không gọi' : (isLite ? 'Ngoài Scope' : 'Trong Scope'),
+                F6A: (f6.status === 'executed' && !isLite)
+                    ? (Number(f6.tokens || 0).toLocaleString('en-US') + ' tok · ' + simFlowFormatMs(f6.duration_ms))
+                    : 'Không gọi',
+                F6B: (f6.status === 'executed' && isLite)
+                    ? (Number(f6.tokens || 0).toLocaleString('en-US') + ' tok · ' + simFlowFormatMs(f6.duration_ms))
+                    : 'Không gọi',
+                F7: f7.status === 'repaired'
+                    ? ('Tự sửa 1 vòng · ' + simFlowFormatMs(f7.duration_ms))
+                    : (f7.status === 'skipped' ? 'Không cần' : ('Sạch · ' + simFlowFormatMs(f7.duration_ms))),
+                OUT: (f8.details && f8.details.cache_scheduled) ? 'Lưu Cache 0đ + Dọn 6h' : 'Ghi log ngầm (defer)'
+            };
+
+            var verdictText = 'Hoàn tất';
+            var verdictClass = 'pill-cf';
+            if (keyName.indexOf('shield:') === 0 || f1.status === 'blocked') {
+                verdictText = 'Chặn ở F1 · 0 token';
+                verdictClass = 'pill-err';
+            } else if (f2.status === 'hit') {
+                verdictText = 'Dừng sớm ở F2 · 0 token (Tiết kiệm 100%)';
+                verdictClass = 'pill-ok';
+            } else if (f4.status === 'hit') {
+                verdictText = 'Trúng F4 Reranker · 0 LLM token';
+                verdictClass = 'pill-ok';
+            } else if (isLite) {
+                verdictText = 'Ngoài Scope → AI Nhẹ 20B · ' + totalTok.toLocaleString('en-US') + ' tok';
+                verdictClass = 'pill-ok';
+            } else {
+                verdictText = 'Trong Scope → AI Chính 120B · ' + totalTok.toLocaleString('en-US') + ' tok';
+                verdictClass = 'pill-cf';
+            }
+
+            var topStatText = totalMs.toLocaleString('en-US') + ' ms · ' + totalTok.toLocaleString('en-US') + ' tok'
+                + (Number(trace.saved_percent || 0) > 0 ? (' · Giảm ' + trace.saved_percent + '% kho') : (totalTok === 0 ? ' · Tiết kiệm 100% AI' : ''));
+
+            return {
+                map: map,
+                activeNodes: activeNodes,
+                edgePairs: edgePairs,
+                activeEdges: activeEdges,
+                metrics: metrics,
+                verdictText: verdictText,
+                verdictClass: verdictClass,
+                topStatText: topStatText,
+                totalTok: totalTok,
+                totalMs: totalMs
+            };
+        }
+
+        function simFlowNodeToStepId(nodeOrStepId) {
+            if (nodeOrStepId === 'F1_EXIT') return 'F1';
+            if (nodeOrStepId === 'F2_EXIT') return 'F2';
+            if (nodeOrStepId === 'F3B') return 'F3';
+            if (nodeOrStepId === 'F4_EXIT') return 'F4';
+            if (nodeOrStepId === 'F6A' || nodeOrStepId === 'F6B') return 'F6';
+            if (nodeOrStepId === 'OUT') return 'F8';
+            return nodeOrStepId;
+        }
+
+        function simFlowFocusTargetNode(nodeOrStepId, exec) {
+            if (SIM_FLOW_ALL_NODES.indexOf(nodeOrStepId) >= 0) {
+                if (nodeOrStepId === 'F6' && exec) {
+                    if (exec.activeNodes.indexOf('F6A') >= 0) return 'F6A';
+                    if (exec.activeNodes.indexOf('F6B') >= 0) return 'F6B';
+                }
+                return nodeOrStepId;
+            }
+            if (nodeOrStepId === 'F8') return 'OUT';
+            return nodeOrStepId;
+        }
+
+        function simFlowInspect(nodeOrStepId) {
+            var capLabel = document.getElementById('sim-flow-cap-label');
+            var capText = document.getElementById('sim-flow-cap-text');
+            var capCost = document.getElementById('sim-flow-cap-cost');
+            var stepId = simFlowNodeToStepId(nodeOrStepId);
+
+            if (simActiveTraceIdx < 0 || !simTraceRuns[simActiveTraceIdx]) {
+                var guide = SIM_FLOW_IDLE_GUIDE[stepId] || SIM_FLOW_IDLE_GUIDE.F0;
+                var idleNode = stepId === 'F8' ? 'OUT' : nodeOrStepId;
+                SIM_FLOW_ALL_NODES.forEach(function (id) {
+                    var g = document.getElementById('sf-n-' + id);
+                    if (g) g.classList.toggle('sf-focus', id === idleNode);
+                });
+                if (capLabel) capLabel.textContent = guide.label + ':';
+                if (capText) capText.textContent = guide.text;
+                if (capCost) capCost.textContent = guide.cost;
+                return;
+            }
+
+            var run = simTraceRuns[simActiveTraceIdx];
+            var exec = run._exec || simFlowBuildExecution(run);
+            var step = exec.map[stepId];
+            var focusNodeId = simFlowFocusTargetNode(nodeOrStepId, exec);
+
+            SIM_FLOW_ALL_NODES.forEach(function (id) {
+                var g = document.getElementById('sf-n-' + id);
+                if (g) g.classList.toggle('sf-focus', id === focusNodeId);
             });
 
+            if (!step) return;
+            var labelPrefix = step.id + ' · ' + step.title;
+            if (nodeOrStepId === 'F1_EXIT') labelPrefix = 'Dừng & Chặn ngay ở F1';
+            else if (nodeOrStepId === 'F2_EXIT') labelPrefix = 'Trả lời ngay ở F2 (0 token)';
+            else if (nodeOrStepId === 'F4_EXIT') labelPrefix = 'Trả lời ngay ở F4 (Reranker)';
+            else if (nodeOrStepId === 'OUT') labelPrefix = 'Trả khách + F8 Lưu ngầm';
+
+            if (capLabel) capLabel.textContent = labelPrefix + ':';
+            if (capText) capText.textContent = step.summary || (SIM_FLOW_IDLE_GUIDE[stepId] ? SIM_FLOW_IDLE_GUIDE[stepId].text : '');
+
+            if (capCost) {
+                if (nodeOrStepId === 'OUT' || nodeOrStepId === 'F1_EXIT' || nodeOrStepId === 'F2_EXIT' || nodeOrStepId === 'F4_EXIT') {
+                    capCost.textContent = 'Tổng: ' + exec.totalMs.toLocaleString('en-US') + ' ms · ' + exec.totalTok.toLocaleString('en-US') + ' tok';
+                } else if (step.status === 'skipped') {
+                    capCost.textContent = 'Không chạy · 0 tok';
+                } else {
+                    var parts = [Number(step.duration_ms || 0).toLocaleString('en-US') + ' ms', Number(step.tokens || 0).toLocaleString('en-US') + ' tok'];
+                    if (Number(step.neurons || 0) > 0) parts.push(Number(step.neurons).toFixed(3) + ' neu');
+                    capCost.textContent = parts.join(' · ');
+                }
+            }
+        }
+
+        function simFlowRenderDevTable(trace) {
+            var devDetails = document.getElementById('sim-flow-dev-details');
+            var table = document.getElementById('sim-flow-dev-table');
+            if (!devDetails || !table) return;
+            var steps = (trace && Array.isArray(trace.steps)) ? trace.steps : [];
+            devDetails.hidden = steps.length === 0;
+            table.innerHTML = steps.map(function (s) {
+                var detailPairs = [];
+                if (s.details && typeof s.details === 'object') {
+                    Object.keys(s.details).forEach(function (k) {
+                        var v = s.details[k];
+                        if (v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0)) return;
+                        var vs = Array.isArray(v) ? v.join(', ') : (typeof v === 'boolean' ? (v ? 'true' : 'false') : String(v));
+                        detailPairs.push(k + '=' + vs.slice(0, 60));
+                    });
+                }
+                return '<div class="sim-flow-dev-row' + (s.status === 'skipped' ? ' is-skip' : '') + '">'
+                    + '<strong>' + simEscHtml(s.id) + '</strong>'
+                    + '<span>' + simEscHtml(s.status) + '</span>'
+                    + '<span>' + simEscHtml(s.engine || '-') + '</span>'
+                    + '<span>' + simEscHtml(s.summary || '') + (detailPairs.length ? ' [' + simEscHtml(detailPairs.join(' · ')) + ']' : '') + '</span>'
+                    + '<span class="num" style="text-align:right;">' + Number(s.duration_ms || 0) + 'ms · ' + Number(s.tokens || 0).toLocaleString('en-US') + ' tok</span>'
+                    + '</div>';
+            }).join('');
+        }
+
+        function simFlowRenderRun(runIdx, scrollIntoView) {
+            var run = simTraceRuns[runIdx];
+            if (!run || !run.trace) return;
+            simFlowClearTimers();
+            simActiveTraceIdx = runIdx;
+
+            var exec = simFlowBuildExecution(run);
+            run._exec = exec;
+
+            var loading = document.getElementById('sim-flow-loading');
+            if (loading) loading.hidden = true;
+
+            var turnBadge = document.getElementById('sim-flow-turn-badge');
+            if (turnBadge) {
+                var q = String(run.query || '');
+                turnBadge.hidden = false;
+                turnBadge.textContent = 'Lượt #' + run.turn + ' · "' + q.slice(0, 44) + (q.length > 44 ? '…' : '') + '"';
+            }
+
+            var verdictBadge = document.getElementById('sim-flow-verdict-badge');
+            if (verdictBadge) {
+                verdictBadge.hidden = false;
+                verdictBadge.className = 'pill num ' + exec.verdictClass;
+                verdictBadge.textContent = exec.verdictText;
+            }
+
+            var topStat = document.getElementById('sim-flow-top-stat');
+            if (topStat) {
+                topStat.hidden = false;
+                topStat.textContent = exec.topStatText;
+            }
+
+            var replayBtn = document.getElementById('sim-flow-replay-btn');
+            if (replayBtn) replayBtn.hidden = false;
+
+            var subtitle = document.getElementById('sim-flow-subtitle');
+            if (subtitle) {
+                subtitle.textContent = 'Các ô sáng là đường hệ thống vừa đi qua; bấm vào bất kỳ ô nào để đọc giải thích chi tiết hoặc bấm "Chạy từng bước".';
+            }
+
+            Object.keys(exec.metrics).forEach(function (k) {
+                var m = document.getElementById('sf-m-' + k);
+                if (m) m.textContent = exec.metrics[k];
+            });
+
+            SIM_FLOW_ALL_NODES.forEach(function (id) {
+                var g = document.getElementById('sf-n-' + id);
+                if (!g) return;
+                g.classList.remove('sf-focus');
+                g.classList.toggle('sf-dim', exec.activeNodes.indexOf(id) === -1);
+            });
+
+            simFlowApplyEdges(exec.activeEdges, null);
+            simFlowRenderDevTable(run.trace);
+
+            var lastNode = exec.activeNodes[exec.activeNodes.length - 1] || 'F0';
+            simFlowInspect(lastNode);
+
             if (scrollIntoView) {
-                var card = document.getElementById('sim-notebook-card');
+                var card = document.getElementById('sim-flow-card');
                 if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
             }
         }
 
-        function simNbReplayStepByStep() {
+        function simFlowReplay() {
             if (simActiveTraceIdx < 0 || !simTraceRuns[simActiveTraceIdx]) return;
-            simNbClearTimers();
+            simFlowClearTimers();
 
             var run = simTraceRuns[simActiveTraceIdx];
-            var steps = (run.trace && Array.isArray(run.trace.steps)) ? run.trace.steps : [];
-            if (!steps.length) return;
-
+            var exec = run._exec || simFlowBuildExecution(run);
             var prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
             if (prefersReduced) {
-                simNbRenderRun(simActiveTraceIdx, false);
+                simFlowRenderRun(simActiveTraceIdx, false);
                 return;
             }
 
-            // Ensure all visible cells start queued and tick through one-by-one like Google Colab
-            var visibleSteps = steps.filter(function (s) { return !(simNbFilter === 'active' && s.status === 'skipped'); });
-            visibleSteps.forEach(function (s) {
-                var c = document.getElementById('sim-nb-cell-' + s.id);
-                if (c) { c.classList.add('is-queued'); c.classList.remove('is-playing', 'is-focused'); }
-                var n = document.getElementById('sim-nb-node-' + s.id);
-                if (n) n.classList.remove('is-playing');
+            SIM_FLOW_ALL_NODES.forEach(function (id) {
+                var g = document.getElementById('sf-n-' + id);
+                if (g) { g.classList.add('sf-dim'); g.classList.remove('sf-focus'); }
             });
+            simFlowApplyEdges({}, null);
 
-            var liveTokEl = document.getElementById('sim-nb-live-tok');
-            if (liveTokEl) liveTokEl.textContent = '0 tok';
+            var reachedNodes = {};
+            var partialEdges = {};
 
-            var runningTok = 0;
-            var delay = 0;
-            visibleSteps.forEach(function (step, i) {
-                var stepDelay = step.status === 'skipped' ? 95 : 320;
-                delay += (i === 0 ? 60 : stepDelay);
+            exec.activeNodes.forEach(function (nodeId, idx) {
+                var timer = setTimeout(function () {
+                    reachedNodes[nodeId] = true;
+                    Object.keys(reachedNodes).forEach(function (nid) {
+                        var g = document.getElementById('sf-n-' + nid);
+                        if (g) g.classList.remove('sf-dim');
+                    });
 
-                (function (st, tMs) {
-                    var timer = setTimeout(function () {
-                        document.querySelectorAll('#sim-nb-cells .sim-nb-cell.is-playing, #sim-nb-rail .sim-nb-node.is-playing').forEach(function (el) {
-                            el.classList.remove('is-playing');
-                        });
-                        var c = document.getElementById('sim-nb-cell-' + st.id);
-                        var n = document.getElementById('sim-nb-node-' + st.id);
-                        if (c) {
-                            c.classList.remove('is-queued');
-                            c.classList.add('is-playing');
+                    var incomingEdgeId = null;
+                    exec.edgePairs.forEach(function (p) {
+                        if (p.to === nodeId) {
+                            partialEdges[p.edge] = p.kind;
+                            incomingEdgeId = p.edge;
                         }
-                        if (n) n.classList.add('is-playing');
-                        runningTok += Number(st.tokens || 0);
-                        if (liveTokEl) liveTokEl.textContent = runningTok.toLocaleString('en-US') + ' tok';
-                    }, tMs);
-                    simNbReplayTimers.push(timer);
-                })(step, delay);
+                    });
+                    simFlowApplyEdges(partialEdges, incomingEdgeId);
+                    simFlowInspect(nodeId);
+                }, idx * 420 + 60);
+                simFlowTimers.push(timer);
             });
 
             var endTimer = setTimeout(function () {
-                document.querySelectorAll('#sim-nb-cells .sim-nb-cell.is-playing, #sim-nb-rail .sim-nb-node.is-playing').forEach(function (el) {
-                    el.classList.remove('is-playing');
-                });
-            }, delay + 450);
-            simNbReplayTimers.push(endTimer);
+                simFlowApplyEdges(exec.activeEdges, null);
+            }, exec.activeNodes.length * 420 + 480);
+            simFlowTimers.push(endTimer);
         }
 
         function simEscHtml(s) {
@@ -3537,7 +3572,7 @@
             simLeadName = '';
             simLeadPhone = '';
             simUpdateMemoryBar();
-            simNbReset();
+            simFlowReset();
             var box = document.getElementById('sim-messages');
             box.innerHTML = '<div class="sim-empty-chat">Chọn câu mẫu phía trên hoặc gõ tin nhắn bên dưới để test trực tiếp Pipeline thật với Kho kiến thức &amp; cấu hình FE bên trái.</div>';
         }
@@ -3638,9 +3673,9 @@
                     var traceBtn = document.createElement('button');
                     traceBtn.type = 'button';
                     traceBtn.className = 'sim-trace-link-btn';
-                    traceBtn.textContent = '▶ Xem Notebook F0→F8';
+                    traceBtn.textContent = 'Xem sơ đồ F0 → F8';
                     traceBtn.onclick = (function (idx) {
-                        return function () { simNbRenderRun(idx, true); };
+                        return function () { simFlowRenderRun(idx, true); };
                     })(meta._traceRunIdx);
                     metaRow.appendChild(traceBtn);
                 }
@@ -3694,7 +3729,7 @@
             simAppendBubble('user', text);
 
             var typing = simAppendBubble('bot', 'Đang chạy qua Gateway Pipeline...');
-            simNbShowLoading(text);
+            simFlowShowLoading(text);
             simBusy = true;
             btn.disabled = true;
 
@@ -3733,7 +3768,7 @@
                 }
 
                 if (!res.ok || !data.ok) {
-                    simNbReset();
+                    simFlowReset();
                     simAppendBubble('error', 'Lỗi (' + res.status + '): ' + (data.error || data.message || 'Không thể kết nối AI'), data);
                 } else {
                     if (data.parsed && typeof data.parsed === 'object') {
@@ -3752,13 +3787,13 @@
                             trace: data.trace
                         }) - 1;
                         data._traceRunIdx = runIdx;
-                        simNbRenderRun(runIdx, false);
+                        simFlowRenderRun(runIdx, false);
                     }
                     simAppendBubble('bot', data.reply || '(Trống)', data);
                 }
             } catch (err) {
                 typing.remove();
-                simNbReset();
+                simFlowReset();
                 simAppendBubble('error', 'Lỗi mạng: ' + (err && err.message ? err.message : String(err)));
             } finally {
                 simBusy = false;
