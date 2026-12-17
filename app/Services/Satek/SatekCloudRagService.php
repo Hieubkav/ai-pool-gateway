@@ -1078,32 +1078,20 @@ class SatekCloudRagService
         }
 
         if ($compoundGroups !== []) {
-            $anyCompoundInQuestion = false;
             foreach ($compoundGroups as $hit) {
                 $inQuestion = false;
-                $inFull = false;
                 foreach ($hit['group'] as $syn) {
-                    $needle = ' '.$syn.' ';
-                    if (str_contains($qnaQuestionNorm, $needle)) {
+                    if (str_contains($qnaQuestionNorm, ' '.$syn.' ')) {
                         $inQuestion = true;
-                        $inFull = true;
                         break;
                     }
-                    if (! $inFull && str_contains($qnaFullNorm, $needle)) {
-                        $inFull = true;
-                    }
                 }
-                if (! $inFull) {
+                if (! $inQuestion) {
                     return false;
-                }
-                if ($inQuestion) {
-                    $anyCompoundInQuestion = true;
                 }
             }
 
-            if ($anyCompoundInQuestion) {
-                return true;
-            }
+            return true;
         }
 
         if ($specificTokens === []) {

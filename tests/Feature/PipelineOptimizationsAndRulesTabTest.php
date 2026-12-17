@@ -925,6 +925,19 @@ TXT;
         $this->assertFalse($rag->hasSpecificQnaOverlap('dịch vụ lưu trữ website', $landingPageQna));
         $this->assertTrue($rag->hasSpecificQnaOverlap('dịch vụ lưu trữ website', $hostingQna));
 
+        // Website Q&A whose answer merely mentions "dùng Hosting" as a bundled perk must NOT hijack "dịch vụ lưu trữ website"
+        $websiteBundleQna = [
+            'question' => 'Giá thiết kế Website và Landing Page trọn gói là bao nhiêu?',
+            'answer' => 'Gói cơ bản (theo mẫu, dùng Hosting đi kèm): 0đ. Landing Page: 990.000đ.',
+        ];
+        $this->assertFalse($rag->hasSpecificQnaOverlap('dịch vụ lưu trữ website', $websiteBundleQna));
+
+        // Longest-match subsumption: "dịch vụ lưu trữ website" must NOT expand "website" into "landing page"
+        $textHelper = app(\App\Services\Nlp\VietnameseTextHelper::class);
+        $weighted = $textHelper->buildWeightedTerms('dịch vụ lưu trữ website');
+        $this->assertArrayHasKey('hosting', $weighted);
+        $this->assertArrayNotHasKey('landing page', $weighted);
+
         // 4. Multi-tenant Dental compound Q&A guard: "dịch vụ chỉnh nha" must reject Implant Q&A and accept Niềng răng Q&A
         $implantQna = [
             'question' => 'Trồng răng Implant giá bao nhiêu?',

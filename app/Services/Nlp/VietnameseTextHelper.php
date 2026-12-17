@@ -19,19 +19,6 @@ class VietnameseTextHelper
         'ư' => 'u', 'ứ' => 'u', 'ừ' => 'u', 'ử' => 'u', 'ữ' => 'u', 'ự' => 'u',
         'ý' => 'y', 'ỳ' => 'y', 'ỷ' => 'y', 'ỹ' => 'y', 'ỵ' => 'y',
         'đ' => 'd',
-        'Á' => 'a', 'À' => 'a', 'Ả' => 'a', 'Ã' => 'a', 'Ạ' => 'a',
-        'Ă' => 'a', 'Ắ' => 'a', 'Ằ' => 'a', 'Ẳ' => 'a', 'Ẵ' => 'a', 'Ặ' => 'a',
-        'Â' => 'a', 'Ấ' => 'a', 'Ầ' => 'a', 'Ẩ' => 'a', 'Ẫ' => 'a', 'Ậ' => 'a',
-        'É' => 'e', 'È' => 'e', 'Ẻ' => 'e', 'Ẽ' => 'e', 'Ẹ' => 'e',
-        'Ê' => 'e', 'Ế' => 'e', 'Ề' => 'e', 'Ể' => 'e', 'Ễ' => 'e', 'Ệ' => 'e',
-        'Í' => 'i', 'Ì' => 'i', 'Ỉ' => 'i', 'Ĩ' => 'i', 'Ị' => 'i',
-        'Ó' => 'o', 'Ò' => 'o', 'Ỏ' => 'o', 'Õ' => 'o', 'Ọ' => 'o',
-        'Ô' => 'o', 'Ố' => 'o', 'Ồ' => 'o', 'Ổ' => 'o', 'Ỗ' => 'o', 'Ộ' => 'o',
-        'Ơ' => 'o', 'Ớ' => 'o', 'Ờ' => 'o', 'Ở' => 'o', 'Ỡ' => 'o', 'Ợ' => 'o',
-        'Ú' => 'u', 'Ù' => 'u', 'Ủ' => 'u', 'Ũ' => 'u', 'Ụ' => 'u',
-        'Ư' => 'u', 'Ứ' => 'u', 'Ừ' => 'u', 'Ử' => 'u', 'Ữ' => 'u', 'Ự' => 'u',
-        'Ý' => 'y', 'Ỳ' => 'y', 'Ỷ' => 'y', 'Ỹ' => 'y', 'Ỵ' => 'y',
-        'Đ' => 'd',
     ];
 
     /** @var list<string> */
@@ -75,50 +62,57 @@ class VietnameseTextHelper
         return self::$synonymGroupsCache;
     }
 
-    /**
-     * Find all matched synonym taxonomy groups for a raw query string (domain-agnostic SSOT).
-     *
-     * @return list<array{group: list<string>, matched_phrase: string}>
-     */
+    /** @return list<array{group: list<string>, matched_phrase: string}> */
     public function findMatchedSynonymGroups(string $text): array
     {
         $norm = $this->normalizeForSearch($text);
-        if ($norm === '') {
-            return [];
-        }
 
-        return $this->matchSynonymGroups($norm);
+        return $norm === '' ? [] : $this->matchSynonymGroups($norm);
     }
 
-    /**
-     * Find all synonym groups matching a normalized query in O(query_tokens) via inverted index.
-     *
-     * @return list<array{group: list<string>, matched_phrase: string}>
-     */
+    /** @return list<array{group: list<string>, matched_phrase: string}> */
     private function matchSynonymGroups(string $normQuery): array
     {
         $groups = $this->getSynonymGroups();
         $inv = self::$synonymInvertedIndex ?? [];
         $padded = ' '.$normQuery.' ';
-        $tokens = array_unique(explode(' ', trim($normQuery)));
-
         $candidateGroupIds = [];
-        foreach ($tokens as $tok) {
-            if (isset($inv[$tok])) {
-                foreach ($inv[$tok] as $gIdx) {
-                    $candidateGroupIds[$gIdx] = true;
-                }
+        foreach (array_unique(explode(' ', trim($normQuery))) as $tok) {
+            foreach ($inv[$tok] ?? [] as $gIdx) {
+                $candidateGroupIds[$gIdx] = true;
             }
         }
 
         $hits = [];
         foreach (array_keys($candidateGroupIds) as $gIdx) {
-            $group = $groups[$gIdx];
-            foreach ($group as $phrase) {
+            foreach ($groups[$gIdx] as $phrase) {
                 if (str_contains($padded, ' '.$phrase.' ')) {
-                    $hits[] = ['group' => $group, 'matched_phrase' => $phrase];
+                    $hits[] = ['group' => $groups[$gIdx], 'matched_phrase' => $phrase];
                     break;
                 }
+            }
+        }
+
+        // Longest-match subsumption: suppress 1-word triggers already contained inside a longer compound match
+        if (count($hits) > 1) {
+            $multi = array_map(
+                static fn (array $h): string => ' '.$h['matched_phrase'].' ',
+                array_filter($hits, static fn (array $h): bool => str_contains((string) $h['matched_phrase'], ' '))
+            );
+            if ($multi !== []) {
+                $hits = array_values(array_filter($hits, static function (array $h) use ($multi): bool {
+                    $p = (string) $h['matched_phrase'];
+                    if (str_contains($p, ' ')) {
+                        return true;
+                    }
+                    foreach ($multi as $m) {
+                        if (str_contains($m, ' '.$p.' ')) {
+                            return false;
+                        }
+                    }
+
+                    return true;
+                }));
             }
         }
 
@@ -127,9 +121,7 @@ class VietnameseTextHelper
 
     public function stripAccents(string $text): string
     {
-        $converted = strtr($text, self::ACCENT_MAP);
-
-        return mb_strtolower($converted, 'UTF-8');
+        return strtr(mb_strtolower($text, 'UTF-8'), self::ACCENT_MAP);
     }
 
     public function normalizeForSearch(string $text): string
