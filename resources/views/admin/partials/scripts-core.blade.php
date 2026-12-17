@@ -847,25 +847,107 @@
                 .replace(/"/g, '&quot;');
         }
 
-        function ragHighlightText(text, query) {
-            var escaped = ragEsc(text);
-            var q = String(query || '').trim();
-            if (!q) return escaped;
-            var stop = { cho:1, hoi:1, minh:1, ben:1, ban:1, shop:1, nao:1, sao:1, the:1, nay:1, kia:1, bao:1, nhieu:1, co:1, khong:1, la:1, cua:1, va:1, voi:1, cac:1, goi:1, loai:1, mot:1, hay:1, duoc:1, toi:1, em:1, anh:1, chi:1 };
-            var words = q.split(/[\s,.;:?!()\/\\\-]+/).filter(function (w) {
-                var low = w.toLowerCase();
-                return w.length >= 2 && !stop[low];
-            });
-            if (!words.length) return escaped;
-            // Deduplicate & sort longest first so multi-char matches wrap cleanly
-            var uniq = Array.from(new Set(words)).sort(function (a, b) { return b.length - a.length; }).slice(0, 8);
-            var pattern = uniq.map(function (w) { return w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }).join('|');
-            try {
-                var re = new RegExp('(' + pattern + ')', 'gi');
-                return escaped.replace(re, '<mark class="rag-hl">$1</mark>');
-            } catch (e) {
-                return escaped;
+        function ragNormalizeWithMap(str) {
+            var normChars = [];
+            var map = [];
+            for (var i = 0; i < str.length; i++) {
+                var ch = str[i];
+                var folded = ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase();
+                for (var k = 0; k < folded.length; k++) {
+                    normChars.push(folded[k]);
+                    map.push(i);
+                }
             }
+            return { norm: normChars.join(''), map: map };
+        }
+
+        function ragIsWordChar(ch) {
+            return /[a-z0-9]/.test(ch || '');
+        }
+
+        function ragHighlightText(text, query, synonymTerms) {
+            var raw = String(text == null ? '' : text);
+            var q = String(query || '').trim();
+            var syns = Array.isArray(synonymTerms) ? synonymTerms : [];
+            if (!raw || (!q && !syns.length)) return ragEsc(raw);
+
+            var stop = { cho:1, hoi:1, minh:1, ben:1, ban:1, shop:1, nao:1, sao:1, the:1, nay:1, kia:1, bao:1, nhieu:1, co:1, khong:1, la:1, cua:1, va:1, voi:1, cac:1, goi:1, loai:1, mot:1, hay:1, duoc:1, toi:1, em:1, anh:1, chi:1, dich:1, vu:1 };
+            var fold = function (s) {
+                return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase().trim();
+            };
+
+            var terms = [];
+            var seen = {};
+            // 1. Add semantic synonym phrases first (longest first so "web hosting" wraps before "hosting")
+            syns.forEach(function (s) {
+                var f = fold(s);
+                if (f.length >= 3 && !seen[f]) {
+                    seen[f] = true;
+                    terms.push({ needle: f, kind: 'syn' });
+                }
+            });
+            // 2. Add direct query words
+            q.split(/[\s,.;:?!()\/\\\-]+/).forEach(function (w) {
+                var f = fold(w);
+                if (f.length >= 2 && !stop[f] && !seen[f]) {
+                    seen[f] = true;
+                    terms.push({ needle: f, kind: 'exact' });
+                }
+            });
+
+            if (!terms.length) return ragEsc(raw);
+            terms.sort(function (a, b) { return b.needle.length - a.needle.length; });
+
+            var indexed = ragNormalizeWithMap(raw);
+            var norm = indexed.norm;
+            var map = indexed.map;
+            var ranges = [];
+
+            terms.forEach(function (t) {
+                var needle = t.needle;
+                var pos = 0;
+                while (pos < norm.length) {
+                    var idx = norm.indexOf(needle, pos);
+                    if (idx === -1) break;
+                    var endIdx = idx + needle.length;
+                    var leftOk = idx === 0 || !ragIsWordChar(norm[idx - 1]);
+                    var rightOk = endIdx >= norm.length || !ragIsWordChar(norm[endIdx]);
+                    if (leftOk && rightOk) {
+                        var origStart = map[idx];
+                        var origEnd = map[endIdx - 1] + 1;
+                        ranges.push({ start: origStart, end: origEnd, kind: t.kind });
+                    }
+                    pos = idx + 1;
+                }
+            });
+
+            if (!ranges.length) return ragEsc(raw);
+
+            // Sort by start asc, then longer span first, and keep non-overlapping spans
+            ranges.sort(function (a, b) {
+                if (a.start !== b.start) return a.start - b.start;
+                return (b.end - b.start) - (a.end - a.start);
+            });
+            var picked = [];
+            var cursor = 0;
+            ranges.forEach(function (r) {
+                if (r.start >= cursor) {
+                    picked.push(r);
+                    cursor = r.end;
+                }
+            });
+
+            var out = '';
+            var last = 0;
+            picked.forEach(function (r) {
+                if (r.start > last) out += ragEsc(raw.slice(last, r.start));
+                var cls = r.kind === 'syn' ? 'rag-hl-syn' : 'rag-hl';
+                var ttl = r.kind === 'syn' ? ' title="Từ đồng nghĩa ngữ nghĩa"' : '';
+                out += '<mark class="' + cls + '"' + ttl + '>' + ragEsc(raw.slice(r.start, r.end)) + '</mark>';
+                last = r.end;
+            });
+            if (last < raw.length) out += ragEsc(raw.slice(last));
+            return out;
         }
 
         function switchRagDdTab(tab) {
@@ -951,6 +1033,8 @@
                 var bgeRanked = Array.isArray(d.bge_ranked_chunks) ? d.bge_ranked_chunks : [];
                 var runners = Array.isArray(d.runner_up_chunks) ? d.runner_up_chunks : [];
                 var qnas = Array.isArray(d.picked_qna) ? d.picked_qna : [];
+                var synGroups = Array.isArray(xr.synonym_groups) ? xr.synonym_groups : [];
+                var synTerms = Array.isArray(xr.synonym_highlights) ? xr.synonym_highlights : [];
                 var status = rt.status || 'in_scope';
                 var neuUsed = Number(d.neurons_used || 0);
                 var neuFmt = neuUsed > 0 ? neuUsed.toFixed(4).replace(/\.?0+$/, '') : '0';
@@ -1020,10 +1104,10 @@
                                 var bodyText = c.clean_content || c.content || '';
                                 return '<div class="rag-dd-item">'
                                     + '<div class="rag-dd-item-head">'
-                                    +   '<strong style="font-size:13.5px;color:var(--grey-900);">#' + c.rank + ' · ' + ragHighlightText(c.display_title || c.title || c.source, question) + '</strong>'
+                                    +   '<strong style="font-size:13.5px;color:var(--grey-900);">#' + c.rank + ' · ' + ragHighlightText(c.display_title || c.title || c.source, question, synTerms) + '</strong>'
                                     +   '<span class="f-hint mono" style="font-size:11.5px;">' + ragEsc(c.match_label || 'Liên quan') + ' · BM25 ' + c.bm25_score + '</span>'
                                     + '</div>'
-                                    + '<div class="rag-dd-item-body">' + ragHighlightText(bodyText, question) + '</div>'
+                                    + '<div class="rag-dd-item-body">' + ragHighlightText(bodyText, question, synTerms) + '</div>'
                                     + '<div class="f-hint mono" style="font-size:11px;">Nguồn: ' + ragEsc(c.source) + ' (' + c.chars + ' ký tự)</div>'
                                     + '</div>';
                             }).join('') + '</div>');
@@ -1033,8 +1117,8 @@
                         phpParts.push('<div class="rag-dd-section"><span class="rag-dd-title">Q&amp;A khớp (' + qnas.length + ' câu)</span>'
                             + qnas.map(function (qa, idx) {
                                 return '<div class="rag-dd-item">'
-                                    + '<strong style="font-size:13.5px;color:var(--grey-900);">Q' + (idx + 1) + ': ' + ragHighlightText(qa.question || '', question) + '</strong>'
-                                    + '<div class="rag-dd-item-body">' + ragHighlightText(qa.answer || '', question) + '</div>'
+                                    + '<strong style="font-size:13.5px;color:var(--grey-900);">Q' + (idx + 1) + ': ' + ragHighlightText(qa.question || '', question, synTerms) + '</strong>'
+                                    + '<div class="rag-dd-item-body">' + ragHighlightText(qa.answer || '', question, synTerms) + '</div>'
                                     + '</div>';
                             }).join('') + '</div>');
                     }
@@ -1077,6 +1161,19 @@
                         + (bge.top_dense_sim != null ? ('\n<strong>Độ tương đồng ngữ nghĩa cao nhất (Top Cosine):</strong> ' + Number(bge.top_dense_sim).toFixed(3)) : '\n<strong>Trạng thái:</strong> Không có vector từ CF (fallback PHP thuần)')
                         + '</div></div></div>');
 
+                    if (synGroups.length) {
+                        bgeParts.push('<div class="rag-dd-section"><span class="rag-dd-title">Từ đồng nghĩa ngữ nghĩa được nhận diện &amp; tô vàng</span>'
+                            + '<div class="rag-dd-item">'
+                            + '<div class="rag-dd-item-body" style="display:flex;flex-direction:column;gap:6px;">'
+                            + synGroups.map(function (g) {
+                                return '<div><strong>' + ragEsc(g.matched_phrase) + '</strong> → '
+                                    + (g.terms || []).map(function (t) { return '<mark class="rag-hl-syn">' + ragEsc(t) + '</mark>'; }).join(' · ')
+                                    + '</div>';
+                            }).join('')
+                            + '<div class="f-hint" style="font-size:11.5px;">Chú thích: <mark class="rag-hl">từ gốc câu hỏi</mark> · <mark class="rag-hl-syn">từ đồng nghĩa ngữ nghĩa</mark></div>'
+                            + '</div></div></div>');
+                    }
+
                     if (bgeRanked.length) {
                         bgeParts.push('<div class="rag-dd-section"><span class="rag-dd-title">Xếp hạng riêng của BGE-M3 theo điểm ngữ nghĩa (Cosine)</span>'
                             + bgeRanked.map(function (c) {
@@ -1086,14 +1183,14 @@
                                     : '<span class="pill pill-neutral" style="font-size:11px;">Ngoài Top cuối</span>';
                                 return '<div class="rag-dd-item">'
                                     + '<div class="rag-dd-item-head">'
-                                    +   '<strong style="font-size:13.5px;color:var(--grey-900);">#' + c.rank + ' · ' + ragHighlightText(c.display_title || c.title || c.source, question) + '</strong>'
+                                    +   '<strong style="font-size:13.5px;color:var(--grey-900);">#' + c.rank + ' · ' + ragHighlightText(c.display_title || c.title || c.source, question, synTerms) + '</strong>'
                                     +   '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">'
                                     +     '<span class="f-hint mono" style="font-size:11.5px;font-weight:700;color:var(--primary-700);">Cosine ' + Number(c.cosine || 0).toFixed(3) + '</span>'
                                     +     '<span class="f-hint mono" style="font-size:11px;">(BM25 ' + c.bm25_score + ')</span>'
                                     +     statusBadge
                                     +   '</div>'
                                     + '</div>'
-                                    + '<div class="rag-dd-item-body">' + ragHighlightText(bodyText, question) + '</div>'
+                                    + '<div class="rag-dd-item-body">' + ragHighlightText(bodyText, question, synTerms) + '</div>'
                                     + '<div class="f-hint mono" style="font-size:11px;">Nguồn: ' + ragEsc(c.source) + ' (' + c.chars + ' ký tự)</div>'
                                     + '</div>';
                             }).join('') + '</div>');
@@ -1122,7 +1219,7 @@
                 document.getElementById('rag-answer-source').textContent = rt.answer_source || 'Thuần PHP (0 quota)';
                 var ansText = rt.direct_answer || rt.bot_reply || '';
                 document.getElementById('rag-answer-body').innerHTML = (status === 'in_scope')
-                    ? ragHighlightText(ansText, question)
+                    ? ragHighlightText(ansText, question, synTerms)
                     : ragEsc(ansText);
 
                 outBox.hidden = false;

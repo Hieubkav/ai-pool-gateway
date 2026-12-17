@@ -2417,6 +2417,14 @@
             border-radius: 3px;
             font-weight: 600;
         }
+        mark.rag-hl-syn {
+            background: #fde68a;
+            color: var(--grey-900);
+            padding: 0 3px;
+            border-radius: 3px;
+            font-weight: 600;
+            border-bottom: 1.5px dashed #7c3aed;
+        }
         .rag-dev-details {
             border-top: 1px solid var(--grey-200);
         }

@@ -783,6 +783,8 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         $this->assertSame('hosting.txt', $hostRes['picked_chunks'][0]['source']);
         $this->assertStringContainsString('69.000đ', (string) $hostRes['routing']['direct_answer']);
         $this->assertStringNotContainsString('nhiều dịch vụ công nghệ tổng hợp', (string) $hostRes['routing']['direct_answer']);
+        $this->assertContains('hosting', (array) ($hostRes['query_xray']['synonym_highlights'] ?? []));
+        $this->assertContains('web hosting', (array) ($hostRes['query_xray']['synonym_highlights'] ?? []));
 
         // End-to-end SSOT check on the REAL F0-F8 /v1/chat/completions pipeline:
         // 1) F5 compressPayload keeps hosting.txt AND reports bge-m3 embedding neurons

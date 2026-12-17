@@ -2662,6 +2662,7 @@ class SatekCloudRagService
         $savedPct = $origTokens > 0 ? max(0, (int) round((1 - ($compTokens / $origTokens)) * 100)) : 0;
 
         $uniqueFiles = array_values(array_unique(array_map(static fn (array $c): string => (string) ($c['source'] ?? ''), $chunks)));
+        [$synonymGroups, $synonymHighlights] = $this->extractDomainSynonymHighlights($primaryUserQuery);
 
         return [
             'mode' => $mode,
@@ -2687,6 +2688,8 @@ class SatekCloudRagService
                 'matched_skus' => $matchedSkus,
                 'title_owners' => $titleOwners,
                 'rare_terms' => $rareTerms,
+                'synonym_groups' => $synonymGroups,
+                'synonym_highlights' => $synonymHighlights,
                 'oov_ratio' => $oovRatio,
                 'top_dense_sim' => $topDenseSim,
             ],
@@ -2697,5 +2700,61 @@ class SatekCloudRagService
             'picked_qna' => $selectedQna,
             'embedding_metrics' => $this->embeddings->getRunMetrics(),
         ];
+    }
+
+    /**
+     * Extract non-boilerplate semantic synonym groups & highlight terms from VietnameseTextHelper (SSOT).
+     *
+     * @return array{0: list<array{matched_phrase: string, terms: list<string>}>, 1: list<string>}
+     */
+    private function extractDomainSynonymHighlights(string $query): array
+    {
+        $boilerplateSet = array_flip(self::GENERIC_BOILERPLATE_TOKENS);
+        $queryNorm = ' '.$this->text->normalizeForSearch($query).' ';
+        $groups = [];
+        $flatTerms = [];
+
+        foreach ($this->text->findMatchedSynonymGroups($query) as $hit) {
+            $phrase = trim((string) ($hit['matched_phrase'] ?? ''));
+            if ($phrase === '') {
+                continue;
+            }
+            $phraseTokens = array_values(array_filter(explode(' ', $phrase), static fn (string $t): bool => $t !== ''));
+            $hasSpecific = false;
+            foreach ($phraseTokens as $pt) {
+                if (strlen($pt) >= 3 && ! isset($boilerplateSet[$pt])) {
+                    $hasSpecific = true;
+                    break;
+                }
+            }
+            if (! $hasSpecific) {
+                continue;
+            }
+
+            $expanded = [];
+            foreach ($hit['group'] as $syn) {
+                $s = trim((string) $syn);
+                if ($s === '' || $s === $phrase || strlen($s) < 3) {
+                    continue;
+                }
+                if (str_contains($queryNorm, ' '.$s.' ')) {
+                    continue;
+                }
+                $expanded[] = $s;
+                $flatTerms[$s] = true;
+            }
+
+            if ($expanded !== []) {
+                $groups[] = [
+                    'matched_phrase' => $phrase,
+                    'terms' => array_slice($expanded, 0, 10),
+                ];
+            }
+        }
+
+        $highlights = array_keys($flatTerms);
+        usort($highlights, static fn (string $a, string $b): int => strlen($b) <=> strlen($a));
+
+        return [$groups, array_slice($highlights, 0, 18)];
     }
 }
