@@ -20,9 +20,13 @@ final class Cli
             return 0;
         }
 
-        if ($firstArg === 'rules' || in_array('--rules', $args, true) || in_array('-l', $args, true)) {
+        $isRulesCommand = in_array($firstArg, ['rules', 'rule:list', 'rules:list'], true)
+            || in_array('--rules', $args, true)
+            || in_array('-l', $args, true);
+
+        if ($isRulesCommand) {
             $keyword = null;
-            if ($firstArg === 'rules' && isset($args[1]) && ! str_starts_with($args[1], '-')) {
+            if (in_array($firstArg, ['rules', 'rule:list', 'rules:list'], true) && isset($args[1]) && ! str_starts_with($args[1], '-')) {
                 $keyword = $args[1];
             }
             $format = self::getOptionValue($args, '--format') ?? 'text';

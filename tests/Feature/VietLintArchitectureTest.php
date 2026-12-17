@@ -4,17 +4,7 @@ namespace Tests\Feature;
 
 use Tests\TestCase;
 
-$vietLintRoot = dirname(__DIR__, 2).'/tools/viet-lint/src';
-require_once $vietLintRoot.'/RuleCatalog.php';
-require_once $vietLintRoot.'/Tokenizer.php';
-require_once $vietLintRoot.'/Scanner.php';
-require_once $vietLintRoot.'/Rules/SsotRules.php';
-require_once $vietLintRoot.'/Rules/MultiTenantRules.php';
-require_once $vietLintRoot.'/Rules/ArchitectureRules.php';
-require_once $vietLintRoot.'/Rules/HygieneRules.php';
-require_once $vietLintRoot.'/Rules/DuplicateMethodDetector.php';
-require_once $vietLintRoot.'/Linter.php';
-require_once $vietLintRoot.'/Cli.php';
+require_once dirname(__DIR__, 2).'/tools/viet-lint/src/bootstrap.php';
 
 class VietLintArchitectureTest extends TestCase
 {
@@ -283,5 +273,23 @@ PHP,
         // Zero false positives on comment-only file
         $commentOnlyViolations = array_filter($violations, static fn (array $v): bool => $v['file'] === 'app/Services/Satek/CommentOnlyCleanService.php');
         $this->assertSame([], array_values($commentOnlyViolations));
+    }
+
+    public function test_artisan_vietlint_commands_run_cleanly(): void
+    {
+        ob_start();
+        $rulesExit = $this->withoutMockingConsoleOutput()->artisan('vietlint:rules', ['keyword' => 'ssot']);
+        $rulesOut = (string) ob_get_clean();
+
+        $this->assertSame(0, $rulesExit);
+        $this->assertStringContainsString('RULE-SSOT-001', $rulesOut);
+        $this->assertStringContainsString('RULE-SSOT-006', $rulesOut);
+
+        ob_start();
+        $checkExit = $this->withoutMockingConsoleOutput()->artisan('vietlint:check', ['--preset' => 'ci']);
+        $checkOut = (string) ob_get_clean();
+
+        $this->assertSame(0, $checkExit);
+        $this->assertStringContainsString('0 lỗi', $checkOut);
     }
 }
