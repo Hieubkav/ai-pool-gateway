@@ -28,8 +28,8 @@
                 desc: 'Minh bạch toàn bộ ngưỡng chống spam, danh sách Guardrail an ninh, định tuyến AI và bản đồ lưu trữ DB/Cache đọc trực tiếp từ code.'
             },
             rag: {
-                title: 'Test RAG PHP (0đ · X-Ray & Benchmark)',
-                desc: 'Kiểm thử trực tiếp động cơ tìm kiếm PHP thuần (BM25-IDF + Precomputed TF), soi câu trọng tâm, từ neo và chạy Stress Benchmark 50 chunks ngay trên server.'
+                title: 'Test RAG PHP',
+                desc: 'Chọn kho kiến thức, nhập câu hỏi khách hàng và xem ngay các đoạn tài liệu PHP RAG trích ra (0đ).'
             }
         };
 
@@ -708,6 +708,25 @@
         var ragLastTestedQuestion = '';
         var ragLastTopSnippet = '';
 
+        function ragToggleCustomKb() {
+            var wrap = document.getElementById('rag-custom-kb-wrap');
+            var btn = document.getElementById('rag-toggle-custom-btn');
+            var ta = document.getElementById('rag-custom-kb');
+            if (!wrap) return;
+            var willShow = wrap.hidden;
+            wrap.hidden = !willShow;
+            if (btn) btn.textContent = willShow ? 'Ẩn ô tự nhập' : 'Dán nội dung tự nhập';
+            if (!willShow && ta) ta.value = '';
+            if (willShow && ta) ta.focus();
+        }
+
+        function ragSyncHistoryVisibility() {
+            var wrap = document.getElementById('rag-history-wrap');
+            var list = document.getElementById('rag-history-list');
+            if (!wrap || !list) return;
+            wrap.hidden = list.children.length === 0;
+        }
+
         function ragAddHistoryRow(role, content) {
             var list = document.getElementById('rag-history-list');
             if (!list) return;
@@ -722,7 +741,7 @@
             var inp = document.createElement('input');
             inp.type = 'text';
             inp.className = 'input-well';
-            inp.placeholder = role === 'assistant' ? 'Nội dung bot vừa trả lời ở lượt trước...' : 'Câu hỏi khách đã hỏi ở lượt trước...';
+            inp.placeholder = role === 'assistant' ? 'Bot vừa trả lời...' : 'Khách đã hỏi...';
             inp.value = content || '';
 
             var del = document.createElement('button');
@@ -730,17 +749,19 @@
             del.className = 'btn btn-ghost btn-sm';
             del.textContent = '×';
             del.title = 'Xóa lượt này';
-            del.onclick = function () { row.remove(); };
+            del.onclick = function () { row.remove(); ragSyncHistoryVisibility(); };
 
             row.appendChild(sel);
             row.appendChild(inp);
             row.appendChild(del);
             list.appendChild(row);
+            ragSyncHistoryVisibility();
         }
 
         function ragClearHistory() {
             var list = document.getElementById('rag-history-list');
             if (list) list.innerHTML = '';
+            ragSyncHistoryVisibility();
         }
 
         function ragCollectHistory() {
@@ -865,54 +886,31 @@
                 ragLastTestedQuestion = question;
                 ragLastTopSnippet = picked.length ? String(picked[0].content || '').slice(0, 140) : '';
 
-                document.getElementById('rag-kpi-ms').textContent = d.latency_ms + ' ms';
-                document.getElementById('rag-kpi-ms-sub').textContent = 'Index ' + d.index_ms + 'ms · Rank ' + d.rank_ms + 'ms';
-                document.getElementById('rag-kpi-saved').textContent = '-' + (kb.saved_pct || 0) + '%';
-                document.getElementById('rag-kpi-tokens').textContent = Number(kb.original_tokens || 0).toLocaleString('vi-VN') + ' → ' + Number(kb.compressed_tokens || 0).toLocaleString('vi-VN') + ' tok';
-                document.getElementById('rag-kpi-chunks').textContent = picked.length + ' / ' + (kb.total_chunks || 0);
-                document.getElementById('rag-kpi-files').textContent = (kb.total_files || 0) + ' file · ' + qnas.length + '/' + (kb.total_qna || 0) + ' Q&A · ' + (kb.vocab_size || 0) + ' từ';
-                document.getElementById('rag-kpi-oov').textContent = Math.round((xr.oov_ratio || 0) * 100) + '%';
-                document.getElementById('rag-kpi-mode').textContent = (xr.is_contextual_followup ? 'Nối tiếp hội thoại · ' : 'Câu độc lập · ') + (d.source_label || '');
-
-                // Render Query X-Ray
-                var xrHtml = '';
-                xrHtml += '<div class="rag-xray-cell full"><span class="rag-xray-label">Câu truy vấn cuối gửi BM25</span><div class="rag-xray-val">' + ragEsc(xr.retrieval_query || '') + '</div></div>';
-                if (xr.focused_clause) {
-                    xrHtml += '<div class="rag-xray-cell full"><span class="rag-xray-label">Câu trọng tâm tách từ tin dài (≥ 120 ký tự)</span><div class="rag-xray-val" style="border-left:3px solid var(--primary-500);">' + ragEsc(xr.focused_clause) + '</div></div>';
+                var headlineEl = document.getElementById('rag-summary-headline');
+                if (headlineEl) {
+                    headlineEl.textContent = 'Tìm thấy ' + picked.length + ' đoạn kiến thức phù hợp' + (qnas.length ? (' + ' + qnas.length + ' Q&A') : '');
+                }
+                var subEl = document.getElementById('rag-summary-sub');
+                if (subEl) {
+                    subEl.textContent = d.latency_ms + ' ms · Nén kho '
+                        + Number(kb.original_tokens || 0).toLocaleString('vi-VN') + ' → '
+                        + Number(kb.compressed_tokens || 0).toLocaleString('vi-VN') + ' token (-' + (kb.saved_pct || 0) + '%)'
+                        + ' · Quét ' + (kb.total_chunks || 0) + ' đoạn (' + (d.source_label || '') + ')';
                 }
 
-                var renderPills = function (arr, cls, emptyText) {
-                    if (!arr || !arr.length) return '<span class="f-hint">' + emptyText + '</span>';
-                    return '<div class="rag-pill-row">' + arr.map(function (t) {
-                        return '<span class="pill ' + cls + ' mono" style="font-size:11.5px;">' + ragEsc(t) + '</span>';
-                    }).join('') + '</div>';
-                };
-
-                xrHtml += '<div class="rag-xray-cell"><span class="rag-xray-label">Mã SKU khớp kho</span>' + renderPills(xr.matched_skus, 'pill-ok', 'Không có mã SKU') + '</div>';
-                xrHtml += '<div class="rag-xray-cell"><span class="rag-xray-label">Title Owner (chủ đề tệp)</span>' + renderPills(xr.title_owners, 'pill-cf', 'Không có') + '</div>';
-                xrHtml += '<div class="rag-xray-cell"><span class="rag-xray-label">Từ khóa hiếm (IDF cao)</span>' + renderPills(xr.rare_terms, 'pill-neutral', 'Không có') + '</div>';
-                xrHtml += '<div class="rag-xray-cell"><span class="rag-xray-label">Tách ý phụ (Sub-queries)</span>' + renderPills(xr.sub_queries, 'pill-warn', '1 ý chính') + '</div>';
-                document.getElementById('rag-xray-details').innerHTML = xrHtml;
-
-                // Render Picked Chunks
-                document.getElementById('rag-picked-count-pill').textContent = picked.length + ' chunks';
+                // Render Picked Chunks (clean & readable)
                 var pickedEl = document.getElementById('rag-picked-list');
                 if (!picked.length) {
-                    pickedEl.innerHTML = '<div class="empty" style="padding:28px;"><h3>Kho kiến thức trống</h3><p>Hồ sơ đang chọn chưa có tệp KB nào được bật.</p></div>';
+                    pickedEl.innerHTML = '<div class="empty" style="padding:28px;"><h3>Chưa có dữ liệu kiến thức</h3><p>Hồ sơ đang chọn chưa có tệp kiến thức nào được bật.</p></div>';
                 } else {
                     pickedEl.innerHTML = picked.map(function (c) {
-                        var badges = (c.badges || []).map(function (b) {
-                            return '<span class="pill pill-cf" style="font-size:11px;">' + ragEsc(b) + '</span>';
-                        }).join('');
                         return '<div class="rag-chunk-item">'
                             + '<div class="rag-chunk-head">'
                             +   '<div class="rag-chunk-title-wrap">'
                             +     '<span class="rag-rank-badge num">#' + c.rank + '</span>'
-                            +     '<strong style="font-size:13.5px;color:var(--grey-900);">' + ragEsc(c.title || c.source) + '</strong>'
-                            +     '<span class="mono f-hint">' + ragEsc(c.source) + '</span>'
-                            +     badges
+                            +     '<strong style="font-size:14px;color:var(--grey-900);">' + ragEsc(c.title || c.source) + '</strong>'
                             +   '</div>'
-                            +   '<span class="pill pill-neutral num" style="font-size:11.5px;">BM25: ' + c.bm25_score + ' · ' + c.chars + ' ký tự</span>'
+                            +   '<span class="mono f-hint">' + ragEsc(c.source) + '</span>'
                             + '</div>'
                             + '<pre class="rag-chunk-content">' + ragEsc(c.content) + '</pre>'
                             + '</div>';
@@ -934,11 +932,26 @@
                     qnaCard.hidden = true;
                 }
 
-                // Render Runner-Ups
+                // Render Dev X-Ray inside collapsed <details>
+                var xrHtml = '';
+                xrHtml += '<div class="rag-xray-cell full"><span class="rag-xray-label">Câu truy vấn gửi BM25</span><div class="rag-xray-val">' + ragEsc(xr.retrieval_query || '') + '</div></div>';
+                if (xr.focused_clause) {
+                    xrHtml += '<div class="rag-xray-cell full"><span class="rag-xray-label">Câu trọng tâm tách từ tin dài</span><div class="rag-xray-val">' + ragEsc(xr.focused_clause) + '</div></div>';
+                }
+                var renderPills = function (arr, cls, emptyText) {
+                    if (!arr || !arr.length) return '<span class="f-hint">' + emptyText + '</span>';
+                    return '<div class="rag-pill-row">' + arr.map(function (t) {
+                        return '<span class="pill ' + cls + ' mono" style="font-size:11.5px;">' + ragEsc(t) + '</span>';
+                    }).join('') + '</div>';
+                };
+                xrHtml += '<div class="rag-xray-cell"><span class="rag-xray-label">Mã SKU &amp; Title Owner</span>' + renderPills((xr.matched_skus || []).concat(xr.title_owners || []), 'pill-cf', 'Không có') + '</div>';
+                xrHtml += '<div class="rag-xray-cell"><span class="rag-xray-label">Từ khóa hiếm (IDF)</span>' + renderPills(xr.rare_terms, 'pill-neutral', 'Không có') + '</div>';
+                document.getElementById('rag-xray-details').innerHTML = xrHtml;
+
+                // Render Runner-Ups inside collapsed <details>
                 var ruCard = document.getElementById('rag-runnerup-card');
                 var ruTbody = document.getElementById('rag-runnerup-tbody');
                 if (runners.length) {
-                    document.getElementById('rag-runnerup-hint').textContent = runners.length + ' ứng viên tiếp theo · bấm để mở';
                     ruTbody.innerHTML = runners.map(function (r) {
                         return '<tr>'
                             + '<td><strong style="display:block;font-size:13px;color:var(--grey-900);">' + ragEsc(r.title) + '</strong><span class="mono f-hint">' + ragEsc(r.source) + '</span></td>'
@@ -993,12 +1006,11 @@
                 var d = res.data;
                 var lat = d.latency_ms || {};
                 document.getElementById('rag-b-rate').textContent = d.pass_rate_pct + '%';
-                document.getElementById('rag-b-counts').textContent = d.passed + ' / ' + d.total_cases + ' case đạt';
+                document.getElementById('rag-b-counts').textContent = d.passed + ' / ' + d.total_cases + ' câu đạt';
                 document.getElementById('rag-b-p50').textContent = lat.p50 + ' ms';
-                document.getElementById('rag-b-p95').textContent = lat.p95 + ' ms';
-                document.getElementById('rag-b-total').textContent = 'Tổng ' + lat.total + ' ms (' + d.total_cases + ' case)';
-                document.getElementById('rag-b-kb').textContent = d.kb_chunks + ' chunks';
-                document.getElementById('rag-b-base').textContent = '~' + Number(d.kb_est_tokens || 0).toLocaleString('vi-VN') + ' tok · Ngẫu nhiên ' + d.random_baseline_pct + '%';
+                document.getElementById('rag-b-p95').textContent = 'p95: ' + lat.p95 + ' ms';
+                document.getElementById('rag-b-kb').textContent = d.kb_chunks + ' file';
+                document.getElementById('rag-b-base').textContent = 'Tổng ' + lat.total + ' ms (' + d.total_cases + ' câu)';
 
                 var catTbody = document.getElementById('rag-b-cat-tbody');
                 catTbody.innerHTML = (d.categories || []).map(function (c) {

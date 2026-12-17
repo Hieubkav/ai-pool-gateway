@@ -507,8 +507,9 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
             ->get('/admin?tab=rag')
             ->assertOk();
         $page->assertSee('Test RAG PHP');
-        $page->assertSee('Stress Benchmark 50 chunks');
-        $page->assertSee(SatekCloudRagService::RAG_INDEX_CACHE_VERSION);
+        $page->assertSee('1. Kho kiến thức');
+        $page->assertSee('2. Câu hỏi khách hàng');
+        $page->assertSee('Đo tốc độ 50 file');
 
         // 2. POST /admin/rag/test with custom multi-file KB: long noisy rant + focused clause extraction
         $customKb = "<knowledge_base>\n"
