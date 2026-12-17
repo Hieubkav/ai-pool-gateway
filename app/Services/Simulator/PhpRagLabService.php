@@ -3,8 +3,11 @@
 namespace App\Services\Simulator;
 
 use App\Models\SimulatorProfile;
+use App\Services\Satek\FastPathRefusalBuilder;
 use App\Services\Satek\SatekChatGuardService;
 use App\Services\Satek\SatekCloudRagService;
+use App\Services\Satek\SatekFastRouterService;
+use App\Services\Satek\SecurityGuardrailPatterns;
 
 /**
  * Admin-only Pure PHP RAG Lab & Stress Benchmark service (0đ · zero external API calls).
@@ -14,6 +17,9 @@ class PhpRagLabService
     public function __construct(
         private readonly SatekChatGuardService $guard,
         private readonly SatekCloudRagService $rag,
+        private readonly SatekFastRouterService $fastRouter,
+        private readonly SecurityGuardrailPatterns $security,
+        private readonly FastPathRefusalBuilder $refusals,
     ) {}
 
     public function buildProfileSystemPrompt(SimulatorProfile $profile): string
@@ -67,7 +73,9 @@ class PhpRagLabService
     }
 
     /**
-     * Run a single interactive Pure PHP RAG X-Ray test (0 external APIs).
+     * Run a single interactive Pure PHP RAG + Real F1/F2/Scope Routing test (0 external APIs).
+     * Truthfully shows whether real production stops at F1/F2 (0 files sent), routes Out-of-Scope Lite
+     * (0 files, catalog only -> AI Nhẹ), or routes In-Scope (sends top chunks + Q&A -> AI Chính).
      *
      * @param  list<array{role: string, content: string}>  $history
      * @return array<string, mixed>
@@ -79,6 +87,7 @@ class PhpRagLabService
         int $maxChunks = 3,
         int $maxQna = 2,
     ): array {
+        $trimmedQuestion = trim($question);
         $messages = [['role' => 'system', 'content' => $systemPrompt]];
         foreach ($history as $turn) {
             $role = ($turn['role'] ?? '') === 'assistant' ? 'assistant' : 'user';
@@ -87,17 +96,330 @@ class PhpRagLabService
                 $messages[] = ['role' => $role, 'content' => $content];
             }
         }
-        $messages[] = ['role' => 'user', 'content' => trim($question)];
+        $messages[] = ['role' => 'user', 'content' => $trimmedQuestion];
 
         $payload = ['model' => 'default', 'messages' => $messages];
 
-        return $this->withPurePhpRagConfig(function () use ($payload, $maxChunks, $maxQna): array {
+        return $this->withPurePhpRagConfig(function () use ($payload, $trimmedQuestion, $maxChunks, $maxQna, $systemPrompt): array {
+            $t0 = microtime(true);
             $ctx = $this->guard->analyze($payload);
+            $index = $this->rag->getCorpusIndex($ctx, $systemPrompt);
+            $catalog = (string) ($index['catalog'] ?? '');
+            $lang = (string) ($ctx['language'] ?? 'vi');
+            $parsed = is_array($ctx['parsed'] ?? null) ? $ctx['parsed'] : [];
+            $register = (string) ($parsed['pronoun_register'] ?? 'warm');
+            $maxCharsLimit = (int) config('cloudflare.max_user_message_chars', 1500);
+
+            // 1. Real F1 Security / Length / Spam gate (0ms · 0 files sent)
+            $secHit = $this->security->matchCategory($trimmedQuestion);
+            $lenOrSpam = $this->security->matchLengthOrGarbageType($trimmedQuestion, $maxCharsLimit);
+
+            if ($secHit !== null || $lenOrSpam !== null) {
+                $isGarbage = ($lenOrSpam['type'] ?? null) === 'garbage_spam';
+                $refusalReason = $secHit !== null ? 'security' : ($isGarbage ? 'garbage_spam' : 'too_long');
+                $refusalBody = $this->refusals->build($ctx, $payload, null, $refusalReason);
+                $botReply = $this->extractReplyTextFromFastBody($refusalBody);
+                $reason = $secHit !== null
+                    ? 'Trùng quy tắc bảo vệ F1 ('.$secHit['label'].')'
+                    : (string) ($lenOrSpam['reason'] ?? ('Tin nhắn vượt quá '.$maxCharsLimit.' ký tự'));
+
+                return $this->buildShortCircuitResult(
+                    status: 'blocked',
+                    stage: 'F1 · Chặn an ninh / Spam',
+                    title: 'Chặn ngay tại F1 — KHÔNG gửi file nào cho AI',
+                    subtitle: $reason.' · Trả lời mẫu tức thì 0đ.',
+                    llmTarget: 'Không gọi AI (0đ)',
+                    botReply: $botReply,
+                    question: $trimmedQuestion,
+                    index: $index,
+                    systemPrompt: $systemPrompt,
+                    elapsedMs: round((microtime(true) - $t0) * 1000, 2),
+                );
+            }
+
+            // 2. Real F2 Deterministic Fast-Path (Greetings, Thanks, Handoff, Lead-only -> 0ms · 0 files sent)
+            $fastHit = $this->fastRouter->evaluateDeterministic($payload, $ctx);
+            if ($fastHit !== null) {
+                $routeKey = (string) ($fastHit['route_key'] ?? 'router:fast');
+                $botReply = $this->extractReplyTextFromFastBody($fastHit['body'] ?? null);
+                $routeLabel = match ($routeKey) {
+                    'router:greeting' => 'Chào hỏi thuần (F2 · 0đ)',
+                    'router:thanks' => 'Cảm ơn / Tạm biệt (F2 · 0đ)',
+                    'router:handoff' => 'Yêu cầu gặp nhân viên (F2 · 0đ)',
+                    'router:lead_only' => 'Khách chỉ để lại tên / SĐT (F2 · 0đ)',
+                    default => 'Trả lời nhanh không cần AI ('.$routeKey.')',
+                };
+
+                return $this->buildShortCircuitResult(
+                    status: 'fast_path',
+                    stage: 'F2 · Trả nhanh 0đ',
+                    title: 'Trả lời ngay tại F2 — KHÔNG gửi file nào cho LLM chính',
+                    subtitle: $routeLabel.' · Phản hồi trực tiếp không tốn token.',
+                    llmTarget: 'Không gọi AI (0đ)',
+                    botReply: $botReply,
+                    question: $trimmedQuestion,
+                    index: $index,
+                    systemPrompt: $systemPrompt,
+                    elapsedMs: round((microtime(true) - $t0) * 1000, 2),
+                    routeKey: $routeKey,
+                );
+            }
+
+            // 3. Run Real Pure PHP RAG Inspection
             $result = $this->rag->inspectPurePhpRetrieval($payload, $ctx, $maxChunks, $maxQna);
             $result['ok'] = true;
 
+            // 4. Determine True Topic Scope (In-Scope -> AI Chính + Top Chunks vs. Out-of-Scope -> AI Nhẹ Lite, 0 files)
+            $xr = is_array($result['query_xray'] ?? null) ? $result['query_xray'] : [];
+            $picked = is_array($result['picked_chunks'] ?? null) ? $result['picked_chunks'] : [];
+            $topBm25 = $picked !== [] ? (float) ($picked[0]['bm25_score'] ?? 0.0) : 0.0;
+            $oovRatio = (float) ($xr['oov_ratio'] ?? 1.0);
+            $hasSubstantialOverlap = $this->rag->hasExactScopeEntityMatch($trimmedQuestion, $index, 0.0);
+            $hasBusinessCue = $this->hasGeneralBusinessQueryCue($trimmedQuestion);
+            $isFollowUp = ! empty($xr['is_contextual_followup']);
+
+            $isInScope = $hasSubstantialOverlap
+                || ! empty($xr['matched_skus'])
+                || $isFollowUp
+                || $hasBusinessCue
+                || ($oovRatio <= 0.35 && $topBm25 >= 6.0);
+
+            // Humanize every picked chunk & runner-up (strip raw UUID prefixes & duplicate first-line headers)
+            $result['picked_chunks'] = array_map(
+                fn (array $row): array => $this->humanizeChunkRow($row, $trimmedQuestion),
+                $picked
+            );
+            $result['runner_up_chunks'] = array_map(
+                fn (array $row): array => $this->humanizeRunnerUpRow($row),
+                is_array($result['runner_up_chunks'] ?? null) ? $result['runner_up_chunks'] : []
+            );
+
+            $kb = is_array($result['kb_stats'] ?? null) ? $result['kb_stats'] : [];
+            $qnaCount = count(is_array($result['picked_qna'] ?? null) ? $result['picked_qna'] : []);
+
+            if (! $isInScope) {
+                $result['routing'] = [
+                    'status' => 'out_of_scope',
+                    'stage' => 'F5b → F6b · Ngoài chủ đề (Lite)',
+                    'sends_files_to_llm' => false,
+                    'llm_target' => 'AI Nhẹ (GPT-6 Luna none / 20B Lite)',
+                    'title' => 'Ngoài chủ đề — KHÔNG gửi file nào cho LLM chính',
+                    'subtitle' => 'Câu hỏi không khớp tài liệu doanh nghiệp. Hệ thống chỉ gửi mục lục ngắn cho AI Nhẹ trả lời nhanh rồi gợi nhắc về dịch vụ của shop.',
+                    'bot_reply' => null,
+                    'catalog_preview' => $catalog,
+                ];
+                // Keep fallback chunks only in dev drawer so main view never misleads the user
+                $result['fallback_chunks_hidden'] = $result['picked_chunks'];
+                $result['picked_chunks'] = [];
+                $result['picked_qna'] = [];
+            } else {
+                $pickedCount = count($result['picked_chunks']);
+                $result['routing'] = [
+                    'status' => 'in_scope',
+                    'stage' => 'F5 → F6a · Trong chủ đề',
+                    'sends_files_to_llm' => true,
+                    'llm_target' => 'AI Chính (GPT-6 Luna low / 120B)',
+                    'title' => 'Trong chủ đề — Gửi '.$pickedCount.' đoạn tài liệu'.($qnaCount > 0 ? ' + '.$qnaCount.' Q&A' : '').' cho AI Chính',
+                    'subtitle' => 'Tốc độ '.$result['latency_ms'].' ms · Cắt giảm '.($kb['saved_pct'] ?? 0).'% kho rác ('
+                        .number_format((int) ($kb['original_tokens'] ?? 0), 0, ',', '.').' → '
+                        .number_format((int) ($kb['compressed_tokens'] ?? 0), 0, ',', '.').' token)',
+                    'bot_reply' => null,
+                    'catalog_preview' => null,
+                ];
+            }
+
             return $result;
         });
+    }
+
+    /**
+     * @param  array<string, mixed>  $index
+     * @return array<string, mixed>
+     */
+    private function buildShortCircuitResult(
+        string $status,
+        string $stage,
+        string $title,
+        string $subtitle,
+        string $llmTarget,
+        string $botReply,
+        string $question,
+        array $index,
+        string $systemPrompt,
+        float $elapsedMs,
+        ?string $routeKey = null,
+    ): array {
+        $chunks = is_array($index['chunks'] ?? null) ? $index['chunks'] : [];
+        $qnaItems = is_array($index['qna_items'] ?? null) ? $index['qna_items'] : [];
+        $uniqueFiles = array_values(array_unique(array_map(static fn (array $c): string => (string) ($c['source'] ?? ''), $chunks)));
+        $origTokens = (int) round(mb_strlen($systemPrompt, 'UTF-8') / 3.3);
+
+        return [
+            'ok' => true,
+            'mode' => $status,
+            'index_version' => SatekCloudRagService::RAG_INDEX_CACHE_VERSION,
+            'latency_ms' => $elapsedMs,
+            'index_ms' => $elapsedMs,
+            'rank_ms' => 0.0,
+            'routing' => [
+                'status' => $status,
+                'stage' => $stage,
+                'sends_files_to_llm' => false,
+                'llm_target' => $llmTarget,
+                'title' => $title,
+                'subtitle' => $subtitle,
+                'bot_reply' => $botReply,
+                'route_key' => $routeKey,
+                'catalog_preview' => null,
+            ],
+            'kb_stats' => [
+                'total_files' => count($uniqueFiles),
+                'total_chunks' => count($chunks),
+                'total_qna' => count($qnaItems),
+                'vocab_size' => count(is_array($index['vocab'] ?? null) ? $index['vocab'] : []),
+                'original_tokens' => $origTokens,
+                'compressed_tokens' => 0,
+                'saved_pct' => 100,
+            ],
+            'query_xray' => [
+                'original_query' => $question,
+                'focused_clause' => '',
+                'retrieval_query' => $question,
+                'is_contextual_followup' => false,
+                'sub_queries' => [],
+                'matched_skus' => [],
+                'title_owners' => [],
+                'rare_terms' => [],
+                'oov_ratio' => 0.0,
+            ],
+            'picked_chunks' => [],
+            'runner_up_chunks' => [],
+            'picked_qna' => [],
+        ];
+    }
+
+    private function extractReplyTextFromFastBody(mixed $body): string
+    {
+        if (! is_array($body)) {
+            return '';
+        }
+        $content = (string) ($body['choices'][0]['message']['content'] ?? '');
+        $trimmed = trim($content);
+        if (str_starts_with($trimmed, '{')) {
+            $decoded = json_decode($trimmed, true);
+            if (is_array($decoded) && is_string($decoded['reply'] ?? null)) {
+                return trim($decoded['reply']);
+            }
+        }
+
+        return $trimmed;
+    }
+
+    private function hasGeneralBusinessQueryCue(string $query): bool
+    {
+        return preg_match(
+            '/(?:bảng\s*giá|bang\s*gia|bao\s*nhiêu\s*tiền|bao\s*nhieu\s*tien|giá\s*(?:sao|thế\s*nào|bao\s*nhiêu)|gia\s*(?:sao|the\s*nao|bao\s*nhieu)|dịch\s*vụ|dich\s*vu|sản\s*phẩm|san\s*pham|gói\s*nào|goi\s*nao|khuyến\s*mãi|khuyen\s*mai|ưu\s*đãi|uu\s*dai|bảo\s*hành|bao\s*hanh|đổi\s*trả|doi\s*tra|hoàn\s*tiền|hoan\s*tien|thanh\s*toán|thanh\s*toan|hóa\s*đơn|hoa\s*don|vận\s*chuyển|van\s*chuyen|giao\s*hàng|giao\s*hang|liên\s*hệ|lien\s*he|hotline|địa\s*chỉ|dia\s*chi|bên\s*(?:bạn|mình|shop)\s*(?:có|bán|làm)|ben\s*(?:ban|minh|shop)\s*(?:co|ban|lam)|what\s+(?:services|products|plans)|pricing|price|contact|warranty|refund)/ui',
+            $query
+        ) === 1;
+    }
+
+    /**
+     * Strip ugly UUID prefixes & duplicate bracketed header lines so business users see crisp Vietnamese titles.
+     *
+     * @param  array<string, mixed>  $row
+     * @return array<string, mixed>
+     */
+    private function humanizeChunkRow(array $row, string $question): array
+    {
+        $rawTitle = trim((string) ($row['title'] ?? ''));
+        $source = trim((string) ($row['source'] ?? ''));
+        $content = trim((string) ($row['content'] ?? ''));
+
+        $displayTitle = $this->cleanHumanTitle($rawTitle, $source, $content);
+        $cleanContent = $this->stripLeadingDuplicateHeading($content, $displayTitle);
+
+        // Plain Vietnamese match label instead of cryptic internal badge strings
+        $badges = is_array($row['badges'] ?? null) ? $row['badges'] : [];
+        $rank = (int) ($row['rank'] ?? 1);
+        $matchLabel = 'Liên quan';
+        $matchTone = 'neutral';
+        foreach ($badges as $b) {
+            if (str_starts_with((string) $b, 'SKU:') || str_starts_with((string) $b, 'Title:')) {
+                $matchLabel = 'Khớp trực tiếp';
+                $matchTone = 'ok';
+                break;
+            }
+        }
+        if ($matchTone !== 'ok') {
+            if ($rank === 1 && (float) ($row['bm25_score'] ?? 0) >= 6.0) {
+                $matchLabel = 'Khớp cao nhất';
+                $matchTone = 'ok';
+            } elseif ($rank >= 3) {
+                $matchLabel = 'Bổ sung ngữ cảnh';
+                $matchTone = 'muted';
+            }
+        }
+
+        $row['display_title'] = $displayTitle;
+        $row['clean_content'] = $cleanContent;
+        $row['match_label'] = $matchLabel;
+        $row['match_tone'] = $matchTone;
+
+        return $row;
+    }
+
+    /**
+     * @param  array<string, mixed>  $row
+     * @return array<string, mixed>
+     */
+    private function humanizeRunnerUpRow(array $row): array
+    {
+        $row['display_title'] = $this->cleanHumanTitle(
+            trim((string) ($row['title'] ?? '')),
+            trim((string) ($row['source'] ?? '')),
+            trim((string) ($row['preview'] ?? ''))
+        );
+
+        return $row;
+    }
+
+    private function cleanHumanTitle(string $rawTitle, string $source, string $content): string
+    {
+        // Strip leading generated UUID file prefix: "file 1796288330 27b580d2 779b 4449 99b0 7450ff11cacb - "
+        $t = (string) preg_replace('/^file[\s\-_]+\d+[\s\-_]+[a-f0-9\s\-_]{6,}(?:\s*-\s*)?/i', '', $rawTitle);
+        $t = trim($t, " \t\n\r\0\x0B[]-#");
+
+        // If title was purely a UUID filename with no heading, inspect first line of content
+        if ($t === '' || preg_match('/^[a-f0-9\s\-_]{10,}$/i', $t) === 1) {
+            $firstLine = trim(strtok($content, "\r\n") ?: '');
+            if ($firstLine !== '' && mb_strlen($firstLine, 'UTF-8') <= 110) {
+                $t = trim($firstLine, " \t\n\r\0\x0B[]-#*");
+            }
+        }
+
+        if ($t === '') {
+            $t = preg_replace('/\.[a-z0-9]{1,5}$/i', '', $source) ?: $source;
+        }
+
+        return $t;
+    }
+
+    private function stripLeadingDuplicateHeading(string $content, string $displayTitle): string
+    {
+        $lines = preg_split('/\r?\n/', $content) ?: [];
+        if (count($lines) < 2) {
+            return $content;
+        }
+
+        $firstClean = trim((string) $lines[0], " \t[]#*:-");
+        $titleClean = trim($displayTitle, " \t[]#*:-");
+        if ($firstClean !== '' && mb_strtolower($firstClean, 'UTF-8') === mb_strtolower($titleClean, 'UTF-8')) {
+            array_shift($lines);
+
+            return trim(implode("\n", $lines));
+        }
+
+        return $content;
     }
 
     /**

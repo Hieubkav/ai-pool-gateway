@@ -827,6 +827,36 @@
                 .replace(/"/g, '&quot;');
         }
 
+        function ragHighlightText(text, query) {
+            var escaped = ragEsc(text);
+            var q = String(query || '').trim();
+            if (!q) return escaped;
+            var stop = { cho:1, hoi:1, minh:1, ben:1, ban:1, shop:1, nao:1, sao:1, the:1, nay:1, kia:1, bao:1, nhieu:1, co:1, khong:1, la:1, cua:1, va:1, voi:1, cac:1, goi:1, loai:1, mot:1, hay:1, duoc:1, toi:1, em:1, anh:1, chi:1 };
+            var words = q.split(/[\s,.;:?!()\/\\\-]+/).filter(function (w) {
+                var low = w.toLowerCase();
+                return w.length >= 2 && !stop[low];
+            });
+            if (!words.length) return escaped;
+            // Deduplicate & sort longest first so multi-char matches wrap cleanly
+            var uniq = Array.from(new Set(words)).sort(function (a, b) { return b.length - a.length; }).slice(0, 8);
+            var pattern = uniq.map(function (w) { return w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }).join('|');
+            try {
+                var re = new RegExp('(' + pattern + ')', 'gi');
+                return escaped.replace(re, '<mark class="rag-hl">$1</mark>');
+            } catch (e) {
+                return escaped;
+            }
+        }
+
+        function ragToggleDocBody(btn) {
+            var card = btn.closest('.rag-doc-card');
+            if (!card) return;
+            var body = card.querySelector('.rag-doc-body');
+            if (!body) return;
+            var clamped = body.classList.toggle('is-clamped');
+            btn.textContent = clamped ? 'Xem đầy đủ ▾' : 'Thu gọn ▴';
+        }
+
         function runRagLabTest() {
             var qEl = document.getElementById('rag-question-input');
             var btn = document.getElementById('rag-test-btn');
@@ -836,15 +866,13 @@
 
             var question = (qEl.value || '').trim();
             if (!question) {
-                if (errBox) { errBox.textContent = 'Vui lòng nhập câu hỏi cần kiểm thử.'; errBox.hidden = false; }
+                if (errBox) { errBox.textContent = 'Vui lòng nhập câu hỏi cần kiểm tra.'; errBox.hidden = false; }
                 return;
             }
             if (errBox) { errBox.hidden = true; errBox.textContent = ''; }
 
             var profSel = document.getElementById('rag-profile-select');
             var customKbEl = document.getElementById('rag-custom-kb');
-            var maxChunksEl = document.getElementById('rag-max-chunks');
-            var maxQnaEl = document.getElementById('rag-max-qna');
 
             btn.disabled = true;
             var prevTxt = btn.textContent;
@@ -861,8 +889,8 @@
                     profile_id: profSel && profSel.value ? Number(profSel.value) : null,
                     custom_kb: customKbEl ? customKbEl.value : '',
                     question: question,
-                    max_chunks: maxChunksEl ? Number(maxChunksEl.value) : 3,
-                    max_qna: maxQnaEl ? Number(maxQnaEl.value) : 2,
+                    max_chunks: 3,
+                    max_qna: 2,
                     history: ragCollectHistory()
                 })
             })
@@ -870,73 +898,123 @@
             .then(function (res) {
                 if (!res.ok || !res.data || !res.data.ok) {
                     if (errBox) {
-                        errBox.textContent = (res.data && res.data.message) ? res.data.message : 'Không thể chạy PHP RAG lúc này.';
+                        errBox.textContent = (res.data && res.data.message) ? res.data.message : 'Không thể chạy kiểm tra lúc này.';
                         errBox.hidden = false;
                     }
                     return;
                 }
 
                 var d = res.data;
-                var kb = d.kb_stats || {};
+                var rt = d.routing || {};
                 var xr = d.query_xray || {};
                 var picked = Array.isArray(d.picked_chunks) ? d.picked_chunks : [];
                 var runners = Array.isArray(d.runner_up_chunks) ? d.runner_up_chunks : [];
                 var qnas = Array.isArray(d.picked_qna) ? d.picked_qna : [];
+                var status = rt.status || 'in_scope';
 
                 ragLastTestedQuestion = question;
-                ragLastTopSnippet = picked.length ? String(picked[0].content || '').slice(0, 140) : '';
+                ragLastTopSnippet = picked.length ? String(picked[0].clean_content || picked[0].content || '').slice(0, 140) : '';
 
+                // 1. Verdict Banner (real F1 / F2 / Out-of-Scope Lite / In-Scope)
+                var banner = document.getElementById('rag-verdict-banner');
+                var pill = document.getElementById('rag-verdict-pill');
                 var headlineEl = document.getElementById('rag-summary-headline');
-                if (headlineEl) {
-                    headlineEl.textContent = 'Tìm thấy ' + picked.length + ' đoạn kiến thức phù hợp' + (qnas.length ? (' + ' + qnas.length + ' Q&A') : '');
-                }
                 var subEl = document.getElementById('rag-summary-sub');
-                if (subEl) {
-                    subEl.textContent = d.latency_ms + ' ms · Nén kho '
-                        + Number(kb.original_tokens || 0).toLocaleString('vi-VN') + ' → '
-                        + Number(kb.compressed_tokens || 0).toLocaleString('vi-VN') + ' token (-' + (kb.saved_pct || 0) + '%)'
-                        + ' · Quét ' + (kb.total_chunks || 0) + ' đoạn (' + (d.source_label || '') + ')';
-                }
+                var llmEl = document.getElementById('rag-verdict-llm');
+                var followBtn = document.getElementById('rag-followup-btn');
 
-                // Render Picked Chunks (clean & readable)
-                var pickedEl = document.getElementById('rag-picked-list');
-                if (!picked.length) {
-                    pickedEl.innerHTML = '<div class="empty" style="padding:28px;"><h3>Chưa có dữ liệu kiến thức</h3><p>Hồ sơ đang chọn chưa có tệp kiến thức nào được bật.</p></div>';
+                var bannerCls = 'is-in-scope';
+                var pillCls = 'pill-cf';
+                if (status === 'fast_path') { bannerCls = 'is-fast'; pillCls = 'pill-ok'; }
+                else if (status === 'out_of_scope') { bannerCls = 'is-oos'; pillCls = 'pill-warn'; }
+                else if (status === 'blocked') { bannerCls = 'is-blocked'; pillCls = 'pill-err'; }
+
+                banner.className = 'card rag-verdict-banner ' + bannerCls;
+                pill.className = 'pill ' + pillCls;
+                pill.textContent = rt.stage || 'F5 → F6a';
+                headlineEl.textContent = rt.title || '';
+                subEl.textContent = (rt.subtitle || '') + (d.source_label ? (' · ' + d.source_label) : '');
+                llmEl.textContent = rt.llm_target || '';
+                if (followBtn) followBtn.hidden = (status !== 'in_scope');
+
+                // 2. Toggle 3 truthful result layouts
+                var scCard = document.getElementById('rag-shortcircuit-card');
+                var oosCard = document.getElementById('rag-oos-card');
+                var inScopeGrid = document.getElementById('rag-inscope-grid');
+                var devCard = document.getElementById('rag-dev-card');
+
+                scCard.hidden = true;
+                oosCard.hidden = true;
+                inScopeGrid.hidden = true;
+
+                if (status === 'fast_path' || status === 'blocked') {
+                    document.getElementById('rag-shortcircuit-reply').textContent = rt.bot_reply || '(Trả lời mẫu 0đ)';
+                    scCard.hidden = false;
+                    devCard.hidden = true;
+                } else if (status === 'out_of_scope') {
+                    document.getElementById('rag-oos-catalog').textContent = rt.catalog_preview || '(Kho chưa có mục lục)';
+                    oosCard.hidden = false;
+                    devCard.hidden = false;
                 } else {
-                    pickedEl.innerHTML = picked.map(function (c) {
-                        return '<div class="rag-chunk-item">'
-                            + '<div class="rag-chunk-head">'
-                            +   '<div class="rag-chunk-title-wrap">'
-                            +     '<span class="rag-rank-badge num">#' + c.rank + '</span>'
-                            +     '<strong style="font-size:14px;color:var(--grey-900);">' + ragEsc(c.title || c.source) + '</strong>'
-                            +   '</div>'
-                            +   '<span class="mono f-hint">' + ragEsc(c.source) + '</span>'
-                            + '</div>'
-                            + '<pre class="rag-chunk-content">' + ragEsc(c.content) + '</pre>'
-                            + '</div>';
-                    }).join('');
+                    inScopeGrid.hidden = false;
+                    devCard.hidden = false;
+                    document.getElementById('rag-docs-col-label').textContent = 'Tài liệu bot sẽ đọc (' + picked.length + ' đoạn)';
+                    document.getElementById('rag-qna-col-label').textContent = 'Hỏi – Đáp Q&A khớp (' + qnas.length + ' câu)';
+
+                    // Render Clean Humanized Document Cards (NO UUID, Sans-Serif, Highlighted, 3-line clamp + expand)
+                    var pickedEl = document.getElementById('rag-picked-list');
+                    if (!picked.length) {
+                        pickedEl.innerHTML = '<div class="card rag-doc-card"><strong class="rag-doc-title">Chưa có tài liệu</strong><div class="rag-doc-body">Hồ sơ đang chọn chưa bật tệp kiến thức nào.</div></div>';
+                    } else {
+                        pickedEl.innerHTML = picked.map(function (c) {
+                            var isTop = c.rank === 1;
+                            var badgeCls = c.match_tone === 'ok' ? 'pill-ok' : 'pill-neutral';
+                            var bodyText = c.clean_content || c.content || '';
+                            var isLong = bodyText.length > 220 || (bodyText.match(/\n/g) || []).length >= 3;
+                            return '<article class="card rag-doc-card' + (isTop ? ' is-top' : '') + '">'
+                                + '<div class="rag-doc-head">'
+                                +   '<div class="rag-doc-title-row">'
+                                +     '<span class="rag-rank-badge num' + (isTop ? '' : ' is-muted') + '">' + c.rank + '</span>'
+                                +     '<h3 class="rag-doc-title">' + ragHighlightText(c.display_title || c.title || c.source, question) + '</h3>'
+                                +   '</div>'
+                                +   '<span class="pill ' + badgeCls + '" style="font-size:11px;flex-shrink:0;">' + ragEsc(c.match_label || 'Liên quan') + '</span>'
+                                + '</div>'
+                                + '<div class="rag-doc-body' + (isLong ? ' is-clamped' : '') + '">' + ragHighlightText(bodyText, question) + '</div>'
+                                + '<div class="rag-doc-foot">'
+                                +   (isLong ? '<button type="button" class="rag-expand-btn" onclick="ragToggleDocBody(this)">Xem đầy đủ ▾</button>' : '<span></span>')
+                                +   '<span class="f-hint num">' + c.chars + ' ký tự</span>'
+                                + '</div>'
+                                + '</article>';
+                        }).join('');
+                    }
+
+                    // Render Matched Q&A Cards in Right Column
+                    var qnaList = document.getElementById('rag-qna-list');
+                    if (!qnas.length) {
+                        qnaList.innerHTML = '<div class="card rag-doc-card"><div class="rag-doc-body" style="color:var(--grey-500);">Không có câu Q&amp;A nào khớp trực tiếp — AI sẽ trả lời dựa trên các đoạn tài liệu bên trái.</div></div>';
+                    } else {
+                        qnaList.innerHTML = qnas.map(function (qa) {
+                            var ans = qa.answer || '';
+                            var isLongQ = ans.length > 210;
+                            return '<article class="card rag-doc-card">'
+                                + '<h3 class="rag-doc-title">' + ragHighlightText(qa.question || '', question) + '</h3>'
+                                + '<div class="rag-doc-body' + (isLongQ ? ' is-clamped' : '') + '">' + ragHighlightText(ans, question) + '</div>'
+                                + (isLongQ ? '<div class="rag-doc-foot"><button type="button" class="rag-expand-btn" onclick="ragToggleDocBody(this)">Xem đầy đủ ▾</button><span></span></div>' : '')
+                                + '</article>';
+                        }).join('');
+                    }
                 }
 
-                // Render Picked Q&A
-                var qnaCard = document.getElementById('rag-qna-card');
-                var qnaList = document.getElementById('rag-qna-list');
-                if (qnas.length) {
-                    qnaList.innerHTML = qnas.map(function (qa, i) {
-                        return '<div class="rag-chunk-item">'
-                            + '<strong style="font-size:13.5px;color:var(--grey-900);">Q' + (i + 1) + ': ' + ragEsc(qa.question) + '</strong>'
-                            + '<div style="font-size:13px;color:var(--grey-700);line-height:1.5;">' + ragEsc(qa.answer) + '</div>'
-                            + '</div>';
-                    }).join('');
-                    qnaCard.hidden = false;
-                } else {
-                    qnaCard.hidden = true;
-                }
-
-                // Render Dev X-Ray inside collapsed <details>
+                // 3. Render Dev X-Ray inside collapsed <details>
                 var xrHtml = '';
                 xrHtml += '<div class="rag-xray-cell full"><span class="rag-xray-label">Câu truy vấn gửi BM25</span><div class="rag-xray-val">' + ragEsc(xr.retrieval_query || '') + '</div></div>';
                 if (xr.focused_clause) {
                     xrHtml += '<div class="rag-xray-cell full"><span class="rag-xray-label">Câu trọng tâm tách từ tin dài</span><div class="rag-xray-val">' + ragEsc(xr.focused_clause) + '</div></div>';
+                }
+                if (picked.length) {
+                    xrHtml += '<div class="rag-xray-cell full"><span class="rag-xray-label">Tên file gốc &amp; điểm BM25 các đoạn đã chọn</span><div class="rag-xray-val mono" style="font-size:12px;">'
+                        + picked.map(function (c) { return '#' + c.rank + ' ' + ragEsc(c.source) + ' · BM25=' + c.bm25_score; }).join('<br>')
+                        + '</div></div>';
                 }
                 var renderPills = function (arr, cls, emptyText) {
                     if (!arr || !arr.length) return '<span class="f-hint">' + emptyText + '</span>';
@@ -954,7 +1032,7 @@
                 if (runners.length) {
                     ruTbody.innerHTML = runners.map(function (r) {
                         return '<tr>'
-                            + '<td><strong style="display:block;font-size:13px;color:var(--grey-900);">' + ragEsc(r.title) + '</strong><span class="mono f-hint">' + ragEsc(r.source) + '</span></td>'
+                            + '<td><strong style="display:block;font-size:13px;color:var(--grey-900);">' + ragEsc(r.display_title || r.title) + '</strong><span class="mono f-hint">' + ragEsc(r.source) + '</span></td>'
                             + '<td style="font-size:12.5px;color:var(--grey-700);">' + ragEsc(r.preview) + '…</td>'
                             + '<td class="num" style="text-align:right;font-weight:700;">' + r.bm25_score + '</td>'
                             + '</tr>';
@@ -967,7 +1045,7 @@
                 outBox.hidden = false;
             })
             .catch(function () {
-                if (errBox) { errBox.textContent = 'Lỗi kết nối khi gọi API kiểm thử PHP RAG.'; errBox.hidden = false; }
+                if (errBox) { errBox.textContent = 'Lỗi kết nối khi gọi API kiểm tra PHP RAG.'; errBox.hidden = false; }
             })
             .finally(function () {
                 btn.disabled = false;
