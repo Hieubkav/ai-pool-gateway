@@ -723,6 +723,7 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         ]);
 
         // Vietnamese paraphrase with oov=0 ("dịch vụ lưu trữ web") must NOT let lexical anchors or generic overview Q&A bury BGE-M3's #1 Hosting match
+        $capturedSystem = '';
         Http::fake([
             'https://api.cloudflare.com/client/v4/accounts/acc_test/ai/run/@cf/baai/bge-m3' => function (HttpClientRequest $req) {
                 $texts = (array) ($req->data()['text'] ?? []);
@@ -739,6 +740,31 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
                 }
 
                 return Http::response(['success' => true, 'result' => ['data' => $vecs]], 200);
+            },
+            'https://api.cloudflare.com/client/v4/accounts/acc_test/ai/v1/chat/completions' => function (HttpClientRequest $req) use (&$capturedSystem) {
+                $msgs = (array) ($req->data()['messages'] ?? []);
+                $capturedSystem = (string) ($msgs[0]['content'] ?? '');
+
+                return Http::response([
+                    'id' => 'chatcmpl-ssot-test',
+                    'object' => 'chat.completion',
+                    'created' => time(),
+                    'model' => '@cf/openai/gpt-oss-120b',
+                    'choices' => [[
+                        'index' => 0,
+                        'message' => [
+                            'role' => 'assistant',
+                            'content' => json_encode([
+                                'name' => null,
+                                'phone' => null,
+                                'summary' => 'Khách hỏi dịch vụ lưu trữ web Hosting.',
+                                'reply' => 'Gói Shared Hosting Business 1 có giá 69.000đ/tháng ạ.',
+                            ], JSON_UNESCAPED_UNICODE),
+                        ],
+                        'finish_reason' => 'stop',
+                    ]],
+                    'usage' => ['prompt_tokens' => 400, 'completion_tokens' => 40, 'total_tokens' => 440],
+                ], 200);
             },
         ]);
 
@@ -757,5 +783,74 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         $this->assertSame('hosting.txt', $hostRes['picked_chunks'][0]['source']);
         $this->assertStringContainsString('69.000đ', (string) $hostRes['routing']['direct_answer']);
         $this->assertStringNotContainsString('nhiều dịch vụ công nghệ tổng hợp', (string) $hostRes['routing']['direct_answer']);
+
+        // End-to-end SSOT check on the REAL F0-F8 /v1/chat/completions pipeline:
+        // 1) F5 compressPayload keeps hosting.txt AND reports bge-m3 embedding neurons
+        // 2) F4 fail-open (reranker disabled/exhausted) still passes SSOT has_kb_overlap & has_business_cue to F6!
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+        config([
+            'cloudflare.cloud_rag_min_tokens' => 50,
+            'cloudflare.cloud_rag_max_chunks' => 2,
+            'cloudflare.dense_rag_enabled' => true,
+            'cloudflare.reranker_enabled' => false,
+            'cloudflare.rag_reranker_enabled' => false,
+            'cloudflare.faq_cache_enabled' => false,
+        ]);
+
+        $filler = str_repeat('Hạ tầng máy chủ và hỗ trợ kỹ thuật doanh nghiệp ổn định 24/7. ', 12);
+        $realSys = "# VAI TRÒ VÀ ĐỊNH DANH\nBạn là: Chuyên viên tư vấn.\nCách xưng hô: Em / Anh-Chị.\n"
+            ."<qna_list>\n- Q: Công ty hiện đang cung cấp những dịch vụ nào?\n  A: Chúng tôi cung cấp nhiều dịch vụ công nghệ tổng hợp.\n</qna_list>\n"
+            ."<knowledge_base>\n"
+            ."<file name=\"vps.txt\"># Bảng giá VPS SSD\n- Lưu trữ dữ liệu tốc độ cao 300.000đ/tháng.\n{$filler}</file>\n"
+            ."<file name=\"website.txt\"># Thiết kế Website Trọn Gói\n- Thiết kế web doanh nghiệp 7.900.000đ.\n{$filler}</file>\n"
+            ."<file name=\"hosting.txt\"># Bảng giá Web Hosting NVMe\n- Shared Hosting Business 1: 69.000đ/tháng, cPanel NVMe.\n{$filler}</file>\n"
+            .'</knowledge_base>';
+
+        $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => [
+                'type' => 'json_schema',
+                'json_schema' => [
+                    'name' => 'chat_response',
+                    'strict' => true,
+                    'schema' => [
+                        'type' => 'object',
+                        'properties' => [
+                            'name' => ['type' => ['string', 'null']],
+                            'phone' => ['type' => ['string', 'null']],
+                            'summary' => ['type' => ['string', 'null']],
+                            'reply' => ['type' => 'string'],
+                        ],
+                        'required' => ['name', 'phone', 'summary', 'reply'],
+                        'additionalProperties' => false,
+                    ],
+                ],
+            ],
+            'messages' => [
+                ['role' => 'system', 'content' => $realSys],
+                ['role' => 'user', 'content' => 'dịch vụ lưu trữ web'],
+            ],
+        ])->assertOk();
+
+        $this->assertStringContainsString('Shared Hosting Business 1', $capturedSystem);
+        $this->assertStringContainsString('69.000đ', $capturedSystem);
+
+        $latestLog = \App\Models\CfRequestLog::query()->latest('id')->first();
+        $f5Step = collect($latestLog?->pipeline_trace['steps'] ?? [])->firstWhere('id', 'F5');
+        $this->assertNotNull($f5Step);
+        $this->assertGreaterThan(0.0, (float) ($f5Step['neurons'] ?? 0.0));
+
+        // Verify F4 fail-open still populates SSOT has_kb_overlap for single-file Rust KB when Reranker is disabled
+        $fastRouter = app(SatekFastRouterService::class);
+        $guard = app(SatekChatGuardService::class);
+        $rustPayload = [
+            'model' => 'default',
+            'messages' => [
+                ['role' => 'system', 'content' => "Vai trò: Trợ lý lập trình\n<knowledge_base><file name=\"a.txt\"># Cài đặt Rust\nDùng rustup và cargo.</file></knowledge_base>"],
+                ['role' => 'user', 'content' => 'Cách cài rust'],
+            ],
+        ];
+        $rustHints = $fastRouter->evaluate($rustPayload, $guard->analyze($rustPayload), runDeterministic: false);
+        $this->assertTrue($rustHints['has_kb_overlap']);
     }
 }

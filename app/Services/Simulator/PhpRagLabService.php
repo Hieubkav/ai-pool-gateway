@@ -223,9 +223,9 @@ class PhpRagLabService
             $topDenseSim = is_numeric($xr['top_dense_sim'] ?? null) ? (float) $xr['top_dense_sim'] : 0.0;
             $oovRatio = (float) ($xr['oov_ratio'] ?? 1.0);
             $hasSubstantialOverlap = $this->rag->hasExactScopeEntityMatch($trimmedQuestion, $index, 0.0);
-            $hasBusinessCue = $this->hasGeneralBusinessQueryCue($trimmedQuestion);
+            $hasBusinessCue = $this->fastRouter->hasClearBusinessInquiryCue($trimmedQuestion);
             $isFollowUp = ! empty($xr['is_contextual_followup']);
-            $hasStrongQnaMatch = $pickedQna !== [] && $this->hasStrongQnaOverlap($trimmedQuestion, $pickedQna[0]);
+            $hasStrongQnaMatch = $pickedQna !== [] && $this->rag->hasSpecificQnaOverlap($trimmedQuestion, $pickedQna[0]);
             $hasStrongDenseSemanticMatch = $useBgeM3 && $topDenseSim >= 0.56;
 
             $isInScope = $hasSubstantialOverlap
@@ -408,14 +408,6 @@ class PhpRagLabService
         return $trimmed;
     }
 
-    private function hasGeneralBusinessQueryCue(string $query): bool
-    {
-        return preg_match(
-            '/(?:bảng\s*giá|bang\s*gia|bao\s*nhiêu\s*tiền|bao\s*nhieu\s*tien|giá\s*(?:sao|thế\s*nào|bao\s*nhiêu)|gia\s*(?:sao|the\s*nao|bao\s*nhieu)|dịch\s*vụ|dich\s*vu|sản\s*phẩm|san\s*pham|gói\s*nào|goi\s*nao|khuyến\s*mãi|khuyen\s*mai|ưu\s*đãi|uu\s*dai|bảo\s*hành|bao\s*hanh|đổi\s*trả|doi\s*tra|hoàn\s*tiền|hoan\s*tien|thanh\s*toán|thanh\s*toan|hóa\s*đơn|hoa\s*don|vận\s*chuyển|van\s*chuyen|giao\s*hàng|giao\s*hang|liên\s*hệ|lien\s*he|hotline|địa\s*chỉ|dia\s*chi|bên\s*(?:bạn|mình|shop)\s*(?:có|bán|làm)|ben\s*(?:ban|minh|shop)\s*(?:co|ban|lam)|what\s+(?:services|products|plans)|pricing|price|contact|warranty|refund)/ui',
-            $query
-        ) === 1;
-    }
-
     /**
      * Strip ugly UUID prefixes & duplicate bracketed header lines so business users see crisp Vietnamese titles.
      *
@@ -535,9 +527,9 @@ class PhpRagLabService
         $topChunk = $pickedChunks[0] ?? null;
         $topQna = $pickedQna[0] ?? null;
 
-        // If Q&A #1 directly matches the user's topic tokens (accented OR accentless), show that ready-made Q&A answer first
+        // If Q&A #1 directly matches the user's specific domain tokens (SSOT), show that ready-made Q&A answer first
         if (is_array($topQna) && trim((string) ($topQna['answer'] ?? '')) !== '') {
-            if ($pickedChunks === [] || $this->hasStrongQnaOverlap($question, $topQna)) {
+            if ($pickedChunks === [] || $this->rag->hasSpecificQnaOverlap($question, $topQna)) {
                 return [
                     trim((string) $topQna['answer']),
                     'Trích từ Q&A khớp nhất · '.$engineLabel.' · '.$neuronLabel,
@@ -583,62 +575,6 @@ class PhpRagLabService
         }
 
         return '0 Neurons (BGE-M3 fallback PHP)';
-    }
-
-    /**
-     * Check whether the user's query genuinely overlaps the #1 selected Q&A item on specific domain tokens
-     * (ignores universal boilerplate words like "dịch vụ", "sản phẩm", "giá" so generic overview Q&As never override specific RAG docs).
-     *
-     * @param  array{question?: string, answer?: string}  $qna
-     */
-    private function hasStrongQnaOverlap(string $question, array $qna): bool
-    {
-        $helper = app(\App\Services\Nlp\VietnameseTextHelper::class);
-        $rawTokens = $helper->tokenize($question, true);
-        if ($rawTokens === []) {
-            return false;
-        }
-
-        $genericStop = array_flip([
-            'dich', 'vu', 'san', 'pham', 'bang', 'gia', 'chi', 'phi', 'thong', 'tin', 'tiet',
-            'chinh', 'sach', 'goi', 'loai', 'bao', 'nhieu', 'tien', 'sao', 'nao', 'cho', 'hoi',
-            'ben', 'minh', 'ban', 'shop', 'cong', 'ty', 'cua', 'cac', 'nhung', 'the', 'khong',
-            'service', 'services', 'product', 'products', 'price', 'pricing', 'cost', 'about', 'what', 'how',
-        ]);
-        $specificTokens = array_values(array_filter(
-            $rawTokens,
-            static fn (string $t): bool => strlen($t) >= 3 && ! isset($genericStop[$t])
-        ));
-
-        $qnaQuestionSet = array_flip($helper->tokenize((string) ($qna['question'] ?? ''), false));
-        $qnaFullSet = array_flip($helper->tokenize(((string) ($qna['question'] ?? '')).' '.((string) ($qna['answer'] ?? '')), false));
-
-        if ($specificTokens === []) {
-            // Broad overview query like "dịch vụ bên bạn có gì?" -> allow overview Q&A match
-            $hits = 0;
-            foreach ($rawTokens as $tok) {
-                if (strlen($tok) >= 3 && isset($qnaQuestionSet[$tok])) {
-                    $hits++;
-                }
-            }
-
-            return $hits >= min(2, count($rawTokens));
-        }
-
-        $qHits = 0;
-        $fullHits = 0;
-        foreach ($specificTokens as $tok) {
-            if (isset($qnaQuestionSet[$tok])) {
-                $qHits++;
-            }
-            if (isset($qnaFullSet[$tok])) {
-                $fullHits++;
-            }
-        }
-
-        $needed = count($specificTokens) === 1 ? 1 : 2;
-
-        return $qHits >= $needed || ($qHits >= 1 && $fullHits >= $needed);
     }
 
     /**

@@ -51,6 +51,9 @@ class SatekFastRouterService
         $kbEntities = $this->cloudRag->extractHighIdfEntities($latest, $ctx, $corpusIndex);
         $hasKbOverlap = $kbEntities !== [] || $this->hasKbVocabularyOverlapFromIndex($latest, $corpusIndex);
         $hasClearBusinessCue = $this->hasClearBusinessInquiryCue($latest);
+        // Always populate SSOT scope signals before any early return so F6 still sees exact KB/business cues if Reranker fails open
+        $pass['has_kb_overlap'] = $this->cloudRag->hasExactScopeEntityMatch($latest, $corpusIndex, 0.0);
+        $pass['has_business_cue'] = $hasClearBusinessCue;
         $hasComplexClause = $this->hasComplexOrCorrectionClause($latest);
 
         return $this->tryDeterministicFastPath(
@@ -121,6 +124,9 @@ class SatekFastRouterService
         $kbEntities = $this->cloudRag->extractHighIdfEntities($latest, $ctx, $corpusIndex);
         $hasKbOverlap = $kbEntities !== [] || $this->hasKbVocabularyOverlapFromIndex($latest, $corpusIndex);
         $hasClearBusinessCue = $this->hasClearBusinessInquiryCue($latest);
+        // Always populate SSOT scope signals before any early return so F6 still sees exact KB/business cues if Reranker fails open
+        $pass['has_kb_overlap'] = $this->cloudRag->hasExactScopeEntityMatch($latest, $corpusIndex, 0.0);
+        $pass['has_business_cue'] = $hasClearBusinessCue;
         $hasComplexClause = $this->hasComplexOrCorrectionClause($latest);
         $subQueries = $this->cloudRag->decomposeQuery($latest);
         $isMultiTopic = count($subQueries) >= 2;
@@ -787,7 +793,7 @@ class SatekFastRouterService
      * Universal 100% domain-agnostic business/catalog inquiry cues (zero industry hardcoding;
      * industry-specific terms are detected dynamically via `hasKbVocabularyOverlapFromIndex`).
      */
-    private function hasClearBusinessInquiryCue(string $text): bool
+    public function hasClearBusinessInquiryCue(string $text): bool
     {
         $low = mb_strtolower($text, 'UTF-8');
         $norm = $this->text->normalizeForSearch($text);

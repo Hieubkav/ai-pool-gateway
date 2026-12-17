@@ -154,7 +154,8 @@ class SatekCloudRagService
 
         $feWantsPromo = $this->feGuidanceMentionsPromo($ctx);
 
-        [$selectedChunks, $retrievalMode, $prunedFiles, $f5Neurons] = $this->selectTopChunksHybrid(
+        $this->embeddings->resetRunMetrics();
+        [$selectedChunks, $retrievalMode, $prunedFiles, $rerankNeurons] = $this->selectTopChunksHybrid(
             $query,
             $latestUserOnly !== '' ? $latestUserOnly : $query,
             $index,
@@ -163,6 +164,8 @@ class SatekCloudRagService
             $fileScoreHints,
             $feWantsPromo
         );
+        $embedNeurons = (float) ($this->embeddings->getRunMetrics()['neurons'] ?? 0.0);
+        $f5Neurons = $rerankNeurons + $embedNeurons;
 
         $newSystemPrompt = $systemPrompt;
 
@@ -1024,6 +1027,56 @@ class SatekCloudRagService
     }
 
     /**
+     * SSOT check: does a Q&A item genuinely overlap the user's query on specific domain tokens
+     * (ignoring universal boilerplate words like "dịch vụ", "sản phẩm", "giá")?
+     * Shared by both F5 `selectTopQna()` and Admin `?tab=rag` Lab so generic overview Q&As never override specific topics.
+     *
+     * @param  array{question?: string, answer?: string}  $qna
+     */
+    public function hasSpecificQnaOverlap(string $question, array $qna): bool
+    {
+        $rawTokens = $this->text->tokenize($question, true);
+        if ($rawTokens === []) {
+            return false;
+        }
+
+        $boilerplateSet = array_flip(self::GENERIC_BOILERPLATE_TOKENS);
+        $specificTokens = array_values(array_filter(
+            $rawTokens,
+            static fn (string $t): bool => strlen($t) >= 3 && ! isset($boilerplateSet[$t])
+        ));
+
+        $qnaQuestionSet = array_flip($this->text->tokenize((string) ($qna['question'] ?? ''), false));
+        $qnaFullSet = array_flip($this->text->tokenize(((string) ($qna['question'] ?? '')).' '.((string) ($qna['answer'] ?? '')), false));
+
+        if ($specificTokens === []) {
+            $hits = 0;
+            foreach ($rawTokens as $tok) {
+                if (strlen($tok) >= 3 && isset($qnaQuestionSet[$tok])) {
+                    $hits++;
+                }
+            }
+
+            return $hits >= min(2, count($rawTokens));
+        }
+
+        $qHits = 0;
+        $fullHits = 0;
+        foreach ($specificTokens as $tok) {
+            if (isset($qnaQuestionSet[$tok])) {
+                $qHits++;
+            }
+            if (isset($qnaFullSet[$tok])) {
+                $fullHits++;
+            }
+        }
+
+        $needed = count($specificTokens) === 1 ? 1 : 2;
+
+        return $qHits >= $needed || ($qHits >= 1 && $fullHits >= $needed);
+    }
+
+    /**
      * @param  list<array{question: string, answer: string}>  $qnaItems
      * @param  array<string, float>  $idf
      * @param  list<string>  $vocab
@@ -1056,6 +1109,12 @@ class SatekCloudRagService
             }
 
             $semanticScore = is_numeric($qnaScoreHints[$idx] ?? null) ? (float) $qnaScoreHints[$idx] : 0.0;
+
+            // Dampen generic overview Q&As when query has specific domain words that the Q&A misses (and Reranker disagrees)
+            if ($semanticScore < 0.45 && ! $this->hasSpecificQnaOverlap($query, $item)) {
+                $maxScore *= 0.25;
+            }
+
             $combined = $maxScore + ($semanticScore >= 0.45 ? ($semanticScore * 3.5) : 0.0);
 
             if ($combined > 0.4) {
