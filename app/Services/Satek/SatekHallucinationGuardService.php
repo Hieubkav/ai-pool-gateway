@@ -369,19 +369,6 @@ class SatekHallucinationGuardService
     }
 
     /**
-     * @return array<string, true>
-     */
-    public function extractPriceMap(string $text): array
-    {
-        $map = [];
-        foreach ($this->extractPriceEntries($text) as $entry) {
-            $map[$entry['key']] = true;
-        }
-
-        return $map;
-    }
-
-    /**
      * Extract and normalize all monetary figures from text across VND and USD formats.
      *
      * @return list<array{raw: string, currency: string, amount: int, key: string}>

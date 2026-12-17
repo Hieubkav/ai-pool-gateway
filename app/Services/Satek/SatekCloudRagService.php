@@ -34,12 +34,17 @@ class SatekCloudRagService
         'buy', 'rent', 'month', 'year', 'for', 'and', 'the', 'with',
     ];
 
+    private readonly RagPromptRenderer $renderer;
+
     public function __construct(
         private readonly SatekPromptParser $parser,
         private readonly VietnameseTextHelper $text,
         private readonly CloudflareEmbeddingService $embeddings,
         private readonly CloudflareRerankerService $reranker,
-    ) {}
+        ?RagPromptRenderer $renderer = null,
+    ) {
+        $this->renderer = $renderer ?? new RagPromptRenderer;
+    }
 
     /**
      * Compress oversized Satek `<knowledge_base>` and `<qna_list>` blocks via Enterprise Hybrid RAG
@@ -845,39 +850,7 @@ class SatekCloudRagService
         }
 
         // 3. Dense multilingual embedding (@cf/baai/bge-m3) ranking via RRF (runs only on pruned active chunks)
-        $mode = 'sparse';
-        $topDenseIdx = null;
-        if ($query !== '' && $this->embeddings->isEnabled()) {
-            $localToOrig = array_keys($activeChunks);
-            $activeChunkList = array_values($activeChunks);
-            $chunkVectors = $this->embeddings->embedChunksWithCache($activeChunkList);
-            if ($chunkVectors !== []) {
-                $queryVector = $this->embeddings->embedQuery($query);
-                if ($queryVector !== null) {
-                    $mode = 'hybrid';
-                    $denseRanked = [];
-                    foreach ($chunkVectors as $localIdx => $vec) {
-                        $origIdx = $localToOrig[$localIdx] ?? null;
-                        if ($origIdx === null) {
-                            continue;
-                        }
-                        $sim = $this->embeddings->cosineSimilarity($queryVector, $vec);
-                        if ($sim >= 0.30) {
-                            $denseRanked[] = ['idx' => $origIdx, 'sim' => $sim];
-                        }
-                    }
-                    usort($denseRanked, static fn (array $a, array $b): int => $b['sim'] <=> $a['sim']);
-                    $topDenseIdx = $denseRanked[0]['idx'] ?? null;
-
-                    // Cross-lingual queries (high OOV token ratio vs corpus) rely more strongly on multilingual dense semantics
-                    $denseWeight = $oovRatio >= 0.35 ? 1.90 : 1.35;
-                    foreach (array_slice($denseRanked, 0, 15) as $rank => $row) {
-                        $idx = $row['idx'];
-                        $rrfScores[$idx] = ($rrfScores[$idx] ?? 0.0) + ($denseWeight / (self::RRF_K + ($rank + 1)));
-                    }
-                }
-            }
-        }
+        [$mode, $topDenseIdx, $rrfScores] = $this->applyDenseEmbeddingFusion($query, $activeChunks, $oovRatio, $rrfScores);
 
         // Include file-level prior gently into RRF for active chunks
         if ($fileScoreHints !== []) {
@@ -919,37 +892,17 @@ class SatekCloudRagService
         $orderedIds = array_keys($rrfScores);
 
         // 3b. Cross-Encoder Chunk Rerank Fusion (@cf/baai/bge-reranker-base) when candidates exceed slot budget
-        if (
-            config('cloudflare.rag_reranker_enabled', true)
-            && $this->reranker->isEnabled()
-            && count($orderedIds) > $limit
-        ) {
-            $candBudget = max($limit + 2, (int) config('cloudflare.rag_reranker_candidates', 10));
-            $candIds = array_slice($orderedIds, 0, $candBudget);
-            $candTexts = [];
-            foreach ($candIds as $cIdx) {
-                $cTitle = $chunkCleanTitles[$cIdx] ?? $chunks[$cIdx]['title'];
-                $candTexts[] = "[{$cTitle}]\n{$chunks[$cIdx]['content']}";
-            }
-
-            // Use contextual query for short follow-ups ("Gói nào dị") so cross-encoder sees what the bot just discussed
-            $rerankQuery = ($isContextualFollowUp || $primaryUserQuery === '') ? $query : $primaryUserQuery;
-            $reranked = $this->reranker->rerank($rerankQuery, $candTexts, count($candIds));
-
-            if ($reranked['results'] !== []) {
-                $mode .= '+rerank';
-                foreach ($reranked['results'] as $rank => $row) {
-                    $cIdx = $candIds[$row['id']] ?? null;
-                    if ($cIdx === null) {
-                        continue;
-                    }
-                    $bonus = $row['score'] >= 0.70 ? 0.008 : 0.0;
-                    $rrfScores[$cIdx] = ($rrfScores[$cIdx] ?? 0.0) + (1.40 / (self::RRF_K + ($rank + 1))) + $bonus;
-                }
-                arsort($rrfScores);
-                $orderedIds = array_keys($rrfScores);
-            }
-        }
+        [$mode, $rrfScores, $orderedIds] = $this->applyCrossEncoderRerankFusion(
+            $query,
+            $primaryUserQuery,
+            $isContextualFollowUp,
+            $chunks,
+            $chunkCleanTitles,
+            $orderedIds,
+            $rrfScores,
+            $limit,
+            $mode,
+        );
 
         // 5. Build guaranteed seed picks: title-owner / rare-term anchors + sub-query winners
         $pickedIds = [];
@@ -997,24 +950,250 @@ class SatekCloudRagService
             $tryAdd($urlMatchedIds[0], true);
         }
 
-        // Precompute query anchor tokens, contiguous query bigrams (plus OOV bilingual synonym phrases), and per-file title-owner affinity.
-        // In Vietnamese, 2-syllable compounds ("hoàn tiền" != "hoàn toàn", "trả góp" != "trả lời", "bảo hành" != "bảo mật")
-        // must match as phrases when present in corpus so single-syllable homonyms never falsely satisfy coverage.
+        // 5a. Guarantee authoritative rare-term / title-owner chunks FIRST (IDF-sorted with compound-phrase & file-affinity scoring)
+        $this->seedAnchorCoverageChunks(
+            $primaryUserQuery,
+            $mustCoverTerms,
+            $titleOwnerTerms,
+            $chunks,
+            $activeChunks,
+            $activeTitles,
+            $chunkTokenSets,
+            $chunkTitleTokenSets,
+            $rrfScores,
+            $sparseRawScores,
+            $pickedIds,
+            $tryAdd,
+        );
+
+        // 5a-1. On cross-lingual queries (high OOV ratio), preserve the #1 multilingual dense winner if space remains
+        if ($oovRatio >= 0.35 && $topDenseIdx !== null) {
+            $tryAdd($topDenseIdx, true);
+        }
+
+        // 5a-bis. Guarantee up to 2 chunks matching an explicit discount % from query/follow-up (e.g. "giảm 30%" -> "Gói nào dị")
+        if ($percentMatchedIds !== []) {
+            usort($percentMatchedIds, static fn (int $a, int $b): int => ($rrfScores[$b] ?? 0.0) <=> ($rrfScores[$a] ?? 0.0));
+            foreach (array_slice(array_unique($percentMatchedIds), 0, min(2, $limit)) as $pctIdx) {
+                $tryAdd($pctIdx, true);
+            }
+        }
+
+        // 5b. For open/casual queries with zero or weak sparse KB matches (e.g. "Hôm nay có gì vui"):
+        // respect FE config — only prioritize promo chunks when FE guidance asks for promotions; otherwise serve neutral overview chunks.
+        $maxSparseScore = $sparseRawScores !== [] ? max($sparseRawScores) : 0.0;
+        if ($mustCoverTerms === [] && $percentMatchedIds === [] && $maxSparseScore < 1.5) {
+            foreach ($this->findOpenQueryChunkIds($chunks, $chunkCleanTitles, $feWantsPromo) as $openIdx) {
+                if (count($pickedIds) >= min(2, $limit)) {
+                    break;
+                }
+                $tryAdd($openIdx, true);
+            }
+        }
+
+        // 5c. Guarantee #1 overall winner and top chunk for each sub-query
+        if (isset($orderedIds[0])) {
+            $tryAdd($orderedIds[0], true);
+        }
+        foreach (array_unique($subQueryTopIdx) as $sqIdx) {
+            $tryAdd($sqIdx, true);
+        }
+
+        // 5c-bis. Generic Sibling Pricing-Tier Coverage (E4)
+        $bestSiblingIdx = $this->findSiblingPricingTierChunk(
+            $primaryUserQuery,
+            $chunks,
+            $activeChunks,
+            $chunkTokenSets,
+            $rrfScores,
+            $pickedIds,
+            $limit,
+        );
+        if ($bestSiblingIdx !== null) {
+            $tryAdd($bestSiblingIdx, true);
+        }
+
+        // 5d. Fill remaining slots by RRF rank respecting per-file diversity cap
+        foreach ($orderedIds as $idx) {
+            if (count($pickedIds) >= $limit) {
+                break;
+            }
+            $tryAdd($idx, false);
+        }
+
+        // 5e. Fallback if still empty: take open-query chunks first, then first 2 chunks
+        if ($pickedIds === []) {
+            foreach ($this->findOpenQueryChunkIds($chunks, $chunkCleanTitles, $feWantsPromo) as $idx) {
+                if (count($pickedIds) >= 2) {
+                    break;
+                }
+                $pickedIds[] = $idx;
+            }
+        }
+        if ($pickedIds === []) {
+            foreach (array_slice(array_keys($chunks), 0, 2) as $idx) {
+                $pickedIds[] = $idx;
+            }
+        }
+
+        $pickedChunks = array_map(static fn (int $idx): array => $chunks[$idx], $pickedIds);
+
+        return [$pickedChunks, $mode, $prunedFilesNote];
+    }
+
+    /**
+     * Stage 3a: Dense multilingual embedding (@cf/baai/bge-m3) ranking fused via RRF.
+     *
+     * @param  array<int, array{source: string, title: string, content: string}>  $activeChunks
+     * @param  array<int, float>  $rrfScores
+     * @return array{0: string, 1: ?int, 2: array<int, float>}
+     */
+    private function applyDenseEmbeddingFusion(string $query, array $activeChunks, float $oovRatio, array $rrfScores): array
+    {
+        $mode = 'sparse';
+        $topDenseIdx = null;
+
+        if ($query === '' || ! $this->embeddings->isEnabled()) {
+            return [$mode, $topDenseIdx, $rrfScores];
+        }
+
+        $localToOrig = array_keys($activeChunks);
+        $chunkVectors = $this->embeddings->embedChunksWithCache(array_values($activeChunks));
+        if ($chunkVectors === []) {
+            return [$mode, $topDenseIdx, $rrfScores];
+        }
+
+        $queryVector = $this->embeddings->embedQuery($query);
+        if ($queryVector === null) {
+            return [$mode, $topDenseIdx, $rrfScores];
+        }
+
+        $mode = 'hybrid';
+        $denseRanked = [];
+        foreach ($chunkVectors as $localIdx => $vec) {
+            $origIdx = $localToOrig[$localIdx] ?? null;
+            if ($origIdx === null) {
+                continue;
+            }
+            $sim = $this->embeddings->cosineSimilarity($queryVector, $vec);
+            if ($sim >= 0.30) {
+                $denseRanked[] = ['idx' => $origIdx, 'sim' => $sim];
+            }
+        }
+
+        usort($denseRanked, static fn (array $a, array $b): int => $b['sim'] <=> $a['sim']);
+        $topDenseIdx = $denseRanked[0]['idx'] ?? null;
+
+        // Cross-lingual queries (high OOV token ratio vs corpus) rely more strongly on multilingual dense semantics
+        $denseWeight = $oovRatio >= 0.35 ? 1.90 : 1.35;
+        foreach (array_slice($denseRanked, 0, 15) as $rank => $row) {
+            $idx = $row['idx'];
+            $rrfScores[$idx] = ($rrfScores[$idx] ?? 0.0) + ($denseWeight / (self::RRF_K + ($rank + 1)));
+        }
+
+        return [$mode, $topDenseIdx, $rrfScores];
+    }
+
+    /**
+     * Stage 3b: Cross-encoder chunk rerank fusion (@cf/baai/bge-reranker-base) when candidates exceed slot budget.
+     *
+     * @param  list<array{source: string, title: string, content: string}>  $chunks
+     * @param  array<int, string>  $chunkCleanTitles
+     * @param  list<int>  $orderedIds
+     * @param  array<int, float>  $rrfScores
+     * @return array{0: string, 1: array<int, float>, 2: list<int>}
+     */
+    private function applyCrossEncoderRerankFusion(
+        string $query,
+        string $primaryUserQuery,
+        bool $isContextualFollowUp,
+        array $chunks,
+        array $chunkCleanTitles,
+        array $orderedIds,
+        array $rrfScores,
+        int $limit,
+        string $mode,
+    ): array {
+        if (! config('cloudflare.rag_reranker_enabled', true) || ! $this->reranker->isEnabled() || count($orderedIds) <= $limit) {
+            return [$mode, $rrfScores, $orderedIds];
+        }
+
+        $candBudget = max($limit + 2, (int) config('cloudflare.rag_reranker_candidates', 10));
+        $candIds = array_slice($orderedIds, 0, $candBudget);
+        $candTexts = [];
+        foreach ($candIds as $cIdx) {
+            $cTitle = $chunkCleanTitles[$cIdx] ?? $chunks[$cIdx]['title'];
+            $candTexts[] = "[{$cTitle}]\n{$chunks[$cIdx]['content']}";
+        }
+
+        // Use contextual query for short follow-ups ("Gói nào dị") so cross-encoder sees what the bot just discussed
+        $rerankQuery = ($isContextualFollowUp || $primaryUserQuery === '') ? $query : $primaryUserQuery;
+        $reranked = $this->reranker->rerank($rerankQuery, $candTexts, count($candIds));
+
+        if ($reranked['results'] !== []) {
+            $mode .= '+rerank';
+            foreach ($reranked['results'] as $rank => $row) {
+                $cIdx = $candIds[$row['id']] ?? null;
+                if ($cIdx === null) {
+                    continue;
+                }
+                $bonus = $row['score'] >= 0.70 ? 0.008 : 0.0;
+                $rrfScores[$cIdx] = ($rrfScores[$cIdx] ?? 0.0) + (1.40 / (self::RRF_K + ($rank + 1))) + $bonus;
+            }
+            arsort($rrfScores);
+            $orderedIds = array_keys($rrfScores);
+        }
+
+        return [$mode, $rrfScores, $orderedIds];
+    }
+
+    /**
+     * Stage 5a: Guarantee authoritative rare-term / title-owner / SKU chunks with Vietnamese compound-phrase
+     * and file-level topic affinity scoring.
+     *
+     * @param  list<string>  $mustCoverTerms
+     * @param  list<string>  $titleOwnerTerms
+     * @param  list<array{source: string, title: string, content: string}>  $chunks
+     * @param  array<int, array{source: string, title: string, content: string}>  $activeChunks
+     * @param  array<int, string>  $activeTitles
+     * @param  array<int, array<string, int>>  $chunkTokenSets
+     * @param  array<int, array<string, int>>  $chunkTitleTokenSets
+     * @param  array<int, float>  $rrfScores
+     * @param  array<int, float>  $sparseRawScores
+     * @param  list<int>  $pickedIds
+     * @param  callable(int, bool): bool  $tryAdd
+     */
+    private function seedAnchorCoverageChunks(
+        string $primaryUserQuery,
+        array $mustCoverTerms,
+        array $titleOwnerTerms,
+        array $chunks,
+        array $activeChunks,
+        array $activeTitles,
+        array $chunkTokenSets,
+        array $chunkTitleTokenSets,
+        array $rrfScores,
+        array $sparseRawScores,
+        array &$pickedIds,
+        callable $tryAdd,
+    ): void {
+        if ($mustCoverTerms === []) {
+            return;
+        }
+
         $primaryTokens = $this->text->tokenize($primaryUserQuery, true);
         $queryBigrams = $this->text->bigrams($primaryTokens);
-        $weightedPrimary = $this->text->buildWeightedTerms($primaryUserQuery);
-        foreach (array_keys($weightedPrimary) as $wTerm) {
+        foreach (array_keys($this->text->buildWeightedTerms($primaryUserQuery)) as $wTerm) {
             if (str_contains($wTerm, ' ') && ! in_array($wTerm, $queryBigrams, true)) {
                 $queryBigrams[] = $wTerm;
             }
         }
         $queryAnchorTokens = array_values(array_unique(array_merge($primaryTokens, $mustCoverTerms)));
+
         $chunkNormBlobs = [];
-        foreach ($activeChunks as $idx => $chunk) {
-            $chunkNormBlobs[$idx] = ' '.$this->text->normalizeForSearch(($activeTitles[$idx] ?? '').' '.($chunk['content'] ?? '')).' ';
-        }
         $sourceTitleAffinity = [];
         foreach ($activeChunks as $idx => $chunk) {
+            $chunkNormBlobs[$idx] = ' '.$this->text->normalizeForSearch(($activeTitles[$idx] ?? '').' '.($chunk['content'] ?? '')).' ';
             $src = (string) ($chunk['source'] ?? '');
             if ($src === '') {
                 continue;
@@ -1027,7 +1206,6 @@ class SatekCloudRagService
             }
         }
 
-        // 5a. Guarantee authoritative rare-term / title-owner chunks FIRST (IDF-sorted with compound-phrase & file-affinity scoring)
         foreach ($mustCoverTerms as $term) {
             $hasTitleOwnerInCorpus = false;
             foreach ($activeChunks as $idx => $chunk) {
@@ -1037,7 +1215,6 @@ class SatekCloudRagService
                 }
             }
 
-            // Collect 2-word Vietnamese/bilingual compound phrases containing $term that ACTUALLY exist in the active corpus
             $termCorpusPhrases = [];
             foreach ($queryBigrams as $bg) {
                 if (! str_contains(' '.$bg.' ', ' '.$term.' ')) {
@@ -1091,7 +1268,6 @@ class SatekCloudRagService
                 }
                 $score = ($rrfScores[$idx] ?? 0.0) * 100.0 + ($sparseRawScores[$idx] ?? 0.0) + ($inTitle ? 16.0 : 0.0);
 
-                // Co-occurrence reward: prefer chunks that satisfy MORE distinct query tokens simultaneously
                 $coOccurHits = 0;
                 foreach ($queryAnchorTokens as $qTok) {
                     if ($qTok !== $term && isset($chunkTokenSets[$idx][$qTok])) {
@@ -1100,7 +1276,6 @@ class SatekCloudRagService
                 }
                 $score += ($coOccurHits * 3.0);
 
-                // Contiguous compound-phrase reward anchored to $term ("hoàn tiền" vs "hoàn toàn", "trả góp" vs "trả lời")
                 if ($termCorpusPhrases !== []) {
                     $normChunk = $chunkNormBlobs[$idx] ?? '';
                     foreach ($termCorpusPhrases as $bg) {
@@ -1110,8 +1285,6 @@ class SatekCloudRagService
                     }
                 }
 
-                // File-level topic affinity: when a rare attribute (e.g. "uptime", "warranty", "installment") appears in
-                // multiple service files, strongly prefer the chunk belonging to the file owning the query's service title.
                 $src = (string) ($chunk['source'] ?? '');
                 $otherOwnedCount = 0;
                 foreach (array_keys($sourceTitleAffinity[$src] ?? []) as $ownedTerm) {
@@ -1123,7 +1296,6 @@ class SatekCloudRagService
                     $score += ($otherOwnedCount * 14.0);
                 }
 
-                // Industry-agnostic: prefer chunks containing concrete price/spec definitions for the SKU over intro summaries
                 if ($isSkuTerm && preg_match('/\b'.preg_quote($term, '/').'\b[^\r\n]{0,120}(?:\d+[.,]\d{3}\s*đ|\d+\s*(?:triệu|tr|k|usd|\$)|:\s*\d)/iu', $chunk['content'])) {
                     $score += 14.0;
                 }
@@ -1140,106 +1312,62 @@ class SatekCloudRagService
                 $tryAdd($bestForTerm, true);
             }
         }
+    }
 
-        // 5a-1. On cross-lingual queries (high OOV ratio), preserve the #1 multilingual dense winner if space remains
-        if ($oovRatio >= 0.35 && $topDenseIdx !== null) {
-            $tryAdd($topDenseIdx, true);
-        }
-
-        // 5a-bis. Guarantee up to 2 chunks matching an explicit discount % from query/follow-up (e.g. "giảm 30%" -> "Gói nào dị")
-        if ($percentMatchedIds !== []) {
-            usort($percentMatchedIds, static fn (int $a, int $b): int => ($rrfScores[$b] ?? 0.0) <=> ($rrfScores[$a] ?? 0.0));
-            foreach (array_slice(array_unique($percentMatchedIds), 0, min(2, $limit)) as $pctIdx) {
-                $tryAdd($pctIdx, true);
-            }
-        }
-
-        // 5b. For open/casual queries with zero or weak sparse KB matches (e.g. "Hôm nay có gì vui"):
-        // respect FE config — only prioritize promo chunks when FE guidance asks for promotions; otherwise serve neutral overview chunks.
-        $maxSparseScore = $sparseRawScores !== [] ? max($sparseRawScores) : 0.0;
-        if ($mustCoverTerms === [] && $percentMatchedIds === [] && $maxSparseScore < 1.5) {
-            foreach ($this->findOpenQueryChunkIds($chunks, $chunkCleanTitles, $feWantsPromo) as $openIdx) {
-                if (count($pickedIds) >= min(2, $limit)) {
-                    break;
-                }
-                $tryAdd($openIdx, true);
-            }
-        }
-
-        // 5c. Guarantee #1 overall winner and top chunk for each sub-query
-        if (isset($orderedIds[0])) {
-            $tryAdd($orderedIds[0], true);
-        }
-        foreach (array_unique($subQueryTopIdx) as $sqIdx) {
-            $tryAdd($sqIdx, true);
-        }
-
-        // 5c-bis. Generic Sibling Pricing-Tier Coverage (E4):
-        // When customer asks an open package-selection question ("nên chọn gói nào", "phù hợp gói nào") and the #1 chunk
-        // comes from a multi-tier pricing file (e.g. one-time vs monthly subscription), also include the strongest sibling
-        // pricing chunk in the same file that shares domain keywords + contains concrete prices so AI offers all budget tiers.
+    /**
+     * Stage 5c-bis: On open package-selection questions, include the strongest sibling pricing-tier chunk
+     * from the same source file so the AI presents all relevant budget tiers.
+     *
+     * @param  list<array{source: string, title: string, content: string}>  $chunks
+     * @param  array<int, array{source: string, title: string, content: string}>  $activeChunks
+     * @param  array<int, array<string, int>>  $chunkTokenSets
+     * @param  array<int, float>  $rrfScores
+     * @param  list<int>  $pickedIds
+     */
+    private function findSiblingPricingTierChunk(
+        string $primaryUserQuery,
+        array $chunks,
+        array $activeChunks,
+        array $chunkTokenSets,
+        array $rrfScores,
+        array $pickedIds,
+        int $limit,
+    ): ?int {
         $isPackageSelectionAsk = (bool) preg_match('/(?:nên\s+(?:chọn|dùng|lấy)|phù\s+hợp\s+gói\s+nào|chọn\s+gói\s+nào|gói\s+nào\s+(?:phù\s+hợp|tốt)|which\s+plan|recommend\s+a\s+plan)/ui', $primaryUserQuery);
-        if ($isPackageSelectionAsk && $pickedIds !== [] && count($pickedIds) < $limit) {
-            $anchorSource = (string) ($chunks[$pickedIds[0]]['source'] ?? '');
-            $queryContentTokens = array_values(array_unique($this->text->tokenize($primaryUserQuery, true)));
-            $bestSiblingIdx = null;
-            $bestSiblingScore = 0.0;
+        if (! $isPackageSelectionAsk || $pickedIds === [] || count($pickedIds) >= $limit) {
+            return null;
+        }
 
-            foreach ($activeChunks as $idx => $chunk) {
-                if (in_array($idx, $pickedIds, true) || (string) ($chunk['source'] ?? '') !== $anchorSource) {
-                    continue;
-                }
-                $body = (string) ($chunk['content'] ?? '');
-                if (! preg_match('/\d+[.,]\d{3}\s*đ|\d+\s*(?:triệu|tr|k)\s*\/\s*(?:tháng|năm|gói|website)/iu', $body)) {
-                    continue;
-                }
-                $overlap = 0;
-                foreach ($queryContentTokens as $qTok) {
-                    if (isset($chunkTokenSets[$idx][$qTok])) {
-                        $overlap++;
-                    }
-                }
-                if ($overlap < 2) {
-                    continue;
-                }
-                $sibScore = ($rrfScores[$idx] ?? 0.0) * 100.0 + ($overlap * 2.5);
-                if ($sibScore > $bestSiblingScore) {
-                    $bestSiblingScore = $sibScore;
-                    $bestSiblingIdx = $idx;
+        $anchorSource = (string) ($chunks[$pickedIds[0]]['source'] ?? '');
+        $queryContentTokens = array_values(array_unique($this->text->tokenize($primaryUserQuery, true)));
+        $bestSiblingIdx = null;
+        $bestSiblingScore = 0.0;
+
+        foreach ($activeChunks as $idx => $chunk) {
+            if (in_array($idx, $pickedIds, true) || (string) ($chunk['source'] ?? '') !== $anchorSource) {
+                continue;
+            }
+            $body = (string) ($chunk['content'] ?? '');
+            if (! preg_match('/\d+[.,]\d{3}\s*đ|\d+\s*(?:triệu|tr|k)\s*\/\s*(?:tháng|năm|gói|website)/iu', $body)) {
+                continue;
+            }
+            $overlap = 0;
+            foreach ($queryContentTokens as $qTok) {
+                if (isset($chunkTokenSets[$idx][$qTok])) {
+                    $overlap++;
                 }
             }
-
-            if ($bestSiblingIdx !== null) {
-                $tryAdd($bestSiblingIdx, true);
+            if ($overlap < 2) {
+                continue;
+            }
+            $sibScore = ($rrfScores[$idx] ?? 0.0) * 100.0 + ($overlap * 2.5);
+            if ($sibScore > $bestSiblingScore) {
+                $bestSiblingScore = $sibScore;
+                $bestSiblingIdx = $idx;
             }
         }
 
-        // 5d. Fill remaining slots by RRF rank respecting per-file diversity cap
-        foreach ($orderedIds as $idx) {
-            if (count($pickedIds) >= $limit) {
-                break;
-            }
-            $tryAdd($idx, false);
-        }
-
-        // 5e. Fallback if still empty: take open-query chunks first, then first 2 chunks
-        if ($pickedIds === []) {
-            foreach ($this->findOpenQueryChunkIds($chunks, $chunkCleanTitles, $feWantsPromo) as $idx) {
-                if (count($pickedIds) >= 2) {
-                    break;
-                }
-                $pickedIds[] = $idx;
-            }
-        }
-        if ($pickedIds === []) {
-            foreach (array_slice(array_keys($chunks), 0, 2) as $idx) {
-                $pickedIds[] = $idx;
-            }
-        }
-
-        $pickedChunks = array_map(static fn (int $idx): array => $chunks[$idx], $pickedIds);
-
-        return [$pickedChunks, $mode, $prunedFilesNote];
+        return $bestSiblingIdx;
     }
 
     /**
@@ -1697,25 +1825,7 @@ class SatekCloudRagService
      */
     private function buildCatalogIndex(array $chunks): string
     {
-        $bySource = [];
-        foreach ($chunks as $chunk) {
-            $source = trim($chunk['source']) ?: 'Tài liệu';
-            $title = trim($chunk['title']);
-            $bySource[$source] ??= [];
-            if ($title !== '' && $title !== $source && ! in_array($title, $bySource[$source], true)) {
-                $bySource[$source][] = $title;
-            }
-        }
-
-        $lines = [];
-        foreach ($bySource as $source => $titles) {
-            $topTitles = array_slice($titles, 0, 3);
-            $lines[] = $topTitles !== []
-                ? "- {$source}: ".implode('; ', $topTitles)
-                : "- {$source}";
-        }
-
-        return mb_substr(implode("\n", $lines), 0, 380, 'UTF-8');
+        return $this->renderer->buildCatalogIndex($chunks);
     }
 
     /**
@@ -1723,20 +1833,7 @@ class SatekCloudRagService
      */
     private function renderQnaSection(array $items): string
     {
-        if ($items === []) {
-            return "<qna_list>\n(Không có Q&A trùng khớp)\n</qna_list>";
-        }
-
-        $lines = [];
-        foreach ($items as $item) {
-            $answer = trim($item['answer']);
-            if (mb_strlen($answer, 'UTF-8') > 700) {
-                $answer = rtrim(mb_substr($answer, 0, 680, 'UTF-8')).'…';
-            }
-            $lines[] = "- Q: {$item['question']}\n  A: {$answer}";
-        }
-
-        return "<qna_list>\n".implode("\n\n", $lines)."\n</qna_list>";
+        return $this->renderer->renderQnaSection($items);
     }
 
     /**
@@ -1744,38 +1841,21 @@ class SatekCloudRagService
      */
     private function renderKnowledgeSection(array $chunks, string $catalog): string
     {
-        $sections = [];
-
-        if ($catalog !== '') {
-            $sections[] = "<catalog_index>\n{$catalog}\n</catalog_index>";
-        }
-
-        foreach ($chunks as $chunk) {
-            $name = htmlspecialchars($chunk['source'], ENT_QUOTES, 'UTF-8');
-            $heading = $chunk['title'] !== '' && $chunk['title'] !== $chunk['source']
-                ? "## {$chunk['title']}\n"
-                : '';
-            $sections[] = "<file name=\"{$name}\">\n{$heading}{$chunk['content']}\n</file>";
-        }
-
-        return "<knowledge_base>\n".implode("\n\n", $sections)."\n</knowledge_base>";
+        return $this->renderer->renderKnowledgeSection($chunks, $catalog);
     }
 
     private function cleanSourceName(string $source): string
     {
-        $stem = pathinfo($source, PATHINFO_FILENAME) ?: $source;
-        $cleaned = preg_replace('/[_-]+/u', ' ', $stem) ?? $stem;
-
-        return trim(preg_replace('/\s+/u', ' ', $cleaned) ?? $cleaned);
+        return $this->renderer->cleanSourceName($source);
     }
 
     private function estimateVietnameseTokens(int $chars): int
     {
-        return $chars > 0 ? (int) ceil($chars / 2.6) : 0;
+        return $this->renderer->estimateVietnameseTokens($chars);
     }
 
     private function escapeReplacement(string $replacement): string
     {
-        return str_replace(['\\', '$'], ['\\\\', '\\$'], $replacement);
+        return $this->renderer->escapeReplacement($replacement);
     }
 }

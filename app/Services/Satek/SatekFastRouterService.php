@@ -9,6 +9,8 @@ class SatekFastRouterService
 {
     private ?SatekFaqCacheService $faqCache;
 
+    private readonly SatekResponseEnvelopeBuilder $envelope;
+
     public function __construct(
         private readonly CloudflareRerankerService $reranker,
         private readonly SatekChatGuardService $guard,
@@ -16,8 +18,10 @@ class SatekFastRouterService
         private readonly VietnameseTextHelper $text,
         private readonly LeadAndSummaryExtractor $lead,
         ?SatekFaqCacheService $faqCache = null,
+        ?SatekResponseEnvelopeBuilder $envelope = null,
     ) {
         $this->faqCache = $faqCache;
+        $this->envelope = $envelope ?? new SatekResponseEnvelopeBuilder;
     }
 
     /**
@@ -769,52 +773,6 @@ class SatekFastRouterService
     }
 
     /**
-     * Check whether any substantive query token (>= 3 chars) directly appears in the tenant's KB chunks.
-     * Protects small 1-2 chunk KBs where corpus IDF cannot mathematically isolate rare domain terms.
-     *
-     * @param  list<array{source: string, title: string, content: string}>  $chunks
-     */
-    private function hasKbVocabularyOverlap(string $query, array $chunks): bool
-    {
-        if ($chunks === [] || trim($query) === '') {
-            return false;
-        }
-
-        $genericWords = [
-            'ben', 'nha', 'nhe', 'nhieu', 'hay', 'nao', 'mot', 'hai', 'cau', 'bai',
-            'lam', 'viet', 'giup', 'voi', 'cam', 'on', 'ten', 'sdt', 'dien', 'thoai',
-            'hom', 'nay', 'vua', 'roi', 'may', 'gio', 'luc', 'khi', 'cua', 'cho',
-            'chuan', 'cach', 'huong', 'dan', 'noi', 'moi', 'rat', 'tot', 'dep', 'nhanh',
-            'ngon', 'trinh', 'quy', 'cao', 'thap', 'nho', 'lon', 'khach', 'hang',
-        ];
-
-        $queryTokens = array_values(array_filter(
-            $this->text->tokenize($query, true),
-            static fn (string $t): bool => strlen($t) >= 3 && ! in_array($t, $genericWords, true)
-        ));
-
-        if ($queryTokens === []) {
-            return false;
-        }
-
-        $kbTokenSet = [];
-        foreach (array_slice($chunks, 0, 20) as $chunk) {
-            $blob = ($chunk['title'] ?? '').' '.($chunk['content'] ?? '');
-            foreach ($this->text->tokenize($blob, true) as $tok) {
-                $kbTokenSet[$tok] = true;
-            }
-        }
-
-        foreach ($queryTokens as $qTok) {
-            if (isset($kbTokenSet[$qTok])) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /**
      * Universal 100% domain-agnostic business/catalog inquiry cues (zero industry hardcoding;
      * industry-specific terms are detected dynamically via `hasKbVocabularyOverlapFromIndex`).
      */
@@ -1160,56 +1118,16 @@ class SatekFastRouterService
             replyTopic: $topic,
         );
 
-        $content = $reply;
-        if (! empty($ctx['expects_satek_json'])) {
-            $props = is_array($payload['response_format'] ?? null)
-                ? ($payload['response_format']['json_schema']['schema']['properties'] ?? null)
-                : null;
-
-            if (is_array($props) && $props !== []) {
-                $structured = [];
-                foreach (array_keys($props) as $key) {
-                    $structured[(string) $key] = match ((string) $key) {
-                        'reply' => $reply,
-                        'name' => $extractedName,
-                        'phone' => $extractedPhone,
-                        'summary' => $summary,
-                        default => null,
-                    };
-                }
-                $content = json_encode($structured, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) ?: '{}';
-            } else {
-                $content = json_encode([
-                    'name' => $extractedName,
-                    'phone' => $extractedPhone,
-                    'summary' => $summary,
-                    'reply' => $reply,
-                ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) ?: '{}';
-            }
-        }
-
-        return [
-            'id' => 'chatcmpl-router-'.$routeTag.'-'.bin2hex(random_bytes(4)),
-            'object' => 'chat.completion',
-            'created' => time(),
-            'model' => (string) ($payload['model'] ?? config('cloudflare.default_model', '@cf/openai/gpt-oss-120b')),
-            'choices' => [
-                [
-                    'index' => 0,
-                    'message' => [
-                        'role' => 'assistant',
-                        'content' => $content,
-                    ],
-                    'finish_reason' => 'stop',
-                ],
-            ],
-            'usage' => [
-                'prompt_tokens' => 0,
-                'completion_tokens' => 0,
-                'total_tokens' => 0,
-                'neurons' => round($neurons, 4),
-            ],
-        ];
+        return $this->envelope->build(
+            ctx: $ctx,
+            payload: $payload,
+            reply: $reply,
+            summary: $summary,
+            idPrefix: 'chatcmpl-router-'.$routeTag,
+            name: $extractedName,
+            phone: $extractedPhone,
+            neurons: $neurons,
+        );
     }
 
     private function capitalizeUtf8(string $value): string

@@ -4,8 +4,8 @@ namespace App\Services\Satek;
 
 use App\Models\AiChunkEmbedding;
 use App\Services\Cloudflare\CfKeyPoolService;
+use App\Services\Cloudflare\CloudflareWorkersAiRunner;
 use App\Services\Cloudflare\PoolKey;
-use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Throwable;
@@ -14,9 +14,14 @@ class CloudflareEmbeddingService
 {
     private const MAX_BATCH_SIZE = 24;
 
+    private readonly CloudflareWorkersAiRunner $runner;
+
     public function __construct(
         private readonly CfKeyPoolService $pool,
-    ) {}
+        ?CloudflareWorkersAiRunner $runner = null,
+    ) {
+        $this->runner = $runner ?? new CloudflareWorkersAiRunner($this->pool);
+    }
 
     public function isEnabled(): bool
     {
@@ -200,23 +205,6 @@ class CloudflareEmbeddingService
     }
 
     /**
-     * @return list<PoolKey>
-     */
-    private function pickCloudflareKeys(int $limit = 3): array
-    {
-        try {
-            return $this->pool->allKeys()
-                ->filter(fn (PoolKey $key): bool => $key->isCloudflare() && $this->pool->isAvailable($key))
-                ->sortBy(fn (PoolKey $key): float => $this->pool->usageOf($key)['percent'])
-                ->take(max(1, $limit))
-                ->values()
-                ->all();
-        } catch (Throwable) {
-            return [];
-        }
-    }
-
-    /**
      * @param  list<string>  $texts
      * @return list<list<float>>
      */
@@ -226,7 +214,7 @@ class CloudflareEmbeddingService
             return [];
         }
 
-        foreach ($this->pickCloudflareKeys(3) as $key) {
+        foreach ($this->runner->pickCloudflareKeys(3) as $key) {
             $attempt = $this->requestEmbeddings($key, $model, $texts);
             if ($attempt['vectors'] !== []) {
                 return $attempt['vectors'];
@@ -249,8 +237,7 @@ class CloudflareEmbeddingService
             return ['vectors' => [], 'retryable' => true];
         }
 
-        $baseUrl = rtrim((string) config('cloudflare.base_url', 'https://api.cloudflare.com/client/v4'), '/');
-        $url = "{$baseUrl}/accounts/{$key->accountId}/ai/run/{$model}";
+        $url = $this->runner->buildRunUrl($key, $model);
         $timeout = max((int) config('cloudflare.embedding_timeout', 4), 2);
 
         try {
@@ -263,7 +250,7 @@ class CloudflareEmbeddingService
             if (! $response->successful()) {
                 return [
                     'vectors' => [],
-                    'retryable' => $this->handleHttpFailure($key, $response),
+                    'retryable' => $this->runner->handleHttpFailure($key, $response, 'CF Embedding'),
                 ];
             }
 
@@ -283,47 +270,5 @@ class CloudflareEmbeddingService
         } catch (Throwable) {
             return ['vectors' => [], 'retryable' => true];
         }
-    }
-
-    private function handleHttpFailure(PoolKey $key, Response $response): bool
-    {
-        $status = $response->status();
-        $rawBody = strtolower((string) $response->body());
-        $json = $response->json();
-        $firstErr = is_array($json['errors'][0] ?? null) ? $json['errors'][0] : [];
-        $errCode = (string) ($firstErr['code'] ?? $status);
-        $errMsg = (string) ($firstErr['message'] ?? ('CF Embedding HTTP '.$status));
-        $haystack = strtolower($errCode.' '.$errMsg.' '.$rawBody);
-
-        if ($errCode === '4006'
-            || str_contains($haystack, 'daily free allocation')
-            || str_contains($haystack, 'free tier')
-            || str_contains($haystack, 'exceeded your daily')) {
-            $this->pool->markExhausted($key, '4006', $errMsg);
-
-            return true;
-        }
-
-        if ($status === 429 || str_contains($haystack, 'rate limit') || str_contains($haystack, 'too many requests')) {
-            $retryHeader = $response->header('Retry-After');
-            $retrySec = is_numeric($retryHeader) ? max(5, (int) $retryHeader) : null;
-            $this->pool->markRateLimited($key, $errMsg, $retrySec);
-
-            return true;
-        }
-
-        if ($status === 401 || $status === 403) {
-            $this->pool->markUnauthorized($key, $errCode, $errMsg);
-
-            return true;
-        }
-
-        if ($status >= 500 || $status === 408) {
-            $this->pool->markTransientFailure($key, $errCode, $errMsg);
-
-            return true;
-        }
-
-        return false;
     }
 }

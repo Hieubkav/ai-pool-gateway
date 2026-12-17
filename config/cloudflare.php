@@ -191,10 +191,6 @@ return [
 
     'fast_router_qna_margin' => (float) env('CF_AI_FAST_ROUTER_QNA_MARGIN', 0.10),
 
-    'fast_router_intent_threshold' => (float) env('CF_AI_FAST_ROUTER_INTENT_THRESHOLD', 0.86),
-
-    'fast_router_intent_margin' => (float) env('CF_AI_FAST_ROUTER_INTENT_MARGIN', 0.25),
-
     'fast_router_max_batch_files' => (int) env('CF_AI_FAST_ROUTER_MAX_BATCH_FILES', 20),
 
     'fast_router_max_batch_qna' => (int) env('CF_AI_FAST_ROUTER_MAX_BATCH_QNA', 18),

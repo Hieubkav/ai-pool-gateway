@@ -25,6 +25,8 @@ class SatekFaqCacheService
     /** @var list<string> Accented content words never dropped as polite fillers ("bán" sell != "bạn" you) */
     private const PROTECTED_ACCENTED_TOKENS = ['bán', 'bản'];
 
+    private readonly SatekResponseEnvelopeBuilder $envelope;
+
     public function __construct(
         private readonly VietnameseTextHelper $text,
         private readonly LeadAndSummaryExtractor $lead,
@@ -32,7 +34,10 @@ class SatekFaqCacheService
         private readonly SatekCloudRagService $cloudRag,
         private readonly SatekHallucinationGuardService $hallucinationGuard,
         private readonly CloudflareRerankerService $reranker,
-    ) {}
+        ?SatekResponseEnvelopeBuilder $envelope = null,
+    ) {
+        $this->envelope = $envelope ?? new SatekResponseEnvelopeBuilder;
+    }
 
     /**
      * Check whether the latest user message is a stateless FAQ suitable for caching/lookup.
@@ -470,36 +475,20 @@ class SatekFaqCacheService
             replyTopic: (string) ($matched->topic ?: mb_substr($question, 0, 80, 'UTF-8')),
         );
 
-        $content = ! empty($ctx['expects_satek_json'])
-            ? $this->formatSatekJson($wrappedReply, $summary, $payload['response_format'] ?? null)
-            : $wrappedReply;
-
         return [
             'cache_id' => $matched->id,
             'similarity' => round($score, 4),
             'match_type' => $matchType,
-            'body' => [
-                'id' => 'chatcmpl-faq-cache-'.$matched->id.'-'.bin2hex(random_bytes(4)),
-                'object' => 'chat.completion',
-                'created' => time(),
-                'model' => (string) ($payload['model'] ?? config('cloudflare.default_model', '@cf/openai/gpt-oss-120b')),
-                'choices' => [
-                    [
-                        'index' => 0,
-                        'message' => [
-                            'role' => 'assistant',
-                            'content' => $content,
-                        ],
-                        'finish_reason' => 'stop',
-                    ],
-                ],
-                'usage' => [
-                    'prompt_tokens' => 0,
-                    'completion_tokens' => 0,
-                    'total_tokens' => 0,
-                    'neurons' => round($neurons, 4),
-                ],
-            ],
+            'body' => $this->envelope->build(
+                ctx: $ctx,
+                payload: $payload,
+                reply: $wrappedReply,
+                summary: $summary,
+                idPrefix: 'chatcmpl-faq-cache-'.$matched->id,
+                name: null,
+                phone: null,
+                neurons: $neurons,
+            ),
         ];
     }
 
@@ -928,36 +917,5 @@ class SatekFaqCacheService
         $dice = (2 * $intersection) / (count($setA) + count($setB));
 
         return ($jaccard + $dice) / 2.0;
-    }
-
-    /**
-     * @param  array<string, mixed>|null  $responseFormat
-     */
-    private function formatSatekJson(string $replyText, ?string $summary, ?array $responseFormat): string
-    {
-        $properties = is_array($responseFormat)
-            ? ($responseFormat['json_schema']['schema']['properties'] ?? null)
-            : null;
-
-        if (is_array($properties) && $properties !== []) {
-            $structured = [];
-            foreach (array_keys($properties) as $key) {
-                $structured[(string) $key] = match ((string) $key) {
-                    'reply' => $replyText,
-                    'summary' => $summary,
-                    'name', 'phone' => null,
-                    default => null,
-                };
-            }
-
-            return json_encode($structured, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) ?: '{}';
-        }
-
-        return json_encode([
-            'name' => null,
-            'phone' => null,
-            'summary' => $summary,
-            'reply' => $replyText,
-        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) ?: '{}';
     }
 }
