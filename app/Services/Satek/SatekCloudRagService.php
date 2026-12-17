@@ -24,7 +24,7 @@ class SatekCloudRagService
     private const GENERIC_BOILERPLATE_TOKENS = [
         'dich', 'vu', 'san', 'pham', 'bang', 'gia', 'chi', 'phi', 'tong', 'quan', 'tiet', 'thong', 'tin',
         'chinh', 'sach', 'quy', 'dinh', 'goi', 'loai', 'bao', 'nhieu', 'may', 'tien', 'thang', 'nam',
-        'thue', 'mua', 'ban', 'dang', 'ky', 'kem', 'dat', 'tron', 'thap', 'nhat', 're', 'khoang', 'moi', 'mot',
+        'thue', 'mua', 'ban', 'dang', 'ky', 'kem', 'dat', 'tron', 'thap', 'nhat', 're', 'hon', 'khoang', 'moi', 'mot',
         'sao', 'dau', 'nao', 'cho', 'hoi', 'gui', 'xem', 'xac', 'thuc', 'chay', 'lam', 'ben', 'cua', 've',
         'cong', 'ty', 'he', 'thong', 'ho', 'tro', 'can', 'muon', 'tinh', 'theo', 'voi', 'het', 'la', 'co',
         'duoc', 'khong', 'trong', 'ap', 'dung', 'the', 'khi', 'khac', 'them', 'cam', 'on', 'ket', 'chung',
@@ -646,12 +646,18 @@ class SatekCloudRagService
             return trim((string) ($ctx['previous_summary'] ?? ''));
         }
 
-        // Check if the latest user message already names a concrete topic/title owner from the KB
+        // Strip polite conversational wrappers & bare comparative modifiers ("cao hơn", "rẻ hơn")
+        // ONLY when checking whether the turn names its own concrete KB topic (never alters actual BM25 query).
+        $anchorProbe = $this->stripComparativeAndWrapperNoise($latest);
         $idf = is_array($index['idf'] ?? null) ? $index['idf'] : [];
-        $titleOwnerTokens = $this->extractTitleOwnerTokens($latest, $index);
-        $latestRare = $this->extractRareQueryTerms($latest, $idf, $vocab, max((int) ($index['doc_count'] ?? 1), 1));
+        $titleOwnerTokens = $this->extractTitleOwnerTokens($anchorProbe, $index);
+        $latestRare = $this->extractRareQueryTerms($anchorProbe, $idf, $vocab, max((int) ($index['doc_count'] ?? 1), 1));
+        $isAnaphoricFollowUp = $this->isAnaphoricOrComparativeFollowUp($latest, $index);
 
-        $isSelfContained = $titleOwnerTokens !== [] || count($latestRare) >= 2 || mb_strlen($latest, 'UTF-8') >= 50;
+        $coreLen = mb_strlen($this->stripConversationalWrappers($latest), 'UTF-8');
+        $isSelfContained = $titleOwnerTokens !== []
+            || count($latestRare) >= 2
+            || (! $isAnaphoricFollowUp && $coreLen >= 50);
         if ($isSelfContained) {
             return $latest;
         }
@@ -681,6 +687,103 @@ class SatekCloudRagService
         }
 
         return trim(implode(' ', $parts));
+    }
+
+    /**
+     * Strip universal polite Vietnamese/English conversational wrappers so long polite prefixes
+     * (e.g. "Bên mình tư vấn giúp còn loại rẻ hơn thì bao nhiêu?") do not mask short anaphoric follow-ups.
+     */
+    private function stripConversationalWrappers(string $text): string
+    {
+        $clean = trim($text);
+        if ($clean === '') {
+            return '';
+        }
+
+        $clean = (string) preg_replace(
+            '/^(?:(?:xin\s+chao|chao\s+shop|chao\s+ad|shop\s+oi|ad\s+oi|ban\s+oi|anh\s+oi|chi\s+oi|em\s+oi|cho\s+(?:em|minh|anh|chi|toi)\s+hoi|xin\s+hoi(?:\s+chi\s+tiet|\s+them)?|ben\s+(?:minh|ban|shop|em)\s+(?:tu\s+van\s+giup|cho\s+hoi|hoi\s+tham)|tu\s+van\s+giup(?:\s+(?:em|minh|anh|chi|toi))?|cho\s+hoi|cho\s+em\s+hoi|cho\s+minh\s+hoi|shop\s+ơi|ad\s+ơi|bạn\s+ơi|cho\s+(?:em|mình|anh|chị|tôi)\s+hỏi|xin\s+hỏi(?:\s+chi\s+tiết|\s+thêm)?|bên\s+(?:mình|bạn|shop|em)\s+(?:tư\s+vấn\s+giúp|cho\s+hỏi)|tư\s+vấn\s+giúp(?:\s+(?:em|mình|anh|chị|tôi))?|cho\s+hỏi)[\s,:;\-]*)+/ui',
+            '',
+            $clean
+        );
+        $clean = (string) preg_replace(
+            '/[\s,;\-]*(?:voi\s+a|giup\s+(?:em|minh|anh|chi)|với\s+ạ|giúp\s+(?:em|mình|anh|chị)|shop\s+ơi|ad\s+ơi|nha|nhé|ạ)\s*[?!.]*$/ui',
+            '',
+            $clean
+        );
+
+        return trim($clean);
+    }
+
+    /**
+     * Remove conversational wrappers and bare comparative phrases ("cao hơn", "rẻ hơn", "higher tier")
+     * when probing for concrete domain title/rare-term anchors so comparative adjectives never hijack
+     * follow-up topic ownership away from the active conversation subject.
+     */
+    private function stripComparativeAndWrapperNoise(string $text): string
+    {
+        $clean = $this->stripConversationalWrappers($text);
+        if ($clean === '') {
+            return '';
+        }
+
+        $clean = (string) preg_replace(
+            '/\b(?:cao|thấp|thap|rẻ|re|đắt|dat|mắc|mac|tốt|tot|mạnh|manh|lớn|lon|nhỏ|nho|rộng|rong|nhanh|mới|moi|nhẹ|nhe|nhiều|nhieu|ít|it)\s+(?:hơn|hon|nhất|nhat)\b/ui',
+            ' ',
+            $clean
+        );
+        $clean = (string) preg_replace(
+            '/\b(?:higher|lower|cheaper|more\s+expensive|better|bigger|larger|smaller|stronger|faster|cheapest|highest|lowest)\b/i',
+            ' ',
+            $clean
+        );
+
+        return trim((string) preg_replace('/\s+/u', ' ', $clean));
+    }
+
+    /**
+     * Detect universal Vietnamese/English anaphoric or comparative follow-ups that depend on the prior turn's topic
+     * (e.g. "Còn gói cao hơn thì sao?", "Còn loại rẻ hơn thì bao nhiêu?", "Gói đó bảo hành sao?", "Any cheaper option?").
+     *
+     * @param  array<string, mixed>  $index
+     */
+    private function isAnaphoricOrComparativeFollowUp(string $latest, array $index): bool
+    {
+        $core = $this->stripConversationalWrappers($latest);
+        if ($core === '') {
+            return false;
+        }
+
+        // If the user explicitly names a corpus-validated alphanumeric SKU/code, it's a concrete target, not anaphora
+        $vocab = is_array($index['vocab'] ?? null) ? $index['vocab'] : [];
+        $idf = is_array($index['idf'] ?? null) ? $index['idf'] : [];
+        if (preg_match_all('/\b([a-z]{2,14}\s*\d{1,3})\b/ui', $core, $skuMatches)) {
+            $vocabSet = array_flip($vocab);
+            foreach ($skuMatches[1] as $sku) {
+                $normSku = strtolower((string) preg_replace('/\s+/', '', $sku));
+                if ($normSku !== '' && (isset($vocabSet[$normSku]) || isset($idf[$normSku]))) {
+                    return false;
+                }
+            }
+        }
+
+        $patterns = [
+            // Comparative tier/option follow-up in Vietnamese (with or without diacritics)
+            '/(?:^|\b)(?:còn|con|có|co)?\s*(?:gói|goi|loại|loai|bản|ban|mẫu|mau|căn|can|phòng|phong|dòng|dong|mức|muc|hạng|hang|combo|cái|cai|bộ|bo|cuốn|cuon|dịch\s+vụ|dich\s+vu|sản\s+phẩm|san\s+pham)?\s*(?:nào|nao)?\s*(?:cao|thấp|thap|rẻ|re|đắt|dat|mắc|mac|tốt|tot|mạnh|manh|lớn|lon|to|nhỏ|nho|rộng|rong|nhanh|mới|moi|nhẹ|nhe|nhiều|nhieu|ít|it)\s+(?:hơn|hon|nhất|nhat)\b/ui',
+            // Alternative option follow-up ("còn loại nào khác không?")
+            '/(?:^|\b)(?:còn|con)\s+(?:gói|goi|loại|loai|bản|ban|mẫu|mau|căn|can|phòng|phong|dòng|dong|cái|cai|bộ|bo|phương\s+án|lựa\s+chọn)\s+(?:nào\s+|nao\s+)?(?:khác|khac)\b/ui',
+            // Demonstrative back-reference ("gói đó", "loại này", "cái vừa rồi")
+            '/(?:^|\b)(?:gói|goi|loại|loai|bản|ban|mẫu|mau|căn|can|phòng|phong|dòng|dong|cái|cai|món|mon|cuốn|cuon|bộ|bo|dịch\s+vụ|dich\s+vu|sản\s+phẩm|san\s+pham)\s+(?:đó|này|nay|kia|ấy|ay|vừa\s+rồi|vua\s+roi|vừa\s+nói|vua\s+noi|ở\s+trên|o\s+tren)\b/ui',
+            // English comparative / demonstrative follow-up
+            '/\b(?:higher|lower|cheaper|more\s+expensive|better|bigger|larger|smaller|stronger|faster|other|another)\s+(?:one|tier|plan|package|option|model|version|type|room|unit)\b|\b(?:any|got|have)\s+(?:cheaper|higher|lower|better|other)\b|\b(?:that|this)\s+(?:one|plan|package|option|model|service|product|item)\b/i',
+        ];
+
+        foreach ($patterns as $pattern) {
+            if (preg_match($pattern, $core) === 1) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -775,12 +878,14 @@ class SatekCloudRagService
         $subQueries = $this->decomposeQuery($query);
 
         // Compute authoritative title-owner & rare-term anchors early so File-Level Pruning never drops dedicated service files
-        $titleOwnerTerms = $this->extractTitleOwnerTokens($primaryUserQuery, $index);
-        $rareTerms = $this->extractRareQueryTerms($primaryUserQuery, $idf, $vocab, max((int) $index['doc_count'], 1));
+        $primaryAnchorProbe = $this->stripComparativeAndWrapperNoise($primaryUserQuery);
+        $titleOwnerTerms = $this->extractTitleOwnerTokens($primaryAnchorProbe, $index);
+        $rareTerms = $this->extractRareQueryTerms($primaryAnchorProbe, $idf, $vocab, max((int) $index['doc_count'], 1));
         $isContextualFollowUp = $titleOwnerTerms === [] && $rareTerms === [] && $query !== $primaryUserQuery;
         if ($isContextualFollowUp) {
-            $titleOwnerTerms = $this->extractTitleOwnerTokens($query, $index);
-            $rareTerms = $this->extractRareQueryTerms($query, $idf, $vocab, max((int) $index['doc_count'], 1));
+            $ctxAnchorProbe = $this->stripComparativeAndWrapperNoise($query);
+            $titleOwnerTerms = $this->extractTitleOwnerTokens($ctxAnchorProbe, $index);
+            $rareTerms = $this->extractRareQueryTerms($ctxAnchorProbe, $idf, $vocab, max((int) $index['doc_count'], 1));
         }
 
         // Order must-cover terms by specificity (IDF descending) so ultra-rare attributes (e.g. "hoan", "uptime", "zirconia")

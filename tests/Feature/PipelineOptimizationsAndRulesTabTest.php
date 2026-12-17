@@ -8,6 +8,7 @@ use App\Services\Nlp\VietnameseTextHelper;
 use App\Services\Satek\GuardPromptDirectiveBuilder;
 use App\Services\Satek\ReplyPostProcessors\ChatboxFormattingProcessor;
 use App\Services\Satek\SatekChatGuardService;
+use App\Services\Satek\SatekCloudRagService;
 use App\Services\Satek\SatekFastRouterService;
 use App\Services\Satek\SatekOutputQualityGuardService;
 use App\Services\Satek\SecurityGuardrailPatterns;
@@ -417,5 +418,83 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
             ],
         ];
         $this->assertNull($router->evaluateDeterministic($pCustom, $guard->analyze($pCustom)));
+    }
+
+    public function test_pure_php_rag_anchors_comparative_and_polite_prefixed_followups_across_industries(): void
+    {
+        config([
+            'cloudflare.cloud_rag_enabled' => true,
+            'cloudflare.dense_rag_enabled' => false,
+            'cloudflare.reranker_enabled' => false,
+            'cloudflare.rag_reranker_enabled' => false,
+            'cloudflare.cloud_rag_min_tokens' => 500,
+            'cloudflare.cloud_rag_max_chunks' => 3,
+            'cloudflare.cloud_rag_max_chars' => 2500,
+        ]);
+
+        $guard = app(SatekChatGuardService::class);
+        $rag = app(SatekCloudRagService::class);
+
+        // Tenant 1: IT Cloud — comparative "cao hơn" must NOT be hijacked by "goi_web_nang_cao.txt"
+        $itPrompt = "Vai trò: Chuyên viên tư vấn AcmeCloud\n<knowledge_base>\n"
+            ."<file name=\"goi_web_co_ban.txt\"># Gói Website Web0 và Web1\n- Web0: 2.900.000đ.\n".str_repeat('Hỗ trợ kỹ thuật tiêu chuẩn cho doanh nghiệp nhỏ. ', 8)."</file>\n"
+            ."<file name=\"goi_web_nang_cao.txt\"># Gói Website Web2 và Web3\n- Web2: 7.900.000đ.\n- Web3: 14.900.000đ.\n".str_repeat('Thiết kế chuẩn responsive cho doanh nghiệp lớn. ', 8)."</file>\n"
+            ."<file name=\"vps_cloud.txt\"># Dịch vụ Máy chủ ảo VPS NVMe\n- VPS1: 2 vCPU, 4GB RAM, giá 320.000đ/tháng.\n- VPS2: 4 vCPU, 8GB RAM, giá 620.000đ/tháng.\n".str_repeat('Hạ tầng máy chủ trung tâm dữ liệu Tier 3 ổn định. ', 8)."</file>\n"
+            ."<file name=\"ten_mien_domain.txt\"># Bảng giá Tên miền\n- Tên miền .com: 330.000đ/năm.\n".str_repeat('Đăng ký chính chủ theo quy định VNNIC nhanh chóng. ', 8)."</file>\n"
+            ."<file name=\"email_doanh_nghiep.txt\"># Email Doanh nghiệp\n- Email Pro: 450.000đ/tháng.\n".str_repeat('Tương thích Outlook và Gmail bảo mật cao. ', 8)."</file>\n"
+            .'</knowledge_base>';
+
+        foreach (['Còn gói cao hơn thì sao?', 'Bên mình tư vấn giúp còn gói cao hơn thì sao?'] as $followUp) {
+            $payload = [
+                'model' => 'default',
+                'messages' => [
+                    ['role' => 'system', 'content' => $itPrompt],
+                    ['role' => 'user', 'content' => 'Cho mình xem gói VPS1'],
+                    ['role' => 'assistant', 'content' => 'VPS1 có 2 vCPU, 4GB RAM giá 320.000đ/tháng.'],
+                    ['role' => 'user', 'content' => $followUp],
+                ],
+            ];
+            $ctx = $guard->analyze($payload);
+            $res = $rag->compressPayload($payload, $ctx);
+
+            $this->assertTrue($res['compressed']);
+            $this->assertStringContainsString('620.000đ', (string) $res['payload']['messages'][0]['content']);
+        }
+
+        // Non-regression: explicit topic switch naming a concrete file/SKU must NOT stay stuck on VPS1
+        $switchPayload = [
+            'model' => 'default',
+            'messages' => [
+                ['role' => 'system', 'content' => $itPrompt],
+                ['role' => 'user', 'content' => 'Cho mình xem gói VPS1'],
+                ['role' => 'assistant', 'content' => 'VPS1 có 2 vCPU, 4GB RAM giá 320.000đ/tháng.'],
+                ['role' => 'user', 'content' => 'Gói website nâng cao Web3 giá bao nhiêu?'],
+            ],
+        ];
+        $switchRes = $rag->compressPayload($switchPayload, $guard->analyze($switchPayload));
+        $this->assertTrue($switchRes['compressed']);
+        $this->assertStringContainsString('14.900.000đ', (string) $switchRes['payload']['messages'][0]['content']);
+
+        // Tenant 2: Dental — long polite prefix (>= 50 chars) on comparative "rẻ hơn" must anchor on Implant
+        $dentalPrompt = "Vai trò: Tư vấn Nha khoa SmileCare\n<knowledge_base>\n"
+            ."<file name=\"nieng_rang.txt\"># Dịch vụ Niềng răng\n- Invisalign: 65.000.000đ.\n".str_repeat('Bác sĩ chuyên khoa chỉnh nha thăm khám miễn phí. ', 8)."</file>\n"
+            ."<file name=\"boc_rang_su.txt\"># Dịch vụ Bọc răng sứ\n- Cercon50: 6.500.000đ/răng.\n".str_repeat('Mài răng tối thiểu bảo tồn tủy thật tự nhiên. ', 8)."</file>\n"
+            ."<file name=\"implant.txt\"># Trồng răng Implant phục hình\n- Implant Hàn Quốc Osstem: 14.000.000đ/trụ.\n- Implant Thụy Sĩ Straumann: 29.000.000đ/trụ.\n".str_repeat('Phòng phẫu thuật vô trùng khép kín chuẩn Bộ Y tế. ', 8)."</file>\n"
+            ."<file name=\"tay_trang.txt\"># Tẩy trắng răng Laser\n- Tẩy trắng Laser: 1.800.000đ/lần.\n".str_repeat('Không ê buốt an toàn cho men răng nhạy cảm. ', 8)."</file>\n"
+            ."<file name=\"gio_mo_cua.txt\"># Giờ mở cửa\n- Mở cửa 08:00 - 20:00 mỗi ngày.\n".str_repeat('Hệ thống 3 chi nhánh tại trung tâm thành phố. ', 8)."</file>\n"
+            .'</knowledge_base>';
+
+        $dentalPayload = [
+            'model' => 'default',
+            'messages' => [
+                ['role' => 'system', 'content' => $dentalPrompt],
+                ['role' => 'user', 'content' => 'Implant Straumann giá sao?'],
+                ['role' => 'assistant', 'content' => 'Implant Thụy Sĩ Straumann giá 29.000.000đ/trụ.'],
+                ['role' => 'user', 'content' => 'Bên mình tư vấn giúp còn loại rẻ hơn thì bao nhiêu?'],
+            ],
+        ];
+        $dentalRes = $rag->compressPayload($dentalPayload, $guard->analyze($dentalPayload));
+        $this->assertTrue($dentalRes['compressed']);
+        $this->assertStringContainsString('14.000.000đ', (string) $dentalRes['payload']['messages'][0]['content']);
     }
 }
