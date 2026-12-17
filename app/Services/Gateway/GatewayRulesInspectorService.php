@@ -12,6 +12,7 @@ use App\Services\Nlp\LeadAndSummaryExtractor;
 use App\Services\Nlp\VietnameseTextHelper;
 use App\Services\Satek\SatekChatGuardService;
 use App\Services\Satek\SatekCloudRagService;
+use App\Services\Satek\SatekFastRouterService;
 use App\Services\Satek\SecurityGuardrailPatterns;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -30,6 +31,7 @@ class GatewayRulesInspectorService
         private readonly VietnameseTextHelper $text,
         private readonly LeadAndSummaryExtractor $lead,
         private readonly SatekChatGuardService $chatGuard,
+        private readonly ?SatekFastRouterService $fastRouter = null,
     ) {}
 
     /**
@@ -326,49 +328,91 @@ class GatewayRulesInspectorService
             }
         }
 
-        // Final verdict
+        // Build the exact real 0ms bot reply using the production FastPathRefusalBuilder / SatekFastRouterService
+        $botReply = null;
+        $botReplyLabel = null;
+        $previewCtx = [
+            'is_satek' => true,
+            'expects_satek_json' => false,
+            'language' => $language,
+            'latest_user_message' => $raw,
+            'extracted_name' => $extractedName,
+            'extracted_phone' => $extractedPhone,
+            'effective_name' => $extractedName,
+            'effective_phone' => $extractedPhone,
+            'parsed' => [
+                'role' => 'Trợ lý tư vấn AI',
+                'pronoun_register' => 'warm',
+                'bot_pronoun' => 'em',
+                'response_style' => 'friendly',
+                'system_prompt' => '',
+            ],
+        ];
+        $previewPayload = [
+            'model' => 'default',
+            'messages' => [
+                ['role' => 'user', 'content' => $raw],
+            ],
+        ];
+
+        // Final verdict + real preview reply
         if ($securityMatch !== null) {
+            $refusalBody = $this->chatGuard->buildFastPathRefusalBody($previewCtx, $previewPayload, 'security');
+            $botReply = $this->extractPreviewReply($refusalBody);
+            $botReplyLabel = 'Phản hồi mẫu gửi khách ngay tại F1 (0đ)';
             $verdict = [
                 'status' => 'blocked',
-                'stage' => 'F1 · Security Guardrail',
+                'stage' => 'F1 · Bảo mật Guardrail',
                 'title' => 'Chặn ngay tại F1 (0ms · 0 token)',
-                'reason' => $securityMatch['label'].' — khớp đoạn: "'.$securityMatch['matched'].'"'.($hasInvisibleChars ? ' (phát hiện & đã bóc ký tự ẩn Unicode)' : ''),
+                'reason' => $securityMatch['label'].' — khớp đoạn: "'.$securityMatch['matched'].'"'.($hasInvisibleChars ? ' (đã bóc ký tự ẩn Unicode)' : ''),
             ];
         } elseif ($lengthReason !== null) {
+            $refusalBody = $this->chatGuard->buildFastPathRefusalBody($previewCtx, $previewPayload, 'too_long');
+            $botReply = $this->extractPreviewReply($refusalBody);
+            $botReplyLabel = 'Phản hồi mẫu gửi khách ngay tại F1 (0đ)';
             $verdict = [
                 'status' => 'blocked',
-                'stage' => 'F1 · Length / DoS Guard',
+                'stage' => 'F1 · Chặn độ dài / Spam lặp',
                 'title' => 'Chặn ngay tại F1 (0ms · 0 token)',
                 'reason' => $lengthReason,
             ];
         } elseif ($isMediaOnly) {
+            $refusalBody = $this->chatGuard->buildFastPathRefusalBody($previewCtx, $previewPayload, 'media');
+            $botReply = $this->extractPreviewReply($refusalBody);
+            $botReplyLabel = 'Phản hồi mẫu gửi khách ngay tại F1 (0đ)';
             $verdict = [
                 'status' => 'blocked',
-                'stage' => 'F1 · Media-Only Guard',
+                'stage' => 'F1 · Chặn chỉ gửi ảnh',
                 'title' => 'Hướng dẫn gửi chữ tại F1 (0ms · 0 token)',
                 'reason' => "Khách đính kèm ảnh/tệp nhưng phần chữ chỉ có {$chars} ký tự (< 12 ký tự).",
             ];
         } elseif ($f2Route !== null) {
+            $router = $this->fastRouter ?? app(SatekFastRouterService::class);
+            $det = $router->evaluateDeterministic($previewPayload, $previewCtx);
+            $botReply = is_array($det['body'] ?? null) ? $this->extractPreviewReply($det['body']) : null;
+            $botReplyLabel = 'Phản hồi mẫu gửi khách ngay tại F2 (0đ)';
             $verdict = [
                 'status' => 'fast',
-                'stage' => 'F2 · Fast-Path',
+                'stage' => 'F2 · Trả nhanh 0đ',
                 'title' => 'Trả lời tức thì tại F2 (0ms · 0 token)',
                 'reason' => $f2Route['label'].' ('.$f2Route['key'].')',
             ];
         } elseif ($triggersF3) {
             $f3Model = $isProdLuna ? 'GPT-6 Luna (none)' : 'Model nhẹ 20B';
+            $botReplyLabel = 'Luồng xử lý tiếp theo (không gọi AI trong chế độ kiểm thử này)';
             $verdict = [
                 'status' => 'normalize',
-                'stage' => 'F3 → F4 Reranker',
-                'title' => "Kích hoạt F3 Chuẩn hóa tiếng Việt ({$f3Model})",
-                'reason' => 'Phát hiện câu không dấu / dính lỗi gõ Telex hoặc teencode → F3 chuẩn hóa rồi quét lại F1/F2 và chuyển sang F4 Reranker.',
+                'stage' => 'F3 · Sửa chính tả → F4',
+                'title' => "Kích hoạt F3 sửa chính tả ({$f3Model})",
+                'reason' => 'Phát hiện câu không dấu / Telex hoặc teencode → F3 chuẩn hóa sang tiếng Việt có dấu, quét lại F1/F2 rồi chuyển sang F4 Reranker.',
             ];
         } else {
+            $botReplyLabel = 'Luồng xử lý tiếp theo (không gọi AI trong chế độ kiểm thử này)';
             $verdict = [
                 'status' => 'pass',
-                'stage' => 'F4 · Batch Reranker',
-                'title' => 'Sạch — Bỏ qua F3 (0ms), đi thẳng vào F4 Reranker',
-                'reason' => 'Câu đã chuẩn tiếng Việt có dấu / tiếng Anh · Kiểm tra Q&A, Semantic Cache và phân loại Trong/Ngoài Scope tại F4.',
+                'stage' => 'F4 · So khớp Q&A / Cache',
+                'title' => 'Hợp lệ — Bỏ qua F3 (0ms), đi thẳng vào F4 Reranker',
+                'reason' => 'Câu sạch & chuẩn dấu · Sẽ kiểm tra Q&A, Semantic Cache (0đ) trước khi gọi AI đọc kho kiến thức.',
             ];
         }
 
@@ -383,6 +427,8 @@ class GatewayRulesInspectorService
             'has_invisible_chars' => $hasInvisibleChars,
             'has_media' => $hasMedia,
             'verdict' => $verdict,
+            'bot_reply' => $botReply,
+            'bot_reply_label' => $botReplyLabel,
             'checks' => [
                 'f1_security' => $securityMatch,
                 'f1_length' => $lengthReason,
@@ -393,6 +439,24 @@ class GatewayRulesInspectorService
                 'extracted_phone' => $extractedPhone,
             ],
         ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $body
+     */
+    private function extractPreviewReply(array $body): ?string
+    {
+        $raw = $body['choices'][0]['message']['content'] ?? null;
+        if (! is_string($raw) || trim($raw) === '') {
+            return null;
+        }
+
+        $decoded = $this->chatGuard->decodeJsonContent($raw);
+        if (is_array($decoded) && is_string($decoded['reply'] ?? null) && trim($decoded['reply']) !== '') {
+            return trim($decoded['reply']);
+        }
+
+        return trim($raw);
     }
 
     /**

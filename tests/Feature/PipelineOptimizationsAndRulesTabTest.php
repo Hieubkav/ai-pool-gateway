@@ -328,6 +328,7 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
             ->json();
         $this->assertSame('blocked', $rHack['verdict']['status']);
         $this->assertTrue($rHack['has_invisible_chars']);
+        $this->assertNotEmpty($rHack['bot_reply']);
 
         $rGreet = $this->withSession($session)
             ->postJson('/admin/rules/test', ['message' => 'Chào shop'])
@@ -335,6 +336,7 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
             ->json();
         $this->assertSame('fast', $rGreet['verdict']['status']);
         $this->assertSame('router:greeting', $rGreet['checks']['f2_fast_path']['key']);
+        $this->assertNotEmpty($rGreet['bot_reply']);
 
         $rTypo = $this->withSession($session)
             ->postJson('/admin/rules/test', ['message' => 'gói niềng răng giá bao nhiu zậy'])

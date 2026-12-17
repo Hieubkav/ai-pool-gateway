@@ -1801,41 +1801,72 @@
         }
         .rules-verdict {
             display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-            flex-wrap: wrap;
-            padding: 12px 14px;
+            flex-direction: column;
+            gap: 8px;
+            padding: 14px 16px;
             border-radius: var(--radius-md);
             background: var(--canvas);
             border: 1px solid var(--grey-200);
+            border-left-width: 3px;
         }
-        .rules-verdict.is-blocked { background: var(--err-bg); border-color: hsla(356, 70%, 50%, 0.22); }
-        .rules-verdict.is-fast { background: var(--ok-bg); border-color: hsla(146, 60%, 38%, 0.22); }
-        .rules-verdict.is-normalize { background: var(--warn-bg); border-color: hsla(36, 86%, 46%, 0.25); }
-        .rules-verdict.is-pass { background: var(--primary-100); border-color: hsla(230, 70%, 54%, 0.2); }
-        .rules-verdict-main {
+        .rules-verdict.is-blocked { border-left-color: var(--err-accent); }
+        .rules-verdict.is-fast { border-left-color: var(--ok-dot); }
+        .rules-verdict.is-normalize { border-left-color: var(--warn-dot); }
+        .rules-verdict.is-pass { border-left-color: var(--primary-500); }
+        .rules-verdict-top {
             display: flex;
             align-items: center;
+            justify-content: space-between;
             gap: 10px;
             flex-wrap: wrap;
+        }
+        .rules-verdict-head-left {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
             min-width: 0;
-            flex: 1;
         }
         .rules-verdict-title {
             font-size: 13.5px;
+            font-weight: 700;
             color: var(--grey-900);
-            margin-right: 6px;
         }
         .rules-verdict-reason {
+            margin: 0;
             font-size: 12.5px;
             color: var(--grey-700);
+            line-height: 1.5;
         }
         .rules-verdict-ms {
-            font-size: 12px;
+            font-size: 11.5px;
             font-weight: 600;
             color: var(--grey-500);
             white-space: nowrap;
+        }
+        .rules-reply-preview {
+            margin-top: 4px;
+            padding-top: 10px;
+            border-top: 1px dashed var(--grey-200);
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        .rules-reply-label {
+            font-size: 11.5px;
+            font-weight: 600;
+            color: var(--grey-500);
+        }
+        .rules-reply-bubble {
+            background: var(--surface);
+            border: 1px solid var(--grey-200);
+            border-radius: 10px 10px 10px 4px;
+            padding: 10px 14px;
+            font-size: 13px;
+            color: var(--grey-900);
+            line-height: 1.55;
+            white-space: pre-wrap;
+            max-width: 68ch;
         }
 
         /* Clean Divider Lists (RUI-122, RUI-124) */

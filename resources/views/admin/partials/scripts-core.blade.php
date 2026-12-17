@@ -661,6 +661,19 @@
                 if (reasonEl) reasonEl.textContent = v.reason || '';
                 var msEl = document.getElementById('rules-verdict-ms');
                 if (msEl) msEl.textContent = (d.elapsed_ms ?? 0) + ' ms · 0 tok · ' + (d.language || 'VI');
+
+                var replyWrap = document.getElementById('rules-reply-wrap');
+                var replyLabel = document.getElementById('rules-reply-label');
+                var replyText = document.getElementById('rules-reply-text');
+                if (replyWrap && replyText) {
+                    if (d.bot_reply) {
+                        if (replyLabel) replyLabel.textContent = d.bot_reply_label || 'Phản hồi gửi khách (0đ)';
+                        replyText.textContent = d.bot_reply;
+                        replyWrap.hidden = false;
+                    } else {
+                        replyWrap.hidden = true;
+                    }
+                }
                 resBox.hidden = false;
             })
             .catch(function () {
