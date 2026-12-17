@@ -592,9 +592,11 @@ class SatekCloudRagService
                 return true;
             }
 
-            // Pure ASCII non-diacritic technical/foreign word >= 5 chars (cannot be a short VI syllable homograph)
-            $isPureAsciiLong = preg_match('/^[a-z]{5,24}$/', $w) === 1;
-            if ($isPureAsciiLong && $dfRatio <= 0.45 && ! in_array($w, self::GENERIC_BOILERPLATE_TOKENS, true)) {
+            // Pure ASCII non-Vietnamese technical/brand/product word (e.g. rust, java, node, yoga, nail, hosting, docker, invisalign):
+            // - Length >= 5 OR >= 3 with unmistakable non-Vietnamese syllable phonology (cannot collide with short VI homographs)
+            // - Exempt small KBs ($docTotal <= 4) from dfRatio <= 0.45 because a 1-2 file KB naturally has dfRatio >= 0.50!
+            $isNonViDomainWord = $this->isNonVietnameseAsciiToken($w);
+            if ($isNonViDomainWord && ($docTotal <= 4 || $dfRatio <= 0.45) && ! in_array($w, self::GENERIC_BOILERPLATE_TOKENS, true)) {
                 return true;
             }
         }
@@ -624,6 +626,38 @@ class SatekCloudRagService
                     return true;
                 }
             }
+        }
+
+        return false;
+    }
+
+    /**
+     * Identify pure-ASCII technical, brand, or foreign domain tokens (3–24 chars) that cannot collide
+     * with short native Vietnamese homographs (e.g. "rust", "java", "node", "yoga", "nail", "spa", "hosting", "docker").
+     */
+    private function isNonVietnameseAsciiToken(string $word): bool
+    {
+        $len = strlen($word);
+        if ($len < 3 || $len > 24 || preg_match('/^[a-z]+$/', $word) !== 1) {
+            return false;
+        }
+
+        if ($len >= 5) {
+            return true;
+        }
+
+        // 3–4 char pure-ASCII words: accept only when phonologically impossible as a single native Vietnamese syllable
+        // 1. Letters absent from standard Vietnamese alphabet (f, j, w, z)
+        if (preg_match('/[fjwz]/', $word) === 1) {
+            return true;
+        }
+        // 2. Multi-syllable structure (vowel -> consonant -> vowel, e.g. node, yoga, visa, ruby, momo, ipad, sofa, api)
+        if (preg_match('/[aeiouy][bcdfghklmnpqrstvx]+[aeiouy]/', $word) === 1) {
+            return true;
+        }
+        // 3. Impossible Vietnamese final consonant or consonant cluster (e.g. rust, dart, bash, curl, html, json, spa, sql, app, dev)
+        if (preg_match('/[bdflqrsvx]$|(?:st|sk|sp|sc|sh|pr|pl|br|bl|cr|cl|dr|gr|kr|sl|sm|sn|rt|rd|rk|rb|lt|ld|lk|nd|nt|nk|mp|pt|ct|ck|ss|ll|tt|dd|gg|pp|bb|cc|kk|oo|ee)/', $word) === 1) {
+            return true;
         }
 
         return false;

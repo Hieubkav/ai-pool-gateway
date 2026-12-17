@@ -608,5 +608,22 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         $this->assertSame(100.0, (float) ($byKey['multiturn'] ?? 0));
         $this->assertSame(100.0, (float) ($byKey['typo'] ?? 0));
         $this->assertSame(100.0, (float) ($byKey['homonym'] ?? 0));
+
+        // 5. Single-file KB (docTotal=1) with 4-letter tech/domain word ("rust") MUST resolve IN-SCOPE while OOS stays Lite
+        $singleFileKb = "<knowledge_base>\n<file name=\"tai_lieu_moi.txt\"># Hướng dẫn cài đặt Rust trên Windows và Linux\n- Chạy lệnh cài rustup từ trang chủ rust-lang.org, sau đó kiểm tra bằng cargo --version.\n</file>\n</knowledge_base>";
+        $rustRes = $this->withSession($session)
+            ->postJson('/admin/rag/test', ['custom_kb' => $singleFileKb, 'question' => 'Cách cài rust'])
+            ->assertOk()
+            ->json();
+        $this->assertSame('in_scope', $rustRes['routing']['status']);
+        $this->assertTrue($rustRes['routing']['sends_files_to_llm']);
+        $this->assertStringContainsString('rustup', (string) $rustRes['routing']['direct_answer']);
+
+        $rustOos = $this->withSession($session)
+            ->postJson('/admin/rag/test', ['custom_kb' => $singleFileKb, 'question' => 'Con voi nặng mấy ký?'])
+            ->assertOk()
+            ->json();
+        $this->assertSame('out_of_scope', $rustOos['routing']['status']);
+        $this->assertFalse($rustOos['routing']['sends_files_to_llm']);
     }
 }
