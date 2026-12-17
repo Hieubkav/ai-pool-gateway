@@ -11,12 +11,23 @@
     $rate60 = (int) config('cloudflare.rate_limit_60s', 20);
     $dupLimit = (int) config('cloudflare.abuse_duplicate_limit_per_min', 8);
 
+    $connectedApiNames = isset($apiTokens)
+        ? $apiTokens->pluck('name')->filter(fn ($n) => is_string($n) && trim($n) !== '')->unique()->values()
+        : collect();
+    $apiPreview = $connectedApiNames->take(3)->implode(', ');
+    if ($connectedApiNames->count() > 3) {
+        $apiPreview .= ' +'.($connectedApiNames->count() - 3).' khác';
+    }
+    $rateDesc = $apiPreview !== ''
+        ? "Tối đa {$rate60} tin/phút tính theo từng phiên khách. Không chặn theo IP nên không khóa nhầm máy chủ gọi API ({$apiPreview})."
+        : "Tối đa {$rate60} tin/phút tính riêng theo từng phiên chat của khách (không chặn theo IP máy chủ gọi API).";
+
     $f1Cards = [
         [
             'label' => 'Tốc độ gửi tin',
             'metric' => $rate10.' tin / 10s',
             'enabled' => (bool) config('cloudflare.rate_limit_enabled', true),
-            'desc' => "Tối đa {$rate60} tin/phút mỗi khách. Không khóa nhầm máy chủ CRM.",
+            'desc' => $rateDesc,
         ],
         [
             'label' => 'Gửi lặp y hệt',

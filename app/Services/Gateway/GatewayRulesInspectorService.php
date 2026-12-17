@@ -81,7 +81,7 @@ class GatewayRulesInspectorService
                     'metric' => sprintf('%d tin / 10s · %d tin / 60s', (int) config('cloudflare.rate_limit_10s', 6), (int) config('cloudflare.rate_limit_60s', 20)),
                     'enabled' => (bool) config('cloudflare.rate_limit_enabled', true),
                     'storage' => 'Cache · gw_rl_10s / 60s',
-                    'detail' => 'Khóa riêng theo phiên khách (sessionKey) để không bao giờ chặn nhầm IP server CRM.',
+                    'detail' => 'Tính riêng theo từng phiên hội thoại của khách (widget/chat hoặc X-Session-Id), không chặn theo IP máy chủ gọi API.',
                 ],
                 [
                     'id' => 'abuse_burst',
