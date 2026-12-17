@@ -12,7 +12,7 @@ class SatekCloudRagService
 
     public const RAG_INDEX_CACHE_PREFIX = 'satek_cloud_rag';
 
-    public const RAG_INDEX_CACHE_VERSION = 'v18';
+    public const RAG_INDEX_CACHE_VERSION = 'v19';
 
     /** @var array<string, array<string, mixed>> Per-request in-memory memo to avoid duplicate Cache::get calls */
     private array $requestIndexMemo = [];

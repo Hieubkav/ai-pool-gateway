@@ -357,6 +357,83 @@ class SatekPromptParser
             array_shift($chunks);
         }
 
+        return $this->absorbHeaderOnlyLeadChunk($chunks, $source);
+    }
+
+    /**
+     * Collapse hollow file-banner lead chunks (title + decorative "====" border + optional URL lines,
+     * with no substantive body/pricing) so they never steal RAG slot #1 from real content chunks,
+     * while preserving any file-level service URLs on the real section chunks.
+     *
+     * @param  list<array{source: string, title: string, content: string}>  $chunks
+     * @return list<array{source: string, title: string, content: string}>
+     */
+    private function absorbHeaderOnlyLeadChunk(array $chunks, string $source): array
+    {
+        if (count($chunks) <= 1 || ($chunks[0]['title'] ?? '') !== $source) {
+            return $chunks;
+        }
+
+        $leadContent = trim((string) ($chunks[0]['content'] ?? ''));
+        if ($leadContent === '' || mb_strlen($leadContent, 'UTF-8') > 360) {
+            return $chunks;
+        }
+
+        // Never drop a lead chunk that already carries concrete pricing, bullet lists, or multi-sentence facts
+        if (preg_match('/\d+[.,]\d{3}|\d+\s*(?:đ|vnđ|vnd|k\b|triệu|tr\b|%|usd|\$)/ui', $leadContent) === 1) {
+            return $chunks;
+        }
+
+        $rawLines = preg_split('/\R/u', $leadContent) ?: [];
+        $metaUrlLines = [];
+        $bodyLines = [];
+
+        foreach ($rawLines as $rawLine) {
+            $line = trim($rawLine);
+            if ($line === '' || preg_match('/^[=\-*_~#─━·•]{3,}$/u', $line) === 1) {
+                continue;
+            }
+            if (preg_match('/^[-*•]\s+|\A\d+[.)]\s+/u', $line) === 1) {
+                return $chunks;
+            }
+            if (
+                preg_match('/https?:\/\/\S+/i', $line) === 1
+                || preg_match('/^(?:trang|link|url|website|nguồn|source|page|cập\s+nhật|updated)\b[^:\n]{0,40}:\s*\S+/ui', $line) === 1
+            ) {
+                $metaUrlLines[] = $line;
+                continue;
+            }
+            $bodyLines[] = $line;
+        }
+
+        // Hollow banner stub = at most 1 title heading line (<= 140 chars) and zero substantive body paragraphs
+        if (count($bodyLines) > 1) {
+            return $chunks;
+        }
+        if (count($bodyLines) === 1 && mb_strlen($bodyLines[0], 'UTF-8') > 140) {
+            return $chunks;
+        }
+
+        array_shift($chunks);
+
+        if ($metaUrlLines !== []) {
+            $metaBlock = trim(implode("\n", $metaUrlLines));
+            if ($metaBlock !== '' && mb_strlen($metaBlock, 'UTF-8') <= 240) {
+                foreach ($chunks as $idx => $chunk) {
+                    $existing = (string) ($chunk['content'] ?? '');
+                    $missingLines = [];
+                    foreach ($metaUrlLines as $ml) {
+                        if (! str_contains($existing, $ml)) {
+                            $missingLines[] = $ml;
+                        }
+                    }
+                    if ($missingLines !== []) {
+                        $chunks[$idx]['content'] = rtrim($existing)."\n".implode("\n", $missingLines);
+                    }
+                }
+            }
+        }
+
         return $chunks;
     }
 

@@ -853,4 +853,61 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         $rustHints = $fastRouter->evaluate($rustPayload, $guard->analyze($rustPayload), runDeterministic: false);
         $this->assertTrue($rustHints['has_kb_overlap']);
     }
+
+    public function test_hollow_banner_header_chunks_are_absorbed_and_urls_preserved_multi_tenant(): void
+    {
+        $parser = app(\App\Services\Nlp\SatekPromptParser::class);
+
+        // 1. IT/Hosting banner stub with "====" border + service URL
+        $hostingKb = <<<'TXT'
+Vai trò: Chuyên viên tư vấn hạ tầng
+
+<knowledge_base>
+<file name="file-vps-hosting.txt">
+DỊCH VỤ VPS, WEB HOSTING & DEDICATED SERVER
+=========================================================
+Trang dịch vụ: https://cloud-demo.test/vps-hosting
+
+[1. BẢNG GIÁ VPS SSD]
+- VPS 1: 150.000đ/tháng, 2 vCPU, 2GB RAM.
+
+[2. BẢNG GIÁ WEB HOSTING (Shared Hosting - cPanel - NVMe)]
+- Gói Starter: 69.000đ/tháng, 6GB NVMe, miễn phí SSL.
+- Gói Pro: 139.000đ/tháng, 15GB NVMe, 4 CPU Core.
+</file>
+</knowledge_base>
+TXT;
+
+        $parsed = $parser->parse([['role' => 'system', 'content' => $hostingKb]]);
+        $chunks = $parsed['knowledge_chunks'];
+
+        $this->assertCount(2, $chunks, 'Hollow 156-char banner stub must NOT be emitted as a standalone chunk.');
+        $this->assertStringContainsString('BẢNG GIÁ VPS', $chunks[0]['title']);
+        $this->assertStringContainsString('BẢNG GIÁ WEB HOSTING', $chunks[1]['title']);
+        $this->assertStringContainsString('https://cloud-demo.test/vps-hosting', $chunks[1]['content']);
+
+        // 2. Multi-tenant Dental clinic banner stub
+        $dentalKb = <<<'TXT'
+Vai trò: Chuyên viên tư vấn Nha khoa
+
+<knowledge_base>
+<file name="bang-gia-nha-khoa.txt">
+BẢNG GIÁ DỊCH VỤ NHA KHOA BÌNH AN
+=============================================
+Trang bảng giá: https://nhakhoa-demo.test/bang-gia
+
+[1. NIỀNG RĂNG CHỈNH NHA]
+- Niềng răng mắc cài sứ: 35.000.000đ trọn gói.
+
+[2. CẤY GHÉP IMPLANT]
+- Implant Thụy Sĩ: 25.000.000đ/trụ.
+</file>
+</knowledge_base>
+TXT;
+
+        $dentalParsed = $parser->parse([['role' => 'system', 'content' => $dentalKb]]);
+        $this->assertCount(2, $dentalParsed['knowledge_chunks']);
+        $this->assertStringContainsString('https://nhakhoa-demo.test/bang-gia', $dentalParsed['knowledge_chunks'][0]['content']);
+        $this->assertStringContainsString('35.000.000đ', $dentalParsed['knowledge_chunks'][0]['content']);
+    }
 }
