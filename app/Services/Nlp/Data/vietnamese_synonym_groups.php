@@ -77,7 +77,7 @@ return [
     ['web', 'website', 'trang web', 'thiet ke web', 'lam web', 'web app', 'landing page', 'online store', 'web design', 'web development'],
     ['ban hang', 'cua hang online', 'thuong mai dien tu', 'tmdt', 'ecommerce', 'e commerce', 'online shop'],
     ['ten mien', 'domain', 'subdomain', 'dang ky ten mien', 'tra cuu ten mien', 'whois', 'dns'],
-    ['luu tru', 'hosting', 'web hosting', 'shared hosting', 'cpanel', 'nvme hosting'],
+    ['luu tru website', 'luu tru web', 'luu tru', 'hosting', 'web hosting', 'shared hosting', 'cpanel', 'nvme hosting'],
     ['may chu', 'may chu ao', 'may chu rieng', 'server', 'vps', 'dedicated', 'dedicated server', 'cloud server', 'colocation'],
     ['uptime', 'sla', 'cam ket hoat dong', 'thoi gian hoat dong', 'on dinh', 'availability', 'downtime'],
     ['sao luu', 'khoi phuc', 'du phong', 'backup', 'restore', 'snapshot', 'disaster recovery'],

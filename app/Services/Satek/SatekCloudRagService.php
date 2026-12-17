@@ -1048,8 +1048,63 @@ class SatekCloudRagService
             static fn (string $t): bool => strlen($t) >= 3 && ! isset($boilerplateSet[$t])
         ));
 
+        $qnaQuestionNorm = ' '.$this->text->normalizeForSearch((string) ($qna['question'] ?? '')).' ';
+        $qnaFullNorm = ' '.$this->text->normalizeForSearch(((string) ($qna['question'] ?? '')).' '.((string) ($qna['answer'] ?? ''))).' ';
         $qnaQuestionSet = array_flip($this->text->tokenize((string) ($qna['question'] ?? ''), false));
         $qnaFullSet = array_flip($this->text->tokenize(((string) ($qna['question'] ?? '')).' '.((string) ($qna['answer'] ?? '')), false));
+
+        // 1. Compound semantic concept guard (domain-agnostic via VietnameseTextHelper taxonomy):
+        // If the query contains a multi-word domain compound (e.g. "lưu trữ website" -> "hosting",
+        // "chỉnh nha" -> "niềng răng"), require the Q&A to actually cover that compound or its synonym
+        // so a stray broken syllable in the answer footer (e.g. "Lưu ý" matching "lưu") never hijacks the answer.
+        $matchedGroups = $this->text->findMatchedSynonymGroups($question);
+        $compoundGroups = [];
+        foreach ($matchedGroups as $hit) {
+            $phrase = trim((string) ($hit['matched_phrase'] ?? ''));
+            if (! str_contains($phrase, ' ')) {
+                continue;
+            }
+            $phraseTokens = array_values(array_filter(explode(' ', $phrase), static fn (string $t): bool => $t !== ''));
+            $hasSpecificInPhrase = false;
+            foreach ($phraseTokens as $pt) {
+                if (strlen($pt) >= 3 && ! isset($boilerplateSet[$pt])) {
+                    $hasSpecificInPhrase = true;
+                    break;
+                }
+            }
+            if ($hasSpecificInPhrase) {
+                $compoundGroups[] = $hit;
+            }
+        }
+
+        if ($compoundGroups !== []) {
+            $anyCompoundInQuestion = false;
+            foreach ($compoundGroups as $hit) {
+                $inQuestion = false;
+                $inFull = false;
+                foreach ($hit['group'] as $syn) {
+                    $needle = ' '.$syn.' ';
+                    if (str_contains($qnaQuestionNorm, $needle)) {
+                        $inQuestion = true;
+                        $inFull = true;
+                        break;
+                    }
+                    if (! $inFull && str_contains($qnaFullNorm, $needle)) {
+                        $inFull = true;
+                    }
+                }
+                if (! $inFull) {
+                    return false;
+                }
+                if ($inQuestion) {
+                    $anyCompoundInQuestion = true;
+                }
+            }
+
+            if ($anyCompoundInQuestion) {
+                return true;
+            }
+        }
 
         if ($specificTokens === []) {
             $hits = 0;

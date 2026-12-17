@@ -910,5 +910,31 @@ TXT;
         $this->assertCount(2, $dentalParsed['knowledge_chunks']);
         $this->assertStringContainsString('https://nhakhoa-demo.test/bang-gia', $dentalParsed['knowledge_chunks'][0]['content']);
         $this->assertStringContainsString('35.000.000đ', $dentalParsed['knowledge_chunks'][0]['content']);
+
+        // 3. Compound semantic Q&A guard (SSOT): "dịch vụ lưu trữ website" must NOT be hijacked by a Landing Page Q&A
+        // whose answer happens to contain "Lưu ý", and MUST match a Web Hosting Q&A via Vietnamese synonym taxonomy!
+        $rag = app(SatekCloudRagService::class);
+        $landingPageQna = [
+            'question' => 'Có mẫu demo Landing Page hay thiết kế website theo yêu cầu không?',
+            'answer' => 'Có sẵn mẫu demo Landing Page theo ngành. Lưu ý: Khung chat trực tuyến chỉ hỗ trợ nhắn văn bản.',
+        ];
+        $hostingQna = [
+            'question' => 'Bảng giá Web Hosting NVMe gồm những gói nào?',
+            'answer' => 'Shared Web Hosting NVMe từ 69.000đ/tháng đến 179.000đ/tháng, miễn phí SSL.',
+        ];
+        $this->assertFalse($rag->hasSpecificQnaOverlap('dịch vụ lưu trữ website', $landingPageQna));
+        $this->assertTrue($rag->hasSpecificQnaOverlap('dịch vụ lưu trữ website', $hostingQna));
+
+        // 4. Multi-tenant Dental compound Q&A guard: "dịch vụ chỉnh nha" must reject Implant Q&A and accept Niềng răng Q&A
+        $implantQna = [
+            'question' => 'Trồng răng Implant giá bao nhiêu?',
+            'answer' => 'Implant từ 14.000.000đ/trụ. Lưu ý chỉnh lịch hẹn trước 1 ngày.',
+        ];
+        $bracesQna = [
+            'question' => 'Bảng giá niềng răng mắc cài và trong suốt?',
+            'answer' => 'Niềng răng mắc cài 28.000.000đ, Invisalign 65.000.000đ.',
+        ];
+        $this->assertFalse($rag->hasSpecificQnaOverlap('dịch vụ chỉnh nha', $implantQna));
+        $this->assertTrue($rag->hasSpecificQnaOverlap('dịch vụ chỉnh nha', $bracesQna));
     }
 }

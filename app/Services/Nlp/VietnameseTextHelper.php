@@ -76,6 +76,21 @@ class VietnameseTextHelper
     }
 
     /**
+     * Find all matched synonym taxonomy groups for a raw query string (domain-agnostic SSOT).
+     *
+     * @return list<array{group: list<string>, matched_phrase: string}>
+     */
+    public function findMatchedSynonymGroups(string $text): array
+    {
+        $norm = $this->normalizeForSearch($text);
+        if ($norm === '') {
+            return [];
+        }
+
+        return $this->matchSynonymGroups($norm);
+    }
+
+    /**
      * Find all synonym groups matching a normalized query in O(query_tokens) via inverted index.
      *
      * @return list<array{group: list<string>, matched_phrase: string}>
