@@ -1355,7 +1355,35 @@ class SatekCloudRagService
             $tryAdd($urlMatchedIds[0], true);
         }
 
-        // 5a. Guarantee authoritative rare-term / title-owner chunks FIRST (IDF-sorted with compound-phrase & file-affinity scoring)
+        // 5a-0b. Semantic Dense Winner Protection (BGE-M3):
+        // When BGE-M3 finds a strong semantic match (e.g. Vietnamese paraphrase "dịch vụ lưu trữ web" -> "Web Hosting",
+        // or cross-lingual query), protect the top dense winner(s) BEFORE lexical single-word anchor seeding can fill all slots.
+        if ($topDenseIdx !== null) {
+            $topDenseScore = (float) ($this->lastDenseSimByIdx[$topDenseIdx] ?? 0.0);
+            $isStrongSingleTopicSemantic = $matchedSkuTokens === []
+                && count($subQueries) < 2
+                && $topDenseScore >= 0.55;
+
+            if ($oovRatio >= 0.35 || $isStrongSingleTopicSemantic) {
+                $tryAdd($topDenseIdx, true);
+
+                // If BGE-M3 #2 is also a strong co-winner (within 0.035 of #1, e.g. service overview + pricing table), keep it too
+                if ($isStrongSingleTopicSemantic && $limit >= 3 && count($this->lastDenseSimByIdx) >= 2) {
+                    $sortedDenseMap = $this->lastDenseSimByIdx;
+                    arsort($sortedDenseMap);
+                    $denseKeys = array_keys($sortedDenseMap);
+                    $secondDenseIdx = $denseKeys[1] ?? null;
+                    if ($secondDenseIdx !== null && $secondDenseIdx !== $topDenseIdx) {
+                        $secondDenseScore = (float) ($sortedDenseMap[$secondDenseIdx] ?? 0.0);
+                        if ($secondDenseScore >= 0.55 && ($topDenseScore - $secondDenseScore) <= 0.035) {
+                            $tryAdd((int) $secondDenseIdx, true);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5a. Guarantee authoritative rare-term / title-owner chunks (IDF-sorted with compound-phrase, file-affinity & dense-semantic scoring)
         $this->seedAnchorCoverageChunks(
             $anchorBaseQuery,
             $mustCoverTerms,
@@ -1371,11 +1399,6 @@ class SatekCloudRagService
             $tryAdd,
             $chunkDocStats,
         );
-
-        // 5a-1. On cross-lingual queries (high OOV ratio), preserve the #1 multilingual dense winner if space remains
-        if ($oovRatio >= 0.35 && $topDenseIdx !== null) {
-            $tryAdd($topDenseIdx, true);
-        }
 
         // 5a-bis. Guarantee up to 2 chunks matching an explicit discount % from query/follow-up (e.g. "giảm 30%" -> "Gói nào dị")
         if ($percentMatchedIds !== []) {
@@ -1679,7 +1702,10 @@ class SatekCloudRagService
                 if (! $inTitle && ! $inBody) {
                     continue;
                 }
-                $score = ($rrfScores[$idx] ?? 0.0) * 100.0 + ($sparseRawScores[$idx] ?? 0.0) + ($inTitle ? 16.0 : 0.0);
+                $score = ($rrfScores[$idx] ?? 0.0) * 100.0
+                    + ($sparseRawScores[$idx] ?? 0.0)
+                    + ($inTitle ? 16.0 : 0.0)
+                    + ((float) ($this->lastDenseSimByIdx[$idx] ?? 0.0) * 30.0);
 
                 $coOccurHits = 0;
                 foreach ($queryAnchorTokens as $qTok) {

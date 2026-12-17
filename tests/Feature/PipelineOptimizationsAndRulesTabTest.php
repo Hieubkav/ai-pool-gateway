@@ -712,4 +712,50 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         $this->assertGreaterThan(0, (int) $bgeRun2['bge_m3']['chunk_cache_hits']);
         $this->assertGreaterThan(0, (int) $bgeRun2['bge_m3']['query_cache_hits']);
     }
+
+    public function test_bge_m3_semantic_winner_is_not_buried_by_lexical_anchors_or_generic_qna(): void
+    {
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'KEY1', 'account_id' => 'acc_test', 'api_token' => 'tok_test'],
+            ],
+            'cloudflare.embedding_model' => '@cf/baai/bge-m3',
+        ]);
+
+        // Vietnamese paraphrase with oov=0 ("dịch vụ lưu trữ web") must NOT let lexical anchors or generic overview Q&A bury BGE-M3's #1 Hosting match
+        Http::fake([
+            'https://api.cloudflare.com/client/v4/accounts/acc_test/ai/run/@cf/baai/bge-m3' => function (HttpClientRequest $req) {
+                $texts = (array) ($req->data()['text'] ?? []);
+                $vecs = [];
+                foreach ($texts as $t) {
+                    $low = mb_strtolower((string) $t, 'UTF-8');
+                    if (str_contains($low, 'lưu trữ web') || str_contains($low, 'web hosting')) {
+                        $vecs[] = [0.98, 0.20, 0.0];
+                    } elseif (str_contains($low, 'thiết kế website')) {
+                        $vecs[] = [0.40, 0.90, 0.15];
+                    } else {
+                        $vecs[] = [0.25, 0.30, 0.92];
+                    }
+                }
+
+                return Http::response(['success' => true, 'result' => ['data' => $vecs]], 200);
+            },
+        ]);
+
+        $hostPrompt = "Vai trò: Chuyên viên tư vấn\n\n"
+            ."<qna_list>\n- Q: Công ty hiện đang cung cấp những dịch vụ nào?\n  A: Chúng tôi cung cấp nhiều dịch vụ công nghệ tổng hợp.\n</qna_list>\n\n"
+            ."<knowledge_base>\n"
+            ."<file name=\"vps.txt\"># Bảng giá VPS SSD\n- Lưu trữ dữ liệu tốc độ cao 300.000đ/tháng.\n</file>\n"
+            ."<file name=\"website.txt\"># Thiết kế Website Trọn Gói\n- Thiết kế web doanh nghiệp 7.900.000đ.\n</file>\n"
+            ."<file name=\"hosting.txt\"># Bảng giá Web Hosting NVMe\n- Shared Hosting Business 1: 69.000đ/tháng, cPanel NVMe.\n</file>\n"
+            .'</knowledge_base>';
+
+        $hostRes = app(\App\Services\Simulator\PhpRagLabService::class)
+            ->inspectQuery($hostPrompt, 'dịch vụ lưu trữ web', [], 3, 2, 'php_bge_m3');
+
+        $this->assertSame('in_scope', $hostRes['routing']['status']);
+        $this->assertSame('hosting.txt', $hostRes['picked_chunks'][0]['source']);
+        $this->assertStringContainsString('69.000đ', (string) $hostRes['routing']['direct_answer']);
+        $this->assertStringNotContainsString('nhiều dịch vụ công nghệ tổng hợp', (string) $hostRes['routing']['direct_answer']);
+    }
 }

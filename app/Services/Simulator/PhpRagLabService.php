@@ -586,26 +586,59 @@ class PhpRagLabService
     }
 
     /**
-     * Check whether the user's query genuinely overlaps the #1 selected Q&A item (supports accentless Vietnamese).
+     * Check whether the user's query genuinely overlaps the #1 selected Q&A item on specific domain tokens
+     * (ignores universal boilerplate words like "dịch vụ", "sản phẩm", "giá" so generic overview Q&As never override specific RAG docs).
      *
      * @param  array{question?: string, answer?: string}  $qna
      */
     private function hasStrongQnaOverlap(string $question, array $qna): bool
     {
         $helper = app(\App\Services\Nlp\VietnameseTextHelper::class);
-        $qTokens = $helper->tokenize($question, true);
-        if ($qTokens === []) {
+        $rawTokens = $helper->tokenize($question, true);
+        if ($rawTokens === []) {
             return false;
         }
-        $qnaSet = array_flip($helper->tokenize(((string) ($qna['question'] ?? '')).' '.((string) ($qna['answer'] ?? '')), false));
-        $hits = 0;
-        foreach ($qTokens as $tok) {
-            if (strlen($tok) >= 3 && isset($qnaSet[$tok])) {
-                $hits++;
+
+        $genericStop = array_flip([
+            'dich', 'vu', 'san', 'pham', 'bang', 'gia', 'chi', 'phi', 'thong', 'tin', 'tiet',
+            'chinh', 'sach', 'goi', 'loai', 'bao', 'nhieu', 'tien', 'sao', 'nao', 'cho', 'hoi',
+            'ben', 'minh', 'ban', 'shop', 'cong', 'ty', 'cua', 'cac', 'nhung', 'the', 'khong',
+            'service', 'services', 'product', 'products', 'price', 'pricing', 'cost', 'about', 'what', 'how',
+        ]);
+        $specificTokens = array_values(array_filter(
+            $rawTokens,
+            static fn (string $t): bool => strlen($t) >= 3 && ! isset($genericStop[$t])
+        ));
+
+        $qnaQuestionSet = array_flip($helper->tokenize((string) ($qna['question'] ?? ''), false));
+        $qnaFullSet = array_flip($helper->tokenize(((string) ($qna['question'] ?? '')).' '.((string) ($qna['answer'] ?? '')), false));
+
+        if ($specificTokens === []) {
+            // Broad overview query like "dịch vụ bên bạn có gì?" -> allow overview Q&A match
+            $hits = 0;
+            foreach ($rawTokens as $tok) {
+                if (strlen($tok) >= 3 && isset($qnaQuestionSet[$tok])) {
+                    $hits++;
+                }
+            }
+
+            return $hits >= min(2, count($rawTokens));
+        }
+
+        $qHits = 0;
+        $fullHits = 0;
+        foreach ($specificTokens as $tok) {
+            if (isset($qnaQuestionSet[$tok])) {
+                $qHits++;
+            }
+            if (isset($qnaFullSet[$tok])) {
+                $fullHits++;
             }
         }
 
-        return $hits >= min(2, count($qTokens));
+        $needed = count($specificTokens) === 1 ? 1 : 2;
+
+        return $qHits >= $needed || ($qHits >= 1 && $fullHits >= $needed);
     }
 
     /**
