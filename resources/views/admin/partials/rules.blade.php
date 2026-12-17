@@ -96,7 +96,7 @@
         <div class="rules-topbar-meta">
             <span class="rules-mode-dot {{ $isProd ? 'is-luna' : 'is-free' }}"></span>
             <span>
-                Đang chạy: <strong>{{ $isProd ? 'Prod (GPT-6 Luna + CF Reranker)' : ($rs['strategy'] ?? 'smart_balance') }}</strong>
+                Đang chạy: <strong>{{ $isProd ? 'Prod (GPT-6 Luna + CF Reranker + bge-m3)' : ($rs['strategy'] ?? 'smart_balance') }}</strong>
                 · Đọc trực tiếp từ cấu hình thực tế
             </span>
         </div>

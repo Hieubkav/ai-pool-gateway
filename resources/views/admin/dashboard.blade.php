@@ -196,7 +196,7 @@
                     @if ($poolUsage['cloudflare_keys'] > 0)
                         <div class="sq-metric">
                             <div class="sq-metric-top">
-                                <span style="color:var(--grey-800);font-weight:600">CF Neurons <span style="font-weight:400;color:var(--grey-500)">· {{ $isProdMode ? 'Reranker' : 'LLM/Rerank' }}</span></span>
+                                <span style="color:var(--grey-800);font-weight:600">CF Neurons <span style="font-weight:400;color:var(--grey-500)">· {{ $isProdMode ? 'Reranker + bge-m3' : 'LLM + Reranker + bge-m3' }}</span></span>
                                 <span class="num" style="font-weight:700;color:var(--cf-fg)" id="sq-cf-pct">{{ $cfPctVal }}%</span>
                             </div>
                             <div class="sq-mini-track" aria-hidden="true">

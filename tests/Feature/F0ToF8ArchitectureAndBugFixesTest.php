@@ -1147,7 +1147,7 @@ SYS;
         $this->withSession(['admin_authenticated' => true, 'admin_email' => 'admin@admin.com'])
             ->get('/admin?tab=pool')
             ->assertOk()
-            ->assertSee('Prod (Luna + CF Reranker)')
+            ->assertSee('Prod (Luna + CF Reranker + bge-m3)')
             ->assertSee('Luna (1)')
             ->assertSee('Chi phí Luna')
             ->assertSee('127.500đ ($5)')

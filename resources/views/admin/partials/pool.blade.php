@@ -35,11 +35,11 @@
             <form method="POST" action="{{ route('admin.pool.strategy') }}" style="margin:0;">
                 @csrf
                 <select name="strategy" class="input-well" style="width:auto;padding:6px 10px;font-size:12px;" onchange="this.form.submit()" aria-label="Chiến lược chia tải pool">
-                    <option value="prod" @selected($poolStrategy === 'prod')>Prod (Luna + CF Reranker)</option>
-                    <option value="smart_balance" @selected($poolStrategy === 'smart_balance')>Smart Balance</option>
-                    <option value="groq_first" @selected($poolStrategy === 'groq_first')>Groq First</option>
-                    <option value="cloudflare_first" @selected($poolStrategy === 'cloudflare_first')>Cloudflare First</option>
-                    <option value="round_robin" @selected($poolStrategy === 'round_robin')>Round-Robin</option>
+                    <option value="prod" @selected($poolStrategy === 'prod')>Prod (Luna + CF Reranker + bge-m3)</option>
+                    <option value="smart_balance" @selected($poolStrategy === 'smart_balance')>Smart Balance (Groq + CF LLM + Reranker + bge-m3)</option>
+                    <option value="groq_first" @selected($poolStrategy === 'groq_first')>Groq First (Groq LLM + CF Reranker + bge-m3)</option>
+                    <option value="cloudflare_first" @selected($poolStrategy === 'cloudflare_first')>Cloudflare First (CF LLM + Reranker + bge-m3)</option>
+                    <option value="round_robin" @selected($poolStrategy === 'round_robin')>Round-Robin (Groq/CF LLM + Reranker + bge-m3)</option>
                 </select>
             </form>
 
