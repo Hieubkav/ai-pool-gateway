@@ -12,7 +12,7 @@ class SatekCloudRagService
 
     public const RAG_INDEX_CACHE_PREFIX = 'satek_cloud_rag';
 
-    public const RAG_INDEX_CACHE_VERSION = 'v19';
+    public const RAG_INDEX_CACHE_VERSION = 'v20';
 
     /** @var array<string, array<string, mixed>> Per-request in-memory memo to avoid duplicate Cache::get calls */
     private array $requestIndexMemo = [];
@@ -1419,6 +1419,8 @@ class SatekCloudRagService
         // 5a-0b. Semantic Dense Winner Protection (BGE-M3):
         // When BGE-M3 finds a strong semantic match (e.g. Vietnamese paraphrase "dịch vụ lưu trữ web" -> "Web Hosting",
         // or cross-lingual query), protect the top dense winner(s) BEFORE lexical single-word anchor seeding can fill all slots.
+        // If multiple chunks sit inside a tight top cosine band (<= 0.025 gap), break ties using dense + BM25 hybrid score
+        // so lexical-backed matches (e.g. "lưu trữ" -> "Hosting") always outrank generic boilerplate noise.
         if ($topDenseIdx !== null) {
             $topDenseScore = (float) ($this->lastDenseSimByIdx[$topDenseIdx] ?? 0.0);
             $isStrongSingleTopicSemantic = $matchedSkuTokens === []
@@ -1426,19 +1428,28 @@ class SatekCloudRagService
                 && $topDenseScore >= 0.55;
 
             if ($oovRatio >= 0.35 || $isStrongSingleTopicSemantic) {
-                $tryAdd($topDenseIdx, true);
+                $bandCandidates = [];
+                foreach ($this->lastDenseSimByIdx as $dIdx => $dSim) {
+                    $sim = (float) $dSim;
+                    if ($sim >= max(0.55, $topDenseScore - 0.025)) {
+                        $bm25Boost = min((float) ($sparseRawScores[$dIdx] ?? 0.0), 25.0) * 0.6;
+                        $bandCandidates[(int) $dIdx] = ($sim * 100.0) + $bm25Boost;
+                    }
+                }
+                if ($bandCandidates === []) {
+                    $bandCandidates[$topDenseIdx] = $topDenseScore * 100.0;
+                }
+                arsort($bandCandidates);
+                $rankedBandIds = array_keys($bandCandidates);
+                $winnerIdx = (int) $rankedBandIds[0];
+                $tryAdd($winnerIdx, true);
 
-                // If BGE-M3 #2 is also a strong co-winner (within 0.035 of #1, e.g. service overview + pricing table), keep it too
-                if ($isStrongSingleTopicSemantic && $limit >= 3 && count($this->lastDenseSimByIdx) >= 2) {
-                    $sortedDenseMap = $this->lastDenseSimByIdx;
-                    arsort($sortedDenseMap);
-                    $denseKeys = array_keys($sortedDenseMap);
-                    $secondDenseIdx = $denseKeys[1] ?? null;
-                    if ($secondDenseIdx !== null && $secondDenseIdx !== $topDenseIdx) {
-                        $secondDenseScore = (float) ($sortedDenseMap[$secondDenseIdx] ?? 0.0);
-                        if ($secondDenseScore >= 0.55 && ($topDenseScore - $secondDenseScore) <= 0.035) {
-                            $tryAdd((int) $secondDenseIdx, true);
-                        }
+                if ($isStrongSingleTopicSemantic && $limit >= 3 && isset($rankedBandIds[1])) {
+                    $secondIdx = (int) $rankedBandIds[1];
+                    $winnerHybrid = (float) $bandCandidates[$winnerIdx];
+                    $secondHybrid = (float) $bandCandidates[$secondIdx];
+                    if ($secondIdx !== $winnerIdx && $secondHybrid >= ($winnerHybrid * 0.90)) {
+                        $tryAdd($secondIdx, true);
                     }
                 }
             }

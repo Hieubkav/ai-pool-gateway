@@ -416,20 +416,18 @@ class SatekPromptParser
 
         array_shift($chunks);
 
-        if ($metaUrlLines !== []) {
+        if ($metaUrlLines !== [] && isset($chunks[0])) {
             $metaBlock = trim(implode("\n", $metaUrlLines));
             if ($metaBlock !== '' && mb_strlen($metaBlock, 'UTF-8') <= 240) {
-                foreach ($chunks as $idx => $chunk) {
-                    $existing = (string) ($chunk['content'] ?? '');
-                    $missingLines = [];
-                    foreach ($metaUrlLines as $ml) {
-                        if (! str_contains($existing, $ml)) {
-                            $missingLines[] = $ml;
-                        }
+                $existing = (string) ($chunks[0]['content'] ?? '');
+                $missingLines = [];
+                foreach ($metaUrlLines as $ml) {
+                    if (! str_contains($existing, $ml)) {
+                        $missingLines[] = $ml;
                     }
-                    if ($missingLines !== []) {
-                        $chunks[$idx]['content'] = rtrim($existing)."\n".implode("\n", $missingLines);
-                    }
+                }
+                if ($missingLines !== []) {
+                    $chunks[0]['content'] = rtrim($existing)."\n".implode("\n", $missingLines);
                 }
             }
         }

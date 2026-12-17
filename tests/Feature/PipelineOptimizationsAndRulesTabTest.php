@@ -883,8 +883,9 @@ TXT;
 
         $this->assertCount(2, $chunks, 'Hollow 156-char banner stub must NOT be emitted as a standalone chunk.');
         $this->assertStringContainsString('BẢNG GIÁ VPS', $chunks[0]['title']);
+        $this->assertStringContainsString('https://cloud-demo.test/vps-hosting', $chunks[0]['content']);
         $this->assertStringContainsString('BẢNG GIÁ WEB HOSTING', $chunks[1]['title']);
-        $this->assertStringContainsString('https://cloud-demo.test/vps-hosting', $chunks[1]['content']);
+        $this->assertStringNotContainsString('Trang dịch vụ:', $chunks[1]['content']);
 
         // 2. Multi-tenant Dental clinic banner stub
         $dentalKb = <<<'TXT'
