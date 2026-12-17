@@ -502,13 +502,14 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
     {
         $session = ['admin_authenticated' => true];
 
-        // 1. Admin ?tab=rag renders cleanly with 4 real routing presets
+        // 1. Admin ?tab=rag renders cleanly with 3-block flow (Input -> 1 RAG Dropdown -> Answer)
         $page = $this->withSession($session)
             ->get('/admin?tab=rag')
             ->assertOk();
         $page->assertSee('Test RAG PHP');
-        $page->assertSee('Chào hỏi (F2 · 0đ)');
-        $page->assertSee('Ngoài chủ đề (Lite)');
+        $page->assertSee('Xin chào (F2)');
+        $page->assertSee('Toàn bộ thông tin RAG lấy ra');
+        $page->assertSee('Câu trả lời');
         $page->assertSee('Đo tốc độ 50 file');
 
         // 2. POST /admin/rag/test with custom multi-file KB (including UUID filename)
@@ -562,6 +563,7 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         $this->assertTrue($rantRes['ok']);
         $this->assertSame('in_scope', $rantRes['routing']['status']);
         $this->assertTrue($rantRes['routing']['sends_files_to_llm']);
+        $this->assertNotEmpty($rantRes['routing']['direct_answer']);
         $this->assertNotEmpty($rantRes['query_xray']['focused_clause']);
         $this->assertSame('file-1796288330-27b580d2-779b-4449-99b0-7450ff11cacb.txt', $rantRes['picked_chunks'][0]['source']);
         $this->assertStringNotContainsString('1796288330', (string) $rantRes['picked_chunks'][0]['display_title']);

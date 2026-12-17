@@ -206,6 +206,8 @@ class PhpRagLabService
                     'title' => 'Ngoài chủ đề — KHÔNG gửi file nào cho LLM chính',
                     'subtitle' => 'Câu hỏi không khớp tài liệu doanh nghiệp. Hệ thống chỉ gửi mục lục ngắn cho AI Nhẹ trả lời nhanh rồi gợi nhắc về dịch vụ của shop.',
                     'bot_reply' => null,
+                    'direct_answer' => $this->buildOutOfScopeDirectAnswer($catalog, $parsed),
+                    'answer_source' => 'Ngoài chủ đề · Chế độ Lite (0 quota · không gửi file)',
                     'catalog_preview' => $catalog,
                 ];
                 // Keep fallback chunks only in dev drawer so main view never misleads the user
@@ -214,16 +216,23 @@ class PhpRagLabService
                 $result['picked_qna'] = [];
             } else {
                 $pickedCount = count($result['picked_chunks']);
+                [$directAnswer, $answerSource] = $this->buildInScopeDirectAnswer(
+                    $trimmedQuestion,
+                    $result['picked_chunks'],
+                    is_array($result['picked_qna'] ?? null) ? $result['picked_qna'] : []
+                );
                 $result['routing'] = [
                     'status' => 'in_scope',
                     'stage' => 'F5 → F6a · Trong chủ đề',
                     'sends_files_to_llm' => true,
                     'llm_target' => 'AI Chính (GPT-6 Luna low / 120B)',
-                    'title' => 'Trong chủ đề — Gửi '.$pickedCount.' đoạn tài liệu'.($qnaCount > 0 ? ' + '.$qnaCount.' Q&A' : '').' cho AI Chính',
+                    'title' => 'Trong chủ đề — RAG lấy '.$pickedCount.' đoạn tài liệu'.($qnaCount > 0 ? ' + '.$qnaCount.' Q&A' : ''),
                     'subtitle' => 'Tốc độ '.$result['latency_ms'].' ms · Cắt giảm '.($kb['saved_pct'] ?? 0).'% kho rác ('
                         .number_format((int) ($kb['original_tokens'] ?? 0), 0, ',', '.').' → '
                         .number_format((int) ($kb['compressed_tokens'] ?? 0), 0, ',', '.').' token)',
                     'bot_reply' => null,
+                    'direct_answer' => $directAnswer,
+                    'answer_source' => $answerSource,
                     'catalog_preview' => null,
                 ];
             }
@@ -269,6 +278,10 @@ class PhpRagLabService
                 'title' => $title,
                 'subtitle' => $subtitle,
                 'bot_reply' => $botReply,
+                'direct_answer' => $botReply,
+                'answer_source' => $status === 'blocked'
+                    ? 'Chặn ngay tại F1 (0 quota · không gọi model)'
+                    : 'Trả lời nhanh tại F2 (0 quota · không gọi model)',
                 'route_key' => $routeKey,
                 'catalog_preview' => null,
             ],
@@ -420,6 +433,74 @@ class PhpRagLabService
         }
 
         return $content;
+    }
+
+    /**
+     * Synthesize a clean, zero-quota direct preview answer purely from PHP RAG matches (no external LLM/embedding call).
+     *
+     * @param  list<array<string, mixed>>  $pickedChunks
+     * @param  list<array{question: string, answer: string}>  $pickedQna
+     * @return array{0: string, 1: string}
+     */
+    private function buildInScopeDirectAnswer(string $question, array $pickedChunks, array $pickedQna): array
+    {
+        $topChunk = $pickedChunks[0] ?? null;
+        $topQna = $pickedQna[0] ?? null;
+
+        // If Q&A #1 directly matches the user's topic tokens, show that ready-made Q&A answer first
+        if (is_array($topQna) && trim((string) ($topQna['answer'] ?? '')) !== '') {
+            $qTokens = preg_split('/[\s,.;:?!()\/\\\-]+/u', mb_strtolower($question, 'UTF-8')) ?: [];
+            $qnaHay = mb_strtolower(((string) ($topQna['question'] ?? '')).' '.((string) ($topQna['answer'] ?? '')), 'UTF-8');
+            $hits = 0;
+            foreach ($qTokens as $t) {
+                if (mb_strlen($t, 'UTF-8') >= 3 && str_contains($qnaHay, $t)) {
+                    $hits++;
+                }
+            }
+            if ($hits >= 1) {
+                return [
+                    trim((string) $topQna['answer']),
+                    'Trích trực tiếp từ Q&A khớp nhất (0 quota · thuần PHP)',
+                ];
+            }
+        }
+
+        if (is_array($topChunk)) {
+            $title = trim((string) ($topChunk['display_title'] ?? $topChunk['title'] ?? ''));
+            $body = trim((string) ($topChunk['clean_content'] ?? $topChunk['content'] ?? ''));
+            $answer = $title !== '' ? "{$title}\n\n{$body}" : $body;
+
+            return [
+                $answer,
+                'Trích trực tiếp từ đoạn kiến thức #1 (0 quota · thuần PHP)',
+            ];
+        }
+
+        return [
+            'Kho kiến thức hiện chưa có nội dung phù hợp với câu hỏi này.',
+            'Không tìm thấy dữ liệu trong kho (0 quota · thuần PHP)',
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $parsed
+     */
+    private function buildOutOfScopeDirectAnswer(string $catalog, array $parsed): string
+    {
+        $role = trim((string) ($parsed['role'] ?? ''));
+        $intro = 'Câu hỏi này nằm ngoài phạm vi tài liệu của kho kiến thức nên PHP RAG KHÔNG gửi đoạn file nào cho AI chính.';
+        if ($role !== '') {
+            $intro .= "\nVai trò cấu hình: {$role}.";
+        }
+        $intro .= "\nKhi chạy thật, AI Nhẹ sẽ trả lời nhanh 1 câu phổ thông rồi gợi nhắc về các nhóm dịch vụ trong mục lục.";
+        if (trim($catalog) !== '') {
+            $lines = array_slice(array_filter(array_map('trim', preg_split('/\r?\n/', $catalog) ?: [])), 0, 5);
+            if ($lines !== []) {
+                $intro .= "\n\nCác nhóm chủ đề trong kho:\n".implode("\n", $lines);
+            }
+        }
+
+        return $intro;
     }
 
     /**

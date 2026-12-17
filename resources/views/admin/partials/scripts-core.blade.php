@@ -915,12 +915,13 @@
                 ragLastTestedQuestion = question;
                 ragLastTopSnippet = picked.length ? String(picked[0].clean_content || picked[0].content || '').slice(0, 140) : '';
 
-                // 1. Verdict Banner (real F1 / F2 / Out-of-Scope Lite / In-Scope)
+                // 1. Single Dropdown Summary (real F1 / F2 / Out-of-Scope Lite / In-Scope)
                 var banner = document.getElementById('rag-verdict-banner');
                 var pill = document.getElementById('rag-verdict-pill');
                 var headlineEl = document.getElementById('rag-summary-headline');
                 var subEl = document.getElementById('rag-summary-sub');
-                var llmEl = document.getElementById('rag-verdict-llm');
+                var ddEl = document.getElementById('rag-all-dropdown');
+                var ddBody = document.getElementById('rag-dropdown-body');
                 var followBtn = document.getElementById('rag-followup-btn');
 
                 var bannerCls = 'is-in-scope';
@@ -929,118 +930,80 @@
                 else if (status === 'out_of_scope') { bannerCls = 'is-oos'; pillCls = 'pill-warn'; }
                 else if (status === 'blocked') { bannerCls = 'is-blocked'; pillCls = 'pill-err'; }
 
-                banner.className = 'card rag-verdict-banner ' + bannerCls;
+                banner.className = 'card rag-dropdown-card ' + bannerCls;
                 pill.className = 'pill ' + pillCls;
                 pill.textContent = rt.stage || 'F5 → F6a';
-                headlineEl.textContent = rt.title || '';
+                headlineEl.textContent = rt.title || 'Toàn bộ thông tin RAG lấy ra';
                 subEl.textContent = (rt.subtitle || '') + (d.source_label ? (' · ' + d.source_label) : '');
-                llmEl.textContent = rt.llm_target || '';
                 if (followBtn) followBtn.hidden = (status !== 'in_scope');
+                if (ddEl) ddEl.open = false;
 
-                // 2. Toggle 3 truthful result layouts
-                var scCard = document.getElementById('rag-shortcircuit-card');
-                var oosCard = document.getElementById('rag-oos-card');
-                var inScopeGrid = document.getElementById('rag-inscope-grid');
-                var devCard = document.getElementById('rag-dev-card');
-
-                scCard.hidden = true;
-                oosCard.hidden = true;
-                inScopeGrid.hidden = true;
+                // 2. Populate ALL extracted RAG data inside the SINGLE dropdown
+                var parts = [];
+                parts.push('<div class="rag-dd-section"><span class="rag-dd-title">Tóm tắt định tuyến (0 quota)</span>'
+                    + '<div class="rag-dd-item"><div class="rag-dd-item-body">'
+                    + '<strong>Nhánh thực tế:</strong> ' + ragEsc(rt.stage || '') + ' → <strong>' + ragEsc(rt.llm_target || '') + '</strong>'
+                    + (xr.focused_clause ? ('\n<strong>Câu trọng tâm tách được:</strong> ' + ragEsc(xr.focused_clause)) : '')
+                    + '\n<strong>Câu truy vấn BM25:</strong> ' + ragEsc(xr.retrieval_query || question)
+                    + '</div></div></div>');
 
                 if (status === 'fast_path' || status === 'blocked') {
-                    document.getElementById('rag-shortcircuit-reply').textContent = rt.bot_reply || '(Trả lời mẫu 0đ)';
-                    scCard.hidden = false;
-                    devCard.hidden = true;
+                    parts.push('<div class="rag-dd-section"><span class="rag-dd-title">Dữ liệu tài liệu trích xuất</span>'
+                        + '<div class="rag-dd-item"><div class="rag-dd-item-body"><strong>0 đoạn tài liệu · 0 Q&amp;A</strong> — hệ thống dừng sớm ngay tại ' + ragEsc(rt.stage || '') + ', không gửi file nào cho AI.</div></div></div>');
                 } else if (status === 'out_of_scope') {
-                    document.getElementById('rag-oos-catalog').textContent = rt.catalog_preview || '(Kho chưa có mục lục)';
-                    oosCard.hidden = false;
-                    devCard.hidden = false;
+                    parts.push('<div class="rag-dd-section"><span class="rag-dd-title">Mục lục ngắn (&lt;catalog_index&gt;) gửi AI Nhẹ — 0 đoạn tài liệu nặng</span>'
+                        + '<div class="rag-dd-item"><div class="rag-dd-item-body">' + ragEsc(rt.catalog_preview || '(Kho chưa có mục lục)') + '</div></div></div>');
                 } else {
-                    inScopeGrid.hidden = false;
-                    devCard.hidden = false;
-                    document.getElementById('rag-docs-col-label').textContent = 'Tài liệu bot sẽ đọc (' + picked.length + ' đoạn)';
-                    document.getElementById('rag-qna-col-label').textContent = 'Hỏi – Đáp Q&A khớp (' + qnas.length + ' câu)';
-
-                    // Render Clean Humanized Document Cards (NO UUID, Sans-Serif, Highlighted, 3-line clamp + expand)
-                    var pickedEl = document.getElementById('rag-picked-list');
-                    if (!picked.length) {
-                        pickedEl.innerHTML = '<div class="card rag-doc-card"><strong class="rag-doc-title">Chưa có tài liệu</strong><div class="rag-doc-body">Hồ sơ đang chọn chưa bật tệp kiến thức nào.</div></div>';
-                    } else {
-                        pickedEl.innerHTML = picked.map(function (c) {
-                            var isTop = c.rank === 1;
-                            var badgeCls = c.match_tone === 'ok' ? 'pill-ok' : 'pill-neutral';
-                            var bodyText = c.clean_content || c.content || '';
-                            var isLong = bodyText.length > 220 || (bodyText.match(/\n/g) || []).length >= 3;
-                            return '<article class="card rag-doc-card' + (isTop ? ' is-top' : '') + '">'
-                                + '<div class="rag-doc-head">'
-                                +   '<div class="rag-doc-title-row">'
-                                +     '<span class="rag-rank-badge num' + (isTop ? '' : ' is-muted') + '">' + c.rank + '</span>'
-                                +     '<h3 class="rag-doc-title">' + ragHighlightText(c.display_title || c.title || c.source, question) + '</h3>'
-                                +   '</div>'
-                                +   '<span class="pill ' + badgeCls + '" style="font-size:11px;flex-shrink:0;">' + ragEsc(c.match_label || 'Liên quan') + '</span>'
-                                + '</div>'
-                                + '<div class="rag-doc-body' + (isLong ? ' is-clamped' : '') + '">' + ragHighlightText(bodyText, question) + '</div>'
-                                + '<div class="rag-doc-foot">'
-                                +   (isLong ? '<button type="button" class="rag-expand-btn" onclick="ragToggleDocBody(this)">Xem đầy đủ ▾</button>' : '<span></span>')
-                                +   '<span class="f-hint num">' + c.chars + ' ký tự</span>'
-                                + '</div>'
-                                + '</article>';
-                        }).join('');
+                    if (picked.length) {
+                        parts.push('<div class="rag-dd-section"><span class="rag-dd-title">Tài liệu RAG lấy ra (' + picked.length + ' đoạn)</span>'
+                            + picked.map(function (c) {
+                                var bodyText = c.clean_content || c.content || '';
+                                return '<div class="rag-dd-item">'
+                                    + '<div class="rag-dd-item-head">'
+                                    +   '<strong style="font-size:13.5px;color:var(--grey-900);">#' + c.rank + ' · ' + ragHighlightText(c.display_title || c.title || c.source, question) + '</strong>'
+                                    +   '<span class="f-hint mono" style="font-size:11.5px;">' + ragEsc(c.match_label || 'Liên quan') + ' · BM25 ' + c.bm25_score + '</span>'
+                                    + '</div>'
+                                    + '<div class="rag-dd-item-body">' + ragHighlightText(bodyText, question) + '</div>'
+                                    + '<div class="f-hint mono" style="font-size:11px;">Nguồn: ' + ragEsc(c.source) + ' (' + c.chars + ' ký tự)</div>'
+                                    + '</div>';
+                            }).join('') + '</div>');
                     }
 
-                    // Render Matched Q&A Cards in Right Column
-                    var qnaList = document.getElementById('rag-qna-list');
-                    if (!qnas.length) {
-                        qnaList.innerHTML = '<div class="card rag-doc-card"><div class="rag-doc-body" style="color:var(--grey-500);">Không có câu Q&amp;A nào khớp trực tiếp — AI sẽ trả lời dựa trên các đoạn tài liệu bên trái.</div></div>';
-                    } else {
-                        qnaList.innerHTML = qnas.map(function (qa) {
-                            var ans = qa.answer || '';
-                            var isLongQ = ans.length > 210;
-                            return '<article class="card rag-doc-card">'
-                                + '<h3 class="rag-doc-title">' + ragHighlightText(qa.question || '', question) + '</h3>'
-                                + '<div class="rag-doc-body' + (isLongQ ? ' is-clamped' : '') + '">' + ragHighlightText(ans, question) + '</div>'
-                                + (isLongQ ? '<div class="rag-doc-foot"><button type="button" class="rag-expand-btn" onclick="ragToggleDocBody(this)">Xem đầy đủ ▾</button><span></span></div>' : '')
-                                + '</article>';
-                        }).join('');
+                    if (qnas.length) {
+                        parts.push('<div class="rag-dd-section"><span class="rag-dd-title">Q&amp;A khớp (' + qnas.length + ' câu)</span>'
+                            + qnas.map(function (qa, idx) {
+                                return '<div class="rag-dd-item">'
+                                    + '<strong style="font-size:13.5px;color:var(--grey-900);">Q' + (idx + 1) + ': ' + ragHighlightText(qa.question || '', question) + '</strong>'
+                                    + '<div class="rag-dd-item-body">' + ragHighlightText(qa.answer || '', question) + '</div>'
+                                    + '</div>';
+                            }).join('') + '</div>');
+                    }
+
+                    var anchors = (xr.matched_skus || []).concat(xr.title_owners || []).concat(xr.rare_terms || []);
+                    if (anchors.length) {
+                        parts.push('<div class="rag-dd-section"><span class="rag-dd-title">Từ khóa neo PHP đã dùng</span>'
+                            + '<div class="rag-pill-row">' + anchors.slice(0, 12).map(function (t) {
+                                return '<span class="pill pill-neutral mono" style="font-size:11.5px;">' + ragEsc(t) + '</span>';
+                            }).join('') + '</div></div>');
+                    }
+
+                    if (runners.length) {
+                        parts.push('<div class="rag-dd-section"><span class="rag-dd-title">Các đoạn xếp sau (không chọn)</span>'
+                            + '<div class="rag-dd-item"><div class="rag-dd-item-body mono" style="font-size:12px;">'
+                            + runners.map(function (r) {
+                                return '• ' + ragEsc(r.display_title || r.title) + ' (BM25 ' + r.bm25_score + ')';
+                            }).join('\n')
+                            + '</div></div></div>');
                     }
                 }
+                ddBody.innerHTML = parts.join('');
 
-                // 3. Render Dev X-Ray inside collapsed <details>
-                var xrHtml = '';
-                xrHtml += '<div class="rag-xray-cell full"><span class="rag-xray-label">Câu truy vấn gửi BM25</span><div class="rag-xray-val">' + ragEsc(xr.retrieval_query || '') + '</div></div>';
-                if (xr.focused_clause) {
-                    xrHtml += '<div class="rag-xray-cell full"><span class="rag-xray-label">Câu trọng tâm tách từ tin dài</span><div class="rag-xray-val">' + ragEsc(xr.focused_clause) + '</div></div>';
-                }
-                if (picked.length) {
-                    xrHtml += '<div class="rag-xray-cell full"><span class="rag-xray-label">Tên file gốc &amp; điểm BM25 các đoạn đã chọn</span><div class="rag-xray-val mono" style="font-size:12px;">'
-                        + picked.map(function (c) { return '#' + c.rank + ' ' + ragEsc(c.source) + ' · BM25=' + c.bm25_score; }).join('<br>')
-                        + '</div></div>';
-                }
-                var renderPills = function (arr, cls, emptyText) {
-                    if (!arr || !arr.length) return '<span class="f-hint">' + emptyText + '</span>';
-                    return '<div class="rag-pill-row">' + arr.map(function (t) {
-                        return '<span class="pill ' + cls + ' mono" style="font-size:11.5px;">' + ragEsc(t) + '</span>';
-                    }).join('') + '</div>';
-                };
-                xrHtml += '<div class="rag-xray-cell"><span class="rag-xray-label">Mã SKU &amp; Title Owner</span>' + renderPills((xr.matched_skus || []).concat(xr.title_owners || []), 'pill-cf', 'Không có') + '</div>';
-                xrHtml += '<div class="rag-xray-cell"><span class="rag-xray-label">Từ khóa hiếm (IDF)</span>' + renderPills(xr.rare_terms, 'pill-neutral', 'Không có') + '</div>';
-                document.getElementById('rag-xray-details').innerHTML = xrHtml;
-
-                // Render Runner-Ups inside collapsed <details>
-                var ruCard = document.getElementById('rag-runnerup-card');
-                var ruTbody = document.getElementById('rag-runnerup-tbody');
-                if (runners.length) {
-                    ruTbody.innerHTML = runners.map(function (r) {
-                        return '<tr>'
-                            + '<td><strong style="display:block;font-size:13px;color:var(--grey-900);">' + ragEsc(r.display_title || r.title) + '</strong><span class="mono f-hint">' + ragEsc(r.source) + '</span></td>'
-                            + '<td style="font-size:12.5px;color:var(--grey-700);">' + ragEsc(r.preview) + '…</td>'
-                            + '<td class="num" style="text-align:right;font-weight:700;">' + r.bm25_score + '</td>'
-                            + '</tr>';
-                    }).join('');
-                    ruCard.hidden = false;
-                } else {
-                    ruCard.hidden = true;
-                }
+                // 3. Render Clean Direct Answer Card (0 quota · thuần PHP)
+                document.getElementById('rag-answer-source').textContent = rt.answer_source || 'Thuần PHP (0 quota)';
+                var ansText = rt.direct_answer || rt.bot_reply || '';
+                document.getElementById('rag-answer-body').innerHTML = (status === 'in_scope')
+                    ? ragHighlightText(ansText, question)
+                    : ragEsc(ansText);
 
                 outBox.hidden = false;
             })

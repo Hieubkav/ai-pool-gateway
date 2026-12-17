@@ -2121,51 +2121,131 @@
             flex-shrink: 0;
         }
         .rag-result-stack {
-            margin-top: 16px;
+            margin-top: 14px;
             display: flex;
             flex-direction: column;
-            gap: 14px;
+            gap: 12px;
         }
-        .rag-verdict-banner {
+        .rag-dropdown-card {
+            border-left: 4px solid var(--primary-500);
+            overflow: hidden;
+        }
+        .rag-dropdown-card.is-fast { border-left-color: #16a34a; }
+        .rag-dropdown-card.is-oos { border-left-color: #d97706; }
+        .rag-dropdown-card.is-blocked { border-left-color: #dc2626; }
+        .rag-all-dropdown summary {
             padding: 14px 18px;
+            cursor: pointer;
+            list-style: none;
             display: flex;
             align-items: center;
             justify-content: space-between;
             gap: 12px;
             flex-wrap: wrap;
-            border-left: 4px solid var(--primary-500);
         }
-        .rag-verdict-banner.is-fast { border-left-color: #16a34a; }
-        .rag-verdict-banner.is-oos { border-left-color: #d97706; }
-        .rag-verdict-banner.is-blocked { border-left-color: #dc2626; }
-        .rag-verdict-main {
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-            min-width: 0;
+        .rag-all-dropdown summary::-webkit-details-marker { display: none; }
+        .rag-all-dropdown[open] summary {
+            border-bottom: 1px solid var(--grey-200);
+            background: var(--well);
         }
-        .rag-verdict-top {
+        .rag-dropdown-left {
             display: flex;
             align-items: center;
+            gap: 10px;
+            min-width: 0;
+            flex-wrap: wrap;
+        }
+        .rag-dropdown-texts {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            min-width: 0;
+        }
+        .rag-dropdown-caret {
+            font-size: 12.5px;
+            font-weight: 600;
+            color: var(--primary-600);
+            white-space: nowrap;
+        }
+        .rag-dropdown-body {
+            padding: 16px 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+            background: var(--surface);
+        }
+        .rag-dd-section {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .rag-dd-title {
+            font-size: 11.5px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--grey-500);
+        }
+        .rag-dd-item {
+            padding: 12px 14px;
+            border-radius: var(--radius-md);
+            background: var(--well);
+            border: 1px solid var(--grey-200);
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        .rag-dd-item-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
             gap: 8px;
             flex-wrap: wrap;
         }
-        .rag-verdict-title {
+        .rag-dd-item-body {
+            font-size: 13px;
+            line-height: 1.55;
+            color: var(--grey-700);
+            white-space: pre-line;
+            word-break: break-word;
+            max-width: 72ch;
+        }
+        .rag-answer-card {
+            padding: 18px 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+        .rag-answer-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            flex-wrap: wrap;
+            padding-bottom: 10px;
+            border-bottom: 1px solid var(--grey-200);
+        }
+        .rag-answer-heading {
+            font-size: 15px;
+            font-weight: 700;
+            color: var(--grey-900);
+        }
+        .rag-answer-body {
             font-size: 14.5px;
+            line-height: 1.65;
+            color: var(--grey-900);
+            white-space: pre-line;
+            word-break: break-word;
+            max-width: 70ch;
+        }
+        .rag-verdict-title {
+            font-size: 14px;
             font-weight: 700;
             color: var(--grey-900);
         }
         .rag-verdict-sub {
-            margin: 0;
-            font-size: 13px;
+            font-size: 12.5px;
             color: var(--grey-600);
-            line-height: 1.45;
-        }
-        .rag-verdict-actions {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            flex-wrap: wrap;
         }
         .rag-shortcircuit-card {
             padding: 16px 18px;
