@@ -48,6 +48,22 @@ class SecurityAndMediaStage
         if (! empty($context->satekCtx['is_too_long'])) {
             $maxChars = (int) config('cloudflare.max_user_message_chars', 1500);
             $len = mb_strlen((string) ($context->satekCtx['latest_user_message'] ?? ''), 'UTF-8');
+            $isGarbage = ! empty($context->satekCtx['is_garbage_spam']);
+
+            if ($isGarbage) {
+                $context->addTrace('F1', 'Tầng 1', 'Chặn 0ms (Hack / Quá dài / Spam / Chỉ ảnh)', 'blocked', GatewayContext::elapsedMs($t0), 0, 0.0, '0ms Spam Guard', 'Phát hiện spam lặp ký tự/từ liên tục → mời khách nhắn rõ lại 0 tok', [
+                    'shield' => 'shield:garbage_spam',
+                    'chars' => $len,
+                ]);
+
+                return $this->refuse(
+                    $context,
+                    reasonType: 'garbage_spam',
+                    keyLabel: 'shield:garbage_spam',
+                    note: '[F1 SpamShield blocked repeated-character/word garbage spam (0 tokens)]',
+                );
+            }
+
             $context->addTrace('F1', 'Tầng 1', 'Chặn 0ms (Hack / Quá dài / Spam / Chỉ ảnh)', 'blocked', GatewayContext::elapsedMs($t0), 0, 0.0, '0ms Length Guard', "Tin nhắn dài {$len} ký tự (vượt giới hạn {$maxChars}) → từ chối lịch sự 0 tok", [
                 'shield' => 'shield:too_long',
                 'chars' => $len,
@@ -58,7 +74,7 @@ class SecurityAndMediaStage
                 $context,
                 reasonType: 'too_long',
                 keyLabel: 'shield:too_long',
-                note: '[F1 LengthShield blocked oversized or repetitive message (> max_user_message_chars, 0 tokens)]',
+                note: '[F1 LengthShield blocked oversized message (> max_user_message_chars, 0 tokens)]',
             );
         }
 

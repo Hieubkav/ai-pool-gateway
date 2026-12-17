@@ -290,7 +290,9 @@ class GatewayRulesInspectorService
         $maxChars = (int) config('cloudflare.max_user_message_chars', 1500);
 
         $securityMatch = $this->securityPatterns->matchCategory($raw, includeExploits: true);
-        $lengthReason = $maxChars > 0 ? $this->securityPatterns->matchLengthOrGarbageReason($raw, $maxChars) : null;
+        $lengthMatch = $maxChars > 0 ? $this->securityPatterns->matchLengthOrGarbageType($raw, $maxChars) : null;
+        $lengthReason = $lengthMatch['reason'] ?? null;
+        $lengthType = $lengthMatch['type'] ?? null;
         $hasInvisibleChars = $raw !== $this->securityPatterns->sanitizeForSecurityScan($raw);
         $isMediaOnly = $hasMedia && $chars < 12;
 
@@ -367,12 +369,13 @@ class GatewayRulesInspectorService
                 'reason' => $securityMatch['label'].' — khớp đoạn: "'.$securityMatch['matched'].'"'.($hasInvisibleChars ? ' (đã bóc ký tự ẩn Unicode)' : ''),
             ];
         } elseif ($lengthReason !== null) {
-            $refusalBody = $this->chatGuard->buildFastPathRefusalBody($previewCtx, $previewPayload, 'too_long');
+            $refusalType = $lengthType === 'garbage_spam' ? 'garbage_spam' : 'too_long';
+            $refusalBody = $this->chatGuard->buildFastPathRefusalBody($previewCtx, $previewPayload, $refusalType);
             $botReply = $this->extractPreviewReply($refusalBody);
             $botReplyLabel = 'Phản hồi mẫu gửi khách ngay tại F1 (0đ)';
             $verdict = [
                 'status' => 'blocked',
-                'stage' => 'F1 · Chặn độ dài / Spam lặp',
+                'stage' => $refusalType === 'garbage_spam' ? 'F1 · Chặn Spam lặp ký tự/từ' : 'F1 · Chặn tin nhắn quá dài',
                 'title' => 'Chặn ngay tại F1 (0ms · 0 token)',
                 'reason' => $lengthReason,
             ];

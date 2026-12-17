@@ -351,5 +351,22 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
             ->json();
         $this->assertSame('blocked', $rMedia['verdict']['status']);
         $this->assertTrue($rMedia['checks']['f1_media_only']);
+
+        // Distinct F1 refusal replies: repeated-char spam vs genuinely oversized prose (> 1,500 chars)
+        $rSpam = $this->withSession($session)
+            ->postJson('/admin/rules/test', ['message' => str_repeat('a', 70)])
+            ->assertOk()
+            ->json();
+        $this->assertSame('blocked', $rSpam['verdict']['status']);
+        $this->assertStringContainsString('lặp lại liên tiếp', (string) $rSpam['bot_reply']);
+        $this->assertStringNotContainsString('1500 ký tự', (string) $rSpam['bot_reply']);
+
+        $rLong = $this->withSession($session)
+            ->postJson('/admin/rules/test', ['message' => str_repeat('Xin hỏi chi tiết về gói dịch vụ và bảo hành bên mình nhé. ', 30)])
+            ->assertOk()
+            ->json();
+        $this->assertSame('blocked', $rLong['verdict']['status']);
+        $this->assertStringContainsString('1500 ký tự', (string) $rLong['bot_reply']);
+        $this->assertStringNotContainsString('lặp lại liên tiếp', (string) $rLong['bot_reply']);
     }
 }

@@ -195,7 +195,7 @@ class SecurityGuardrailPatterns
      */
     public function isTooLongOrGarbage(string $input, int $maxChars = 1500): bool
     {
-        return $this->matchLengthOrGarbageReason($input, $maxChars) !== null;
+        return $this->matchLengthOrGarbageType($input, $maxChars) !== null;
     }
 
     /**
@@ -203,24 +203,46 @@ class SecurityGuardrailPatterns
      */
     public function matchLengthOrGarbageReason(string $input, int $maxChars = 1500): ?string
     {
+        $match = $this->matchLengthOrGarbageType($input, $maxChars);
+
+        return $match !== null ? $match['reason'] : null;
+    }
+
+    /**
+     * Distinguish oversized prompt (> maxChars) from repeated-character/word garbage spam
+     * so F1 sends the right contextual refusal message to the customer.
+     *
+     * @return array{type: 'too_long'|'garbage_spam', reason: string}|null
+     */
+    public function matchLengthOrGarbageType(string $input, int $maxChars = 1500): ?array
+    {
         $trimmed = trim($input);
         if ($trimmed === '') {
             return null;
         }
 
+        // Check repeated character/word spam first so 70x 'a' or 3000x 'a' gets the repetition message,
+        // while genuine long prose > maxChars gets the length-limit message.
+        if (preg_match('/(.)\1{59,}/u', $trimmed) === 1) {
+            return [
+                'type' => 'garbage_spam',
+                'reason' => 'Spam lặp ≥ 60 ký tự giống nhau liên tiếp',
+            ];
+        }
+
+        if (preg_match('/\b(\S{2,20})(?:\s+\1){29,}\b/ui', $trimmed) === 1) {
+            return [
+                'type' => 'garbage_spam',
+                'reason' => 'Spam lặp ≥ 30 từ giống nhau liên tiếp',
+            ];
+        }
+
         $len = mb_strlen($trimmed, 'UTF-8');
         if ($maxChars > 0 && $len > $maxChars) {
-            return "Vượt giới hạn độ dài ({$len} / {$maxChars} ký tự)";
-        }
-
-        // Single character spam (e.g. 60+ repeated 'a' or '!' or '?')
-        if (preg_match('/(.)\1{59,}/u', $trimmed) === 1) {
-            return 'Spam lặp ≥ 60 ký tự giống nhau liên tiếp';
-        }
-
-        // Same word/token repeated >= 30 consecutive times
-        if (preg_match('/\b(\S{2,20})(?:\s+\1){29,}\b/ui', $trimmed) === 1) {
-            return 'Spam lặp ≥ 30 từ giống nhau liên tiếp';
+            return [
+                'type' => 'too_long',
+                'reason' => sprintf('Vượt giới hạn độ dài (%s / %s ký tự)', number_format($len, 0, ',', '.'), number_format($maxChars, 0, ',', '.')),
+            ];
         }
 
         return null;

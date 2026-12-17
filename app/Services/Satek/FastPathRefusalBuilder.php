@@ -27,6 +27,7 @@ class FastPathRefusalBuilder
         $reply = match ($reason) {
             'media' => $this->buildMediaRefusal($ctx, $parsed, $isEn, $register),
             'too_long' => $this->buildTooLongRefusal($isEn, $register),
+            'garbage_spam' => $this->buildGarbageSpamRefusal($isEn, $register),
             'rate_limited' => $this->buildRateLimitedRefusal($isEn, $register),
             'abuse' => $this->buildAbuseRefusal($isEn, $register),
             default => $this->buildSecurityRefusal($isEn, $register, $style),
@@ -115,6 +116,20 @@ class FastPathRefusalBuilder
             'formal_peer' => "Tin nhắn của bạn hiện quá dài (vượt quá {$maxChars} ký tự). Bạn vui lòng tóm gọn ý chính hoặc tách thành từng câu hỏi ngắn để tôi hỗ trợ chính xác nhất.",
             'casual' => "Tin nhắn của bạn hơi dài quá ({$maxChars} ký tự) nên mình chưa xử lý hết một lần được. Bạn tóm gọn ý chính hoặc chia nhỏ giúp mình nhé!",
             default => "Dạ tin nhắn của anh/chị hơi dài (vượt quá {$maxChars} ký tự). Anh/chị vui lòng tóm gọn ý chính hoặc chia thành từng câu hỏi ngắn để em hỗ trợ chính xác nhất ạ.",
+        };
+    }
+
+    private function buildGarbageSpamRefusal(bool $isEn, string $register): string
+    {
+        if ($isEn) {
+            return "Your message contains many repeated characters or words, so I couldn't understand your request. Please rephrase your question clearly and I'll be glad to help.";
+        }
+
+        return match ($register) {
+            'formal_corp' => 'Tin nhắn của Quý khách có nhiều ký tự hoặc từ lặp lại liên tiếp nên hệ thống chưa thể nhận diện nội dung. Quý khách vui lòng gửi lại câu hỏi rõ ràng để chúng tôi hỗ trợ chính xác nhất.',
+            'formal_peer' => 'Tin nhắn của bạn có nhiều ký tự hoặc từ lặp lại liên tiếp nên tôi chưa hiểu rõ nội dung. Bạn vui lòng nhắn lại câu hỏi cụ thể để tôi hỗ trợ ngay.',
+            'casual' => 'Tin nhắn của bạn bị lặp nhiều ký tự quá nên mình chưa đọc ra ý. Bạn nhắn lại câu hỏi rõ hơn để mình hỗ trợ ngay nhé!',
+            default => 'Dạ tin nhắn vừa rồi có nhiều ký tự hoặc từ lặp lại liên tiếp nên em chưa hiểu rõ ý anh/chị. Anh/chị vui lòng nhắn lại câu hỏi ngắn gọn, rõ ràng để em hỗ trợ ngay ạ.',
         };
     }
 

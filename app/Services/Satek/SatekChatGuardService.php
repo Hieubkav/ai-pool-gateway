@@ -114,7 +114,9 @@ class SatekChatGuardService
         $isPromptInjection = $this->isPromptInjectionAttempt($latestUser);
         $isHardSecurityAttack = $this->isHardSecurityAttack($latestUser);
         $maxUserChars = max(0, (int) config('cloudflare.max_user_message_chars', 1500));
-        $isTooLong = $maxUserChars > 0 && $this->securityPatterns->isTooLongOrGarbage($latestUser, $maxUserChars);
+        $lengthOrGarbage = $maxUserChars > 0 ? $this->securityPatterns->matchLengthOrGarbageType($latestUser, $maxUserChars) : null;
+        $isTooLong = $lengthOrGarbage !== null;
+        $isGarbageSpam = ($lengthOrGarbage['type'] ?? null) === 'garbage_spam';
 
         // E1: Exclude company hotline/KB numbers right at extraction time; also reject tenant's own brand name as customer name
         $extractedPhone = ($isPromptInjection || $isTooLong) ? null : $this->lead->extractPhone($latestUser, $systemPromptDigits);
@@ -139,6 +141,7 @@ class SatekChatGuardService
             'is_prompt_injection' => $isPromptInjection,
             'is_hard_security_attack' => $isHardSecurityAttack,
             'is_too_long' => $isTooLong,
+            'is_garbage_spam' => $isGarbageSpam,
             'language' => $language,
             'known_name' => $knownName,
             'known_phone' => $knownPhone,
