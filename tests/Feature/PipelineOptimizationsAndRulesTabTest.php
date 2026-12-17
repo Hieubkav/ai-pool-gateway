@@ -337,6 +337,8 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         $this->assertSame('fast', $rGreet['verdict']['status']);
         $this->assertSame('router:greeting', $rGreet['checks']['f2_fast_path']['key']);
         $this->assertNotEmpty($rGreet['bot_reply']);
+        $this->assertStringNotContainsString('báo giá gói', (string) $rGreet['bot_reply']);
+        $this->assertStringNotContainsString('gói dịch vụ', (string) $rGreet['bot_reply']);
 
         $rTypo = $this->withSession($session)
             ->postJson('/admin/rules/test', ['message' => 'gói niềng răng giá bao nhiu zậy'])

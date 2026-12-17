@@ -825,10 +825,10 @@ class SatekFastRouterService
             $enRole = preg_match('/[^\x20-\x7E]/', $role) ? 'your AI Consultant' : "**{$role}**";
 
             return match ($style) {
-                'direct' => "Hello{$name}. I'm {$enRole}. What product, price, or service can I check for you?",
-                'professional' => "Hello{$name}. I'm {$enRole}. Which product, pricing tier, or solution can I assist you with today?",
-                'consultative' => "Hello{$name}. I'm {$enRole}. Feel free to share your goals, scale, or budget so I can recommend the right solution.",
-                default => "Hello{$name}! I'm {$enRole}, glad to help. What product or service are you looking into today?",
+                'direct' => "Hello{$name}. I'm {$enRole}. How can I help you today?",
+                'professional' => "Hello{$name}. I'm {$enRole}. What information or assistance can I provide for you today?",
+                'consultative' => "Hello{$name}. I'm {$enRole}. Feel free to share your needs or preferences so I can suggest the best option for you.",
+                default => "Hello{$name}! I'm {$enRole}, glad to help. What are you looking for today?",
             };
         }
 
@@ -840,10 +840,10 @@ class SatekFastRouterService
         $displayUser = ! empty($ctx['effective_name']) ? (string) $ctx['effective_name'] : $userLow;
 
         return match ($style) {
-            'direct' => "Chào {$displayUser}, {$botLow} là **{$role}**. {$userCap} cần tra cứu thông tin hay bảng giá dịch vụ nào?",
-            'professional' => "{$f['greet']} {$displayUser}. {$botCap} là **{$role}**. {$userCap} đang quan tâm đến gói dịch vụ, bảng giá hay giải pháp nào để {$botLow} hỗ trợ thông tin chính xác?",
-            'consultative' => "{$f['greet']} {$displayUser}. {$botCap} là **{$role}**. {$userCap} có thể chia sẻ nhanh mục tiêu sử dụng, quy mô hoặc ngân sách dự kiến để {$botLow} phân tích và gợi ý giải pháp phù hợp nhất{$f['end_dot']}",
-            default => "{$f['greet']} {$displayUser}! Rất vui được đồng hành cùng {$userLow} — {$botLow} là **{$role}**. Hôm nay {$userLow} cần {$botLow} hỗ trợ thông tin hay báo giá gói nào{$f['end_ask']}",
+            'direct' => "Chào {$displayUser}, {$botLow} là **{$role}**. {$userCap} cần {$botLow} hỗ trợ nội dung nào?",
+            'professional' => "{$f['greet']} {$displayUser}. {$botCap} là **{$role}**. {$userCap} đang cần tra cứu hoặc hỗ trợ thông tin gì để {$botLow} phản hồi chính xác?",
+            'consultative' => "{$f['greet']} {$displayUser}. {$botCap} là **{$role}**. {$userCap} có thể chia sẻ nhanh nhu cầu hoặc tiêu chí mong muốn để {$botLow} gợi ý lựa chọn phù hợp nhất{$f['end_dot']}",
+            default => "{$f['greet']} {$displayUser}! Rất vui được đồng hành cùng {$userLow} — {$botLow} là **{$role}**. Hôm nay {$userLow} đang tìm kiếm hay cần {$botLow} hỗ trợ điều gì{$f['end_ask']}",
         };
     }
 
@@ -869,9 +869,9 @@ class SatekFastRouterService
         $displayUser = ! empty($ctx['effective_name']) ? (string) $ctx['effective_name'] : $userLow;
 
         return match ($style) {
-            'direct' => "Không có gì{$f['end_dot']} Khi nào cần thông tin thêm, {$userLow} cứ nhắn tại đây.",
-            'professional' => "Cảm ơn {$displayUser} đã trao đổi. Nếu cần đối chiếu thêm thông số hoặc nhận báo giá từ **{$role}**, {$userLow} cứ nhắn lại để {$botLow} hỗ trợ.",
-            'consultative' => "Cảm ơn {$displayUser}. Khi {$userLow} cần phân tích sâu hơn về phương án kỹ thuật, chi phí vận hành hoặc lộ trình triển khai, cứ nhắn lại cho {$botLow}{$f['end_dot']}",
+            'direct' => "Không có gì{$f['end_dot']} Khi nào cần hỗ trợ thêm, {$userLow} cứ nhắn tại đây.",
+            'professional' => "Cảm ơn {$displayUser} đã trao đổi. Khi cần thêm thông tin từ **{$role}**, {$userLow} cứ nhắn lại để {$botLow} hỗ trợ.",
+            'consultative' => "Cảm ơn {$displayUser}. Khi {$userLow} cần trao đổi sâu hơn hoặc cân nhắc thêm lựa chọn phù hợp, cứ nhắn lại cho {$botLow}{$f['end_dot']}",
             default => "Cảm ơn {$displayUser} đã liên hệ! Nếu {$userLow} còn bất kỳ thắc mắc nào cần **{$role}** hỗ trợ thêm, cứ nhắn lại cho {$botLow} bất cứ lúc nào{$f['end_soft']}",
         };
     }
@@ -896,7 +896,7 @@ class SatekFastRouterService
                 $captured[] = "phone number (**{$extractedPhone}**)";
             }
 
-            return 'Thank you! I have noted '.implode(' and ', $captured).'. Which product, pricing, or service can I assist you with today?';
+            return 'Thank you! I have noted '.implode(' and ', $captured).'. How can I assist you today?';
         }
 
         $f = $this->resolveStyleRegisterFraming($ctx);
@@ -917,10 +917,10 @@ class SatekFastRouterService
         $ackStart = $f['ack_prefix'] !== '' ? $f['ack_prefix'].$botLow : $botCap;
 
         return match ($style) {
-            'direct' => "Đã ghi nhận {$capturedStr}. {$userCap} cần hỗ trợ dịch vụ nào?",
-            'professional' => "{$ackStart} đã ghi nhận {$capturedStr} của {$userLow}{$f['end_dot']} {$userCap} đang quan tâm đến sản phẩm, bảng giá hay giải pháp nào để {$botLow} cung cấp thông tin chi tiết?",
-            'consultative' => "{$ackStart} đã lưu {$capturedStr} của {$userLow}{$f['end_dot']} {$userCap} chia sẻ thêm ngành nghề, mục tiêu hoặc ngân sách dự kiến để {$botLow} tư vấn phương án tối ưu nhất{$f['end_ask']}",
-            default => "{$ackStart} đã ghi nhận {$capturedStr} của {$userLow}".($f['register'] === 'warm' ? ' rồi' : '')."{$f['end_soft']} {$userCap} đang quan tâm đến dịch vụ hay gói nào để {$botLow} hỗ trợ ngay{$f['end_ask']}",
+            'direct' => "Đã ghi nhận {$capturedStr}. {$userCap} cần hỗ trợ nội dung nào?",
+            'professional' => "{$ackStart} đã ghi nhận {$capturedStr} của {$userLow}{$f['end_dot']} {$userCap} đang cần hỗ trợ thông tin gì để {$botLow} phản hồi chi tiết?",
+            'consultative' => "{$ackStart} đã lưu {$capturedStr} của {$userLow}{$f['end_dot']} {$userCap} có thể chia sẻ thêm nhu cầu hoặc tiêu chí mong muốn để {$botLow} tư vấn lựa chọn phù hợp nhất{$f['end_ask']}",
+            default => "{$ackStart} đã ghi nhận {$capturedStr} của {$userLow}".($f['register'] === 'warm' ? ' rồi' : '')."{$f['end_soft']} {$userCap} đang cần {$botLow} hỗ trợ thông tin gì ngay lúc này{$f['end_ask']}",
         };
     }
 
