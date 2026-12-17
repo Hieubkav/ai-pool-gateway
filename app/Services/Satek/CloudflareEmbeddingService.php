@@ -14,6 +14,21 @@ class CloudflareEmbeddingService
 {
     private const MAX_BATCH_SIZE = 24;
 
+    /** Official Cloudflare Workers AI rate for @cf/baai/bge-m3: 1,075 Neurons per 1M input tokens */
+    private const BGE_M3_NEURONS_PER_1M_TOKENS = 1075.0;
+
+    private float $runNeurons = 0.0;
+
+    private int $runInputTokens = 0;
+
+    private int $runApiCalls = 0;
+
+    private int $runChunkCacheHits = 0;
+
+    private int $runQueryCacheHits = 0;
+
+    private ?string $lastUsedKeyName = null;
+
     private readonly CloudflareWorkersAiRunner $runner;
 
     public function __construct(
@@ -21,6 +36,31 @@ class CloudflareEmbeddingService
         ?CloudflareWorkersAiRunner $runner = null,
     ) {
         $this->runner = $runner ?? new CloudflareWorkersAiRunner($this->pool);
+    }
+
+    public function resetRunMetrics(): void
+    {
+        $this->runNeurons = 0.0;
+        $this->runInputTokens = 0;
+        $this->runApiCalls = 0;
+        $this->runChunkCacheHits = 0;
+        $this->runQueryCacheHits = 0;
+        $this->lastUsedKeyName = null;
+    }
+
+    /**
+     * @return array{neurons: float, input_tokens: int, api_calls: int, chunk_cache_hits: int, query_cache_hits: int, key_name: ?string}
+     */
+    public function getRunMetrics(): array
+    {
+        return [
+            'neurons' => round($this->runNeurons, 4),
+            'input_tokens' => $this->runInputTokens,
+            'api_calls' => $this->runApiCalls,
+            'chunk_cache_hits' => $this->runChunkCacheHits,
+            'query_cache_hits' => $this->runQueryCacheHits,
+            'key_name' => $this->lastUsedKeyName,
+        ];
     }
 
     public function isEnabled(): bool
@@ -68,6 +108,7 @@ class CloudflareEmbeddingService
                 $vec = AiChunkEmbedding::decodeVector((string) $row->vector_b64);
                 if ($vec !== []) {
                     $vectorsByHash[$row->chunk_hash] = $vec;
+                    $this->runChunkCacheHits++;
                     if ($row->last_used_at === null || $row->last_used_at->lt($touchCutoff)) {
                         $hashesToTouch[] = $row->chunk_hash;
                     }
@@ -150,6 +191,8 @@ class CloudflareEmbeddingService
         if (is_string($cached) && $cached !== '') {
             $vec = AiChunkEmbedding::decodeVector($cached);
             if ($vec !== []) {
+                $this->runQueryCacheHits++;
+
                 return $vec;
             }
         }
@@ -264,6 +307,20 @@ class CloudflareEmbeddingService
                 if (is_array($row) && $row !== []) {
                     $vectors[] = array_map('floatval', array_values($row));
                 }
+            }
+
+            if ($vectors !== []) {
+                $totalChars = 0;
+                foreach ($texts as $t) {
+                    $totalChars += mb_strlen((string) $t, 'UTF-8');
+                }
+                $estTokens = max(1, (int) ceil($totalChars / 3.3));
+                $neurons = round(($estTokens * self::BGE_M3_NEURONS_PER_1M_TOKENS) / 1_000_000.0, 4);
+                $this->runInputTokens += $estTokens;
+                $this->runNeurons += $neurons;
+                $this->runApiCalls++;
+                $this->lastUsedKeyName = $key->name;
+                $this->pool->recordNeuronsUsed($key, $neurons);
             }
 
             return ['vectors' => $vectors, 'retryable' => false];

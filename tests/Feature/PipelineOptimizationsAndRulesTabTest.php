@@ -502,11 +502,13 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
     {
         $session = ['admin_authenticated' => true];
 
-        // 1. Admin ?tab=rag renders cleanly with 3-block flow (Input -> 1 RAG Dropdown -> Answer)
+        // 1. Admin ?tab=rag renders cleanly with 2 engine modes (Pure PHP vs PHP + BGE-M3) & 3-block flow
         $page = $this->withSession($session)
             ->get('/admin?tab=rag')
             ->assertOk();
         $page->assertSee('Test RAG PHP');
+        $page->assertSee('Thuần PHP RAG');
+        $page->assertSee('PHP RAG + BGE-M3');
         $page->assertSee('Xin chào (F2)');
         $page->assertSee('Toàn bộ thông tin RAG lấy ra');
         $page->assertSee('Câu trả lời');
@@ -645,5 +647,66 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
             ->json();
         $this->assertSame('out_of_scope', $rustOos['routing']['status']);
         $this->assertFalse($rustOos['routing']['sends_files_to_llm']);
+        $this->assertSame(0.0, (float) $rustOos['neurons_used']);
+
+        // 6. Explicit PHP RAG + BGE-M3 mode tracks exact Cloudflare Neurons and hits DB/query cache on repeat call
+        config([
+            'cloudflare.env_keys' => [
+                ['name' => 'KEY1', 'account_id' => 'acc_test', 'api_token' => 'tok_test'],
+            ],
+            'cloudflare.embedding_model' => '@cf/baai/bge-m3',
+        ]);
+        Http::fake([
+            'https://api.cloudflare.com/client/v4/accounts/acc_test/ai/run/@cf/baai/bge-m3' => function (HttpClientRequest $req) {
+                $texts = (array) ($req->data()['text'] ?? []);
+                $vecs = [];
+                foreach ($texts as $t) {
+                    $low = mb_strtolower((string) $t, 'UTF-8');
+                    // Put semantic paraphrase ("dọn nhà web") and migration doc in the same vector direction
+                    if (str_contains($low, 'di chuyển') || str_contains($low, 'dọn nhà')) {
+                        $vecs[] = [0.95, 0.31, 0.0];
+                    } else {
+                        $vecs[] = [0.0, 0.1, 0.99];
+                    }
+                }
+
+                return Http::response(['success' => true, 'result' => ['data' => $vecs]], 200);
+            },
+        ]);
+
+        $migKb = "<knowledge_base>\n"
+            ."<file name=\"di_chuyen.txt\"># Chính sách di chuyển dữ liệu\n- Miễn phí 100% công chuyển đổi toàn bộ dữ liệu từ máy chủ cũ sang hệ thống mới không downtime.\n</file>\n"
+            ."<file name=\"gio_mo_cua.txt\"># Giờ làm việc\n- Mở cửa từ thứ 2 đến thứ 6 hàng tuần.\n</file>\n"
+            .'</knowledge_base>';
+
+        // First call: embeds chunks + query -> neurons_used > 0, semantic match puts paraphrase IN-SCOPE
+        $bgeRun1 = $this->withSession($session)
+            ->postJson('/admin/rag/test', [
+                'custom_kb' => $migKb,
+                'question' => 'Mình muốn dọn nhà web từ chỗ cũ sang có mất phí không?',
+                'engine' => 'php_bge_m3',
+            ])
+            ->assertOk()
+            ->json();
+
+        $this->assertSame('php_bge_m3', $bgeRun1['engine']);
+        $this->assertSame('in_scope', $bgeRun1['routing']['status']);
+        $this->assertGreaterThan(0.0, (float) $bgeRun1['neurons_used']);
+        $this->assertTrue($bgeRun1['bge_m3']['active']);
+        $this->assertSame('di_chuyen.txt', $bgeRun1['picked_chunks'][0]['source']);
+
+        // Second identical call: hits MySQL chunk embeddings + 10m query cache -> 0 Neurons!
+        $bgeRun2 = $this->withSession($session)
+            ->postJson('/admin/rag/test', [
+                'custom_kb' => $migKb,
+                'question' => 'Mình muốn dọn nhà web từ chỗ cũ sang có mất phí không?',
+                'engine' => 'php_bge_m3',
+            ])
+            ->assertOk()
+            ->json();
+
+        $this->assertSame(0.0, (float) $bgeRun2['neurons_used']);
+        $this->assertGreaterThan(0, (int) $bgeRun2['bge_m3']['chunk_cache_hits']);
+        $this->assertGreaterThan(0, (int) $bgeRun2['bge_m3']['query_cache_hits']);
     }
 }

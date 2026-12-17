@@ -15,6 +15,9 @@ class SatekCloudRagService
     /** @var array<string, array<string, mixed>> Per-request in-memory memo to avoid duplicate Cache::get calls */
     private array $requestIndexMemo = [];
 
+    /** @var array<int, float> Cosine similarity map from the most recent bge-m3 dense fusion run */
+    private array $lastDenseSimByIdx = [];
+
     /**
      * Single Source of Truth for universal non-domain Vietnamese/English boilerplate tokens
      * excluded from entity matching, title ownership, and rare-term anchors across all industries.
@@ -1453,6 +1456,7 @@ class SatekCloudRagService
      */
     private function applyDenseEmbeddingFusion(string $query, array $activeChunks, float $oovRatio, array $rrfScores): array
     {
+        $this->lastDenseSimByIdx = [];
         $mode = 'sparse';
         $topDenseIdx = null;
 
@@ -1479,6 +1483,7 @@ class SatekCloudRagService
                 continue;
             }
             $sim = $this->embeddings->cosineSimilarity($queryVector, $vec);
+            $this->lastDenseSimByIdx[$origIdx] = round($sim, 4);
             if ($sim >= 0.30) {
                 $denseRanked[] = ['idx' => $origIdx, 'sim' => $sim];
             }
@@ -2297,6 +2302,7 @@ class SatekCloudRagService
         }
 
         $t0 = microtime(true);
+        $this->embeddings->resetRunMetrics();
         $index = $this->getCorpusIndex($ctx, $systemPrompt);
         $tIndex = microtime(true);
 
@@ -2369,6 +2375,7 @@ class SatekCloudRagService
             is_array($index['qna_vocab'] ?? null) ? $index['qna_vocab'] : [],
         );
 
+        $this->lastDenseSimByIdx = [];
         [$selectedChunks, $mode] = $this->selectTopChunksHybrid(
             $query,
             $primaryUserQuery,
@@ -2378,6 +2385,8 @@ class SatekCloudRagService
             [],
             $this->feGuidanceMentionsPromo($ctx),
         );
+        $denseSimByIdx = $this->lastDenseSimByIdx;
+        $topDenseSim = $denseSimByIdx !== [] ? max($denseSimByIdx) : null;
         $tEnd = microtime(true);
 
         // Map selected chunks back to indices to separate picked vs runner-ups cleanly
@@ -2426,6 +2435,7 @@ class SatekCloudRagService
                 'source' => (string) $chunk['source'],
                 'title' => (string) ($matchedIdx !== null ? ($chunkCleanTitles[$matchedIdx] ?? $chunk['title']) : $chunk['title']),
                 'bm25_score' => $matchedIdx !== null ? ($bm25ByIdx[$matchedIdx] ?? 0.0) : 0.0,
+                'dense_sim' => ($matchedIdx !== null && isset($denseSimByIdx[$matchedIdx])) ? $denseSimByIdx[$matchedIdx] : null,
                 'chars' => mb_strlen((string) $chunk['content'], 'UTF-8'),
                 'content' => (string) $chunk['content'],
                 'badges' => $badges,
@@ -2485,10 +2495,12 @@ class SatekCloudRagService
                 'title_owners' => $titleOwners,
                 'rare_terms' => $rareTerms,
                 'oov_ratio' => $oovRatio,
+                'top_dense_sim' => $topDenseSim,
             ],
             'picked_chunks' => $pickedRows,
             'runner_up_chunks' => $runnerUps,
             'picked_qna' => $selectedQna,
+            'embedding_metrics' => $this->embeddings->getRunMetrics(),
         ];
     }
 }

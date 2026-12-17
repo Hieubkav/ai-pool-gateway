@@ -3,6 +3,7 @@
 namespace App\Services\Simulator;
 
 use App\Models\SimulatorProfile;
+use App\Services\Satek\CloudflareEmbeddingService;
 use App\Services\Satek\FastPathRefusalBuilder;
 use App\Services\Satek\SatekChatGuardService;
 use App\Services\Satek\SatekCloudRagService;
@@ -10,7 +11,7 @@ use App\Services\Satek\SatekFastRouterService;
 use App\Services\Satek\SecurityGuardrailPatterns;
 
 /**
- * Admin-only Pure PHP RAG Lab & Stress Benchmark service (0đ · zero external API calls).
+ * Admin-only RAG Lab & Stress Benchmark service supporting Pure PHP RAG (0 neurons) and PHP RAG + BGE-M3.
  */
 class PhpRagLabService
 {
@@ -20,6 +21,7 @@ class PhpRagLabService
         private readonly SatekFastRouterService $fastRouter,
         private readonly SecurityGuardrailPatterns $security,
         private readonly FastPathRefusalBuilder $refusals,
+        private readonly CloudflareEmbeddingService $embeddings,
     ) {}
 
     public function buildProfileSystemPrompt(SimulatorProfile $profile): string
@@ -73,9 +75,10 @@ class PhpRagLabService
     }
 
     /**
-     * Run a single interactive Pure PHP RAG + Real F1/F2/Scope Routing test (0 external APIs).
-     * Truthfully shows whether real production stops at F1/F2 (0 files sent), routes Out-of-Scope Lite
-     * (0 files, catalog only -> AI Nhẹ), or routes In-Scope (sends top chunks + Q&A -> AI Chính).
+     * Run a single interactive RAG + Real F1/F2/Scope Routing test.
+     * Supports two explicit Lab engines:
+     * - 'php': 100% Pure PHP RAG (0 neurons, 0 external APIs)
+     * - 'php_bge_m3': PHP RAG + Cloudflare @cf/baai/bge-m3 dense fusion (tracks exact Neurons spent, never calls LLM/Reranker)
      *
      * @param  list<array{role: string, content: string}>  $history
      * @return array<string, mixed>
@@ -86,7 +89,10 @@ class PhpRagLabService
         array $history = [],
         int $maxChunks = 3,
         int $maxQna = 2,
+        string $engine = 'php',
     ): array {
+        $useBgeM3 = $engine === 'php_bge_m3';
+        $normalizedEngine = $useBgeM3 ? 'php_bge_m3' : 'php';
         $trimmedQuestion = trim($question);
         $messages = [['role' => 'system', 'content' => $systemPrompt]];
         foreach ($history as $turn) {
@@ -96,21 +102,20 @@ class PhpRagLabService
                 $messages[] = ['role' => $role, 'content' => $content];
             }
         }
-        $messages[] = ['role' => 'user', 'content' => $trimmedQuestion];
+        $messages[] = ['role' => $roleUser = 'user', 'content' => $trimmedQuestion];
 
         $payload = ['model' => 'default', 'messages' => $messages];
 
-        return $this->withPurePhpRagConfig(function () use ($payload, $trimmedQuestion, $maxChunks, $maxQna, $systemPrompt): array {
+        return $this->withRagLabConfig($useBgeM3, function () use ($payload, $trimmedQuestion, $maxChunks, $maxQna, $systemPrompt, $useBgeM3, $normalizedEngine): array {
+            $this->embeddings->resetRunMetrics();
             $t0 = microtime(true);
             $ctx = $this->guard->analyze($payload);
             $index = $this->rag->getCorpusIndex($ctx, $systemPrompt);
             $catalog = (string) ($index['catalog'] ?? '');
-            $lang = (string) ($ctx['language'] ?? 'vi');
             $parsed = is_array($ctx['parsed'] ?? null) ? $ctx['parsed'] : [];
-            $register = (string) ($parsed['pronoun_register'] ?? 'warm');
             $maxCharsLimit = (int) config('cloudflare.max_user_message_chars', 1500);
 
-            // 1. Real F1 Security / Length / Spam gate (0ms · 0 files sent)
+            // 1. Real F1 Security / Length / Spam gate (0ms · 0 neurons · 0 files sent)
             $secHit = $this->security->matchCategory($trimmedQuestion);
             $lenOrSpam = $this->security->matchLengthOrGarbageType($trimmedQuestion, $maxCharsLimit);
 
@@ -127,17 +132,18 @@ class PhpRagLabService
                     status: 'blocked',
                     stage: 'F1 · Chặn an ninh / Spam',
                     title: 'Chặn ngay tại F1 — KHÔNG gửi file nào cho AI',
-                    subtitle: $reason.' · Trả lời mẫu tức thì 0đ.',
+                    subtitle: $reason.' · 0 Neurons.',
                     llmTarget: 'Không gọi AI (0đ)',
                     botReply: $botReply,
                     question: $trimmedQuestion,
                     index: $index,
                     systemPrompt: $systemPrompt,
                     elapsedMs: round((microtime(true) - $t0) * 1000, 2),
+                    engine: $normalizedEngine,
                 );
             }
 
-            // 2. Real F2 Deterministic Fast-Path (Greetings, Thanks, Handoff, Lead-only -> 0ms · 0 files sent)
+            // 2. Real F2 Deterministic Fast-Path (Greetings, Thanks, Handoff, Lead-only -> 0ms · 0 neurons · 0 files sent)
             $ctxForFastPath = $ctx;
             $ctxForFastPath['is_satek'] = true;
             $fastHit = $this->fastRouter->evaluateDeterministic($payload, $ctxForFastPath);
@@ -156,7 +162,7 @@ class PhpRagLabService
                     status: 'fast_path',
                     stage: 'F2 · Trả nhanh 0đ',
                     title: 'Trả lời ngay tại F2 — KHÔNG gửi file nào cho LLM chính',
-                    subtitle: $routeLabel.' · Phản hồi trực tiếp không tốn token.',
+                    subtitle: $routeLabel.' · 0 Neurons.',
                     llmTarget: 'Không gọi AI (0đ)',
                     botReply: $botReply,
                     question: $trimmedQuestion,
@@ -164,6 +170,7 @@ class PhpRagLabService
                     systemPrompt: $systemPrompt,
                     elapsedMs: round((microtime(true) - $t0) * 1000, 2),
                     routeKey: $routeKey,
+                    engine: $normalizedEngine,
                 );
             }
 
@@ -181,29 +188,52 @@ class PhpRagLabService
                     index: $index,
                     systemPrompt: $systemPrompt,
                     elapsedMs: round((microtime(true) - $t0) * 1000, 2),
+                    engine: $normalizedEngine,
                 );
             }
 
-            // 3. Run Real Pure PHP RAG Inspection
+            // 3. Run Real RAG Inspection (either Pure PHP or PHP + BGE-M3 dense fusion)
             $result = $this->rag->inspectPurePhpRetrieval($payload, $ctx, $maxChunks, $maxQna);
             $result['ok'] = true;
+            $result['engine'] = $normalizedEngine;
+            $result['engine_label'] = $useBgeM3 ? 'PHP RAG + BGE-M3' : 'Thuần PHP RAG';
+
+            $embedMetrics = is_array($result['embedding_metrics'] ?? null)
+                ? $result['embedding_metrics']
+                : $this->embeddings->getRunMetrics();
+            $neuronsUsed = $useBgeM3 ? (float) ($embedMetrics['neurons'] ?? 0.0) : 0.0;
+            $result['neurons_used'] = round($neuronsUsed, 4);
+            $result['bge_m3'] = [
+                'enabled' => $useBgeM3,
+                'active' => $useBgeM3 && (($result['mode'] ?? '') === 'hybrid'),
+                'neurons' => round($neuronsUsed, 4),
+                'input_tokens' => (int) ($embedMetrics['input_tokens'] ?? 0),
+                'api_calls' => (int) ($embedMetrics['api_calls'] ?? 0),
+                'chunk_cache_hits' => (int) ($embedMetrics['chunk_cache_hits'] ?? 0),
+                'query_cache_hits' => (int) ($embedMetrics['query_cache_hits'] ?? 0),
+                'key_name' => $embedMetrics['key_name'] ?? null,
+                'top_dense_sim' => $result['query_xray']['top_dense_sim'] ?? null,
+            ];
 
             // 4. Determine True Topic Scope (In-Scope -> AI Chính + Top Chunks/Q&A vs. Out-of-Scope -> AI Nhẹ Lite, 0 files)
             $xr = is_array($result['query_xray'] ?? null) ? $result['query_xray'] : [];
             $picked = is_array($result['picked_chunks'] ?? null) ? $result['picked_chunks'] : [];
             $pickedQna = is_array($result['picked_qna'] ?? null) ? $result['picked_qna'] : [];
             $topBm25 = $picked !== [] ? (float) ($picked[0]['bm25_score'] ?? 0.0) : 0.0;
+            $topDenseSim = is_numeric($xr['top_dense_sim'] ?? null) ? (float) $xr['top_dense_sim'] : 0.0;
             $oovRatio = (float) ($xr['oov_ratio'] ?? 1.0);
             $hasSubstantialOverlap = $this->rag->hasExactScopeEntityMatch($trimmedQuestion, $index, 0.0);
             $hasBusinessCue = $this->hasGeneralBusinessQueryCue($trimmedQuestion);
             $isFollowUp = ! empty($xr['is_contextual_followup']);
             $hasStrongQnaMatch = $pickedQna !== [] && $this->hasStrongQnaOverlap($trimmedQuestion, $pickedQna[0]);
+            $hasStrongDenseSemanticMatch = $useBgeM3 && $topDenseSim >= 0.56;
 
             $isInScope = $hasSubstantialOverlap
                 || ! empty($xr['matched_skus'])
                 || $isFollowUp
                 || $hasBusinessCue
                 || $hasStrongQnaMatch
+                || $hasStrongDenseSemanticMatch
                 || ($oovRatio <= 0.35 && $topBm25 >= 6.0);
 
             // Humanize every picked chunk & runner-up (strip raw UUID prefixes & duplicate first-line headers)
@@ -217,7 +247,8 @@ class PhpRagLabService
             );
 
             $kb = is_array($result['kb_stats'] ?? null) ? $result['kb_stats'] : [];
-            $qnaCount = count(is_array($result['picked_qna'] ?? null) ? $result['picked_qna'] : []);
+            $qnaCount = count($pickedQna);
+            $neuronLabel = $this->formatNeuronSummary($useBgeM3, $result['bge_m3']);
 
             if (! $isInScope) {
                 $result['routing'] = [
@@ -226,13 +257,12 @@ class PhpRagLabService
                     'sends_files_to_llm' => false,
                     'llm_target' => 'AI Nhẹ (GPT-6 Luna none / 20B Lite)',
                     'title' => 'Ngoài chủ đề — KHÔNG gửi file nào cho LLM chính',
-                    'subtitle' => 'Câu hỏi không khớp tài liệu doanh nghiệp. Hệ thống chỉ gửi mục lục ngắn cho AI Nhẹ trả lời nhanh rồi gợi nhắc về dịch vụ của shop.',
+                    'subtitle' => $result['latency_ms'].' ms · '.$neuronLabel.' · Chỉ gửi mục lục ngắn cho AI Nhẹ.',
                     'bot_reply' => null,
                     'direct_answer' => $this->buildOutOfScopeDirectAnswer($catalog, $parsed),
-                    'answer_source' => 'Ngoài chủ đề · Chế độ Lite (0 quota · không gửi file)',
+                    'answer_source' => 'Ngoài chủ đề · '.$result['engine_label'].' · '.$neuronLabel,
                     'catalog_preview' => $catalog,
                 ];
-                // Keep fallback chunks only in dev drawer so main view never misleads the user
                 $result['fallback_chunks_hidden'] = $result['picked_chunks'];
                 $result['picked_chunks'] = [];
                 $result['picked_qna'] = [];
@@ -241,7 +271,9 @@ class PhpRagLabService
                 [$directAnswer, $answerSource] = $this->buildInScopeDirectAnswer(
                     $trimmedQuestion,
                     $result['picked_chunks'],
-                    is_array($result['picked_qna'] ?? null) ? $result['picked_qna'] : []
+                    $pickedQna,
+                    $result['engine_label'],
+                    $neuronLabel
                 );
                 $result['routing'] = [
                     'status' => 'in_scope',
@@ -249,9 +281,9 @@ class PhpRagLabService
                     'sends_files_to_llm' => true,
                     'llm_target' => 'AI Chính (GPT-6 Luna low / 120B)',
                     'title' => 'Trong chủ đề — RAG lấy '.$pickedCount.' đoạn tài liệu'.($qnaCount > 0 ? ' + '.$qnaCount.' Q&A' : ''),
-                    'subtitle' => 'Tốc độ '.$result['latency_ms'].' ms · Cắt giảm '.($kb['saved_pct'] ?? 0).'% kho rác ('
+                    'subtitle' => $result['latency_ms'].' ms · '.$neuronLabel.' · Nén -'.($kb['saved_pct'] ?? 0).'% ('
                         .number_format((int) ($kb['original_tokens'] ?? 0), 0, ',', '.').' → '
-                        .number_format((int) ($kb['compressed_tokens'] ?? 0), 0, ',', '.').' token)',
+                        .number_format((int) ($kb['compressed_tokens'] ?? 0), 0, ',', '.').' tok)',
                     'bot_reply' => null,
                     'direct_answer' => $directAnswer,
                     'answer_source' => $answerSource,
@@ -279,14 +311,30 @@ class PhpRagLabService
         string $systemPrompt,
         float $elapsedMs,
         ?string $routeKey = null,
+        string $engine = 'php',
     ): array {
         $chunks = is_array($index['chunks'] ?? null) ? $index['chunks'] : [];
         $qnaItems = is_array($index['qna_items'] ?? null) ? $index['qna_items'] : [];
         $uniqueFiles = array_values(array_unique(array_map(static fn (array $c): string => (string) ($c['source'] ?? ''), $chunks)));
         $origTokens = (int) round(mb_strlen($systemPrompt, 'UTF-8') / 3.3);
+        $useBge = $engine === 'php_bge_m3';
 
         return [
             'ok' => true,
+            'engine' => $engine,
+            'engine_label' => $useBge ? 'PHP RAG + BGE-M3' : 'Thuần PHP RAG',
+            'neurons_used' => 0.0,
+            'bge_m3' => [
+                'enabled' => $useBge,
+                'active' => false,
+                'neurons' => 0.0,
+                'input_tokens' => 0,
+                'api_calls' => 0,
+                'chunk_cache_hits' => 0,
+                'query_cache_hits' => 0,
+                'key_name' => null,
+                'top_dense_sim' => null,
+            ],
             'mode' => $status,
             'index_version' => SatekCloudRagService::RAG_INDEX_CACHE_VERSION,
             'latency_ms' => $elapsedMs,
@@ -302,8 +350,8 @@ class PhpRagLabService
                 'bot_reply' => $botReply,
                 'direct_answer' => $botReply,
                 'answer_source' => $status === 'blocked'
-                    ? 'Chặn ngay tại F1 (0 quota · không gọi model)'
-                    : 'Trả lời nhanh tại F2 (0 quota · không gọi model)',
+                    ? 'Chặn ngay tại F1 · 0 Neurons'
+                    : ($status === 'fast_path' ? 'Trả lời nhanh tại F2 · 0 Neurons' : 'Kho trống · 0 Neurons'),
                 'route_key' => $routeKey,
                 'catalog_preview' => null,
             ],
@@ -464,8 +512,13 @@ class PhpRagLabService
      * @param  list<array{question: string, answer: string}>  $pickedQna
      * @return array{0: string, 1: string}
      */
-    private function buildInScopeDirectAnswer(string $question, array $pickedChunks, array $pickedQna): array
-    {
+    private function buildInScopeDirectAnswer(
+        string $question,
+        array $pickedChunks,
+        array $pickedQna,
+        string $engineLabel = 'Thuần PHP RAG',
+        string $neuronLabel = '0 Neurons',
+    ): array {
         $topChunk = $pickedChunks[0] ?? null;
         $topQna = $pickedQna[0] ?? null;
 
@@ -474,7 +527,7 @@ class PhpRagLabService
             if ($pickedChunks === [] || $this->hasStrongQnaOverlap($question, $topQna)) {
                 return [
                     trim((string) $topQna['answer']),
-                    'Trích trực tiếp từ Q&A khớp nhất (0 quota · thuần PHP)',
+                    'Trích từ Q&A khớp nhất · '.$engineLabel.' · '.$neuronLabel,
                 ];
             }
         }
@@ -486,14 +539,37 @@ class PhpRagLabService
 
             return [
                 $answer,
-                'Trích trực tiếp từ đoạn kiến thức #1 (0 quota · thuần PHP)',
+                'Trích từ đoạn kiến thức #1 · '.$engineLabel.' · '.$neuronLabel,
             ];
         }
 
         return [
             'Kho kiến thức hiện chưa có nội dung phù hợp với câu hỏi này.',
-            'Không tìm thấy dữ liệu trong kho (0 quota · thuần PHP)',
+            'Không tìm thấy dữ liệu · '.$engineLabel.' · '.$neuronLabel,
         ];
+    }
+
+    /**
+     * @param  array{enabled: bool, active: bool, neurons: float, api_calls: int, chunk_cache_hits: int, query_cache_hits: int}  $bge
+     */
+    private function formatNeuronSummary(bool $useBgeM3, array $bge): string
+    {
+        if (! $useBgeM3) {
+            return '0 Neurons (Thuần PHP)';
+        }
+
+        $neu = (float) ($bge['neurons'] ?? 0.0);
+        if ($neu > 0.0) {
+            $fmt = rtrim(rtrim(number_format($neu, 4, ',', '.'), '0'), ',');
+
+            return $fmt.' Neurons (BGE-M3 · '.((int) ($bge['api_calls'] ?? 0)).' lần gọi CF)';
+        }
+
+        if (! empty($bge['active']) && (((int) ($bge['chunk_cache_hits'] ?? 0)) > 0 || ((int) ($bge['query_cache_hits'] ?? 0)) > 0)) {
+            return '0 Neurons (BGE-M3 trúng Cache)';
+        }
+
+        return '0 Neurons (BGE-M3 fallback PHP)';
     }
 
     /**
@@ -642,18 +718,19 @@ class PhpRagLabService
     }
 
     /**
-     * Temporarily enforce Pure PHP RAG config (0 external APIs) and always restore original runtime config.
+     * Temporarily enforce RAG Lab config (Pure PHP or PHP + BGE-M3, NEVER Reranker/LLM) and always restore original runtime config.
      *
      * @template T
      *
      * @param  callable(): T  $callback
      * @return T
      */
-    private function withPurePhpRagConfig(callable $callback): mixed
+    private function withRagLabConfig(bool $enableBgeM3, callable $callback): mixed
     {
         $prev = [
             'cloudflare.cloud_rag_enabled' => config('cloudflare.cloud_rag_enabled'),
             'cloudflare.dense_rag_enabled' => config('cloudflare.dense_rag_enabled'),
+            'cloudflare.rag_skip_dense_on_exact_sku' => config('cloudflare.rag_skip_dense_on_exact_sku'),
             'cloudflare.reranker_enabled' => config('cloudflare.reranker_enabled'),
             'cloudflare.rag_reranker_enabled' => config('cloudflare.rag_reranker_enabled'),
             'cloudflare.cloud_rag_min_tokens' => config('cloudflare.cloud_rag_min_tokens'),
@@ -663,7 +740,8 @@ class PhpRagLabService
 
         config([
             'cloudflare.cloud_rag_enabled' => true,
-            'cloudflare.dense_rag_enabled' => false,
+            'cloudflare.dense_rag_enabled' => $enableBgeM3,
+            'cloudflare.rag_skip_dense_on_exact_sku' => ! $enableBgeM3,
             'cloudflare.reranker_enabled' => false,
             'cloudflare.rag_reranker_enabled' => false,
             'cloudflare.cloud_rag_min_tokens' => 500,
@@ -676,6 +754,17 @@ class PhpRagLabService
         } finally {
             config($prev);
         }
+    }
+
+    /**
+     * @template T
+     *
+     * @param  callable(): T  $callback
+     * @return T
+     */
+    private function withPurePhpRagConfig(callable $callback): mixed
+    {
+        return $this->withRagLabConfig(false, $callback);
     }
 
     /**

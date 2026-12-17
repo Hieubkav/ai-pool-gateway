@@ -4,11 +4,11 @@
 @endphp
 
 <div class="rules-shell">
-    {{-- Top Bar: 2 minimal modes --}}
+    {{-- Top Bar: 2 RAG Lab Engines + Benchmark tab --}}
     <div class="rules-topbar">
         <div class="rules-topbar-meta">
-            <span class="rules-mode-dot is-free"></span>
-            <span><strong>PHP RAG thuần (0 quota)</strong> — không gọi Cloudflare, Groq hay Luna · chỉ test lọc kiến thức &amp; trích câu trả lời</span>
+            <span id="rag-engine-dot" class="rules-mode-dot is-free"></span>
+            <span id="rag-engine-desc"><strong>Thuần PHP RAG (0 Neurons)</strong> — không gọi Cloudflare, Groq hay Luna</span>
         </div>
 
         <div class="seg-group rules-subtabs" role="tablist" aria-label="Chế độ kiểm thử RAG">
@@ -23,9 +23,21 @@
 
     {{-- ================= CHẾ ĐỘ 1: GÕ CÂU HỎI → 1 CỤC DROPDOWN RAG → CÂU TRẢ LỜI ================= --}}
     <div class="rag-subpanel" data-rag-panel="xray">
-        {{-- 1. Chỗ gõ câu hỏi vào --}}
+        {{-- 1. Chỗ chọn chế độ + kho + gõ câu hỏi --}}
         <section class="card rag-cmd-card">
-            <div class="rag-cmd-row">
+            <div class="rag-engine-bar">
+                <div class="seg-group" role="group" aria-label="Chọn động cơ RAG">
+                    <button type="button" class="seg-btn" data-rag-engine="php" aria-pressed="true" onclick="setRagEngine('php')">
+                        Thuần PHP RAG · 0 neu
+                    </button>
+                    <button type="button" class="seg-btn" data-rag-engine="php_bge_m3" aria-pressed="false" onclick="setRagEngine('php_bge_m3')">
+                        PHP RAG + BGE-M3
+                    </button>
+                </div>
+                <span class="f-hint" id="rag-engine-hint">Chạy 100% CPU PHP · không tốn quota Cloudflare/Groq/Luna</span>
+            </div>
+
+            <div class="rag-cmd-row" style="margin-top:12px;">
                 <select id="rag-profile-select" class="input-well rag-cmd-select" aria-label="Chọn kho kiến thức" onchange="onRagProfileChange()">
                     @forelse ($ragProfiles as $p)
                         @php
@@ -86,19 +98,22 @@
                                 <span id="rag-summary-sub" class="rag-verdict-sub num"></span>
                             </div>
                         </div>
-                        <span class="rag-dropdown-caret">Xem dữ liệu RAG ▾</span>
+                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                            <span id="rag-neuron-pill" class="pill pill-ok num" style="font-size:11.5px;">0 Neurons</span>
+                            <span class="rag-dropdown-caret">Xem dữ liệu RAG ▾</span>
+                        </div>
                     </summary>
 
                     <div id="rag-dropdown-body" class="rag-dropdown-body"></div>
                 </details>
             </section>
 
-            {{-- 3. CÂU TRẢ LỜI (0 quota · thuần PHP, không gọi model ngoài) --}}
+            {{-- 3. CÂU TRẢ LỜI (Không gọi LLM/Reranker) --}}
             <section class="card rag-answer-card">
                 <div class="rag-answer-head">
                     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                         <strong class="rag-answer-heading">Câu trả lời</strong>
-                        <span id="rag-answer-source" class="pill pill-neutral" style="font-size:11.5px;"></span>
+                        <span id="rag-answer-source" class="pill pill-neutral num" style="font-size:11.5px;"></span>
                     </div>
                     <button type="button" id="rag-followup-btn" class="btn btn-secondary btn-sm" onclick="ragPinLastTurnToHistory()">Hỏi tiếp từ câu này →</button>
                 </div>
@@ -112,8 +127,8 @@
         <section class="card">
             <div class="card-head">
                 <div>
-                    <h2 class="card-title">Đo độ chính xác &amp; tốc độ trên kho 50 file (0 quota)</h2>
-                    <p class="card-sub">Chạy 36 câu hỏi mẫu trực tiếp trên server bằng PHP thuần (~0,2 giây, không gọi bất kỳ model ngoài nào).</p>
+                    <h2 class="card-title">Đo độ chính xác &amp; tốc độ trên kho 50 file (0 Neurons)</h2>
+                    <p class="card-sub">Chạy 36 câu hỏi mẫu trực tiếp trên server bằng PHP thuần (~0,2 giây, không tốn quota).</p>
                 </div>
                 <button type="button" id="rag-bench-btn" class="btn btn-primary rag-cmd-btn" onclick="runRagLabBenchmark()">Chạy đo ngay</button>
             </div>

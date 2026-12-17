@@ -4,18 +4,20 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\SimulatorProfile;
+use App\Services\Cloudflare\CfKeyPoolService;
 use App\Services\Simulator\PhpRagLabService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class RagLabAdminController extends Controller
 {
-    public function test(Request $request, PhpRagLabService $lab): JsonResponse
+    public function test(Request $request, PhpRagLabService $lab, CfKeyPoolService $pool): JsonResponse
     {
         $validated = $request->validate([
             'profile_id' => ['nullable', 'integer'],
             'custom_kb' => ['nullable', 'string', 'max:200000'],
             'question' => ['required', 'string', 'max:3000'],
+            'engine' => ['nullable', 'string', 'in:php,php_bge_m3'],
             'max_chunks' => ['nullable', 'integer', 'min:1', 'max:8'],
             'max_qna' => ['nullable', 'integer', 'min:1', 'max:8'],
             'history' => ['nullable', 'array', 'max:16'],
@@ -54,14 +56,17 @@ class RagLabAdminController extends Controller
             }
         }
 
+        $engine = (string) ($validated['engine'] ?? 'php');
         $result = $lab->inspectQuery(
             $systemPrompt,
             (string) $validated['question'],
             $history,
             (int) ($validated['max_chunks'] ?? 3),
             (int) ($validated['max_qna'] ?? 2),
+            $engine,
         );
         $result['source_label'] = $sourceLabel;
+        $result['pool_usage'] = $pool->poolUsageSummary();
 
         return response()->json($result);
     }

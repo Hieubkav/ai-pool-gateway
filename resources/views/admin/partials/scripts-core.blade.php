@@ -707,6 +707,26 @@
 
         var ragLastTestedQuestion = '';
         var ragLastTopSnippet = '';
+        var ragActiveEngine = 'php';
+
+        function setRagEngine(engine) {
+            ragActiveEngine = (engine === 'php_bge_m3') ? 'php_bge_m3' : 'php';
+            document.querySelectorAll('[data-rag-engine]').forEach(function (btn) {
+                btn.setAttribute('aria-pressed', btn.getAttribute('data-rag-engine') === ragActiveEngine ? 'true' : 'false');
+            });
+            var dot = document.getElementById('rag-engine-dot');
+            var desc = document.getElementById('rag-engine-desc');
+            var hint = document.getElementById('rag-engine-hint');
+            if (ragActiveEngine === 'php_bge_m3') {
+                if (dot) dot.className = 'rules-mode-dot is-luna';
+                if (desc) desc.innerHTML = '<strong>PHP RAG + BGE-M3</strong> — kết hợp tìm ngữ nghĩa Cloudflare <code>@cf/baai/bge-m3</code> (hiển thị chính xác số Neurons tốn, không gọi LLM/Reranker)';
+                if (hint) hint.textContent = 'Gọi @cf/baai/bge-m3 (~0,03 Neurons/lượt, cache vector DB/10p) · không gọi LLM';
+            } else {
+                if (dot) dot.className = 'rules-mode-dot is-free';
+                if (desc) desc.innerHTML = '<strong>Thuần PHP RAG (0 Neurons)</strong> — không gọi Cloudflare, Groq hay Luna';
+                if (hint) hint.textContent = 'Chạy 100% CPU PHP · không tốn quota Cloudflare/Groq/Luna';
+            }
+        }
 
         function ragToggleCustomKb() {
             var wrap = document.getElementById('rag-custom-kb-wrap');
@@ -889,6 +909,7 @@
                     profile_id: profSel && profSel.value ? Number(profSel.value) : null,
                     custom_kb: customKbEl ? customKbEl.value : '',
                     question: question,
+                    engine: ragActiveEngine,
                     max_chunks: 3,
                     max_qna: 2,
                     history: ragCollectHistory()
@@ -907,17 +928,24 @@
                 var d = res.data;
                 var rt = d.routing || {};
                 var xr = d.query_xray || {};
+                var bge = d.bge_m3 || {};
                 var picked = Array.isArray(d.picked_chunks) ? d.picked_chunks : [];
                 var runners = Array.isArray(d.runner_up_chunks) ? d.runner_up_chunks : [];
                 var qnas = Array.isArray(d.picked_qna) ? d.picked_qna : [];
                 var status = rt.status || 'in_scope';
+                var neuUsed = Number(d.neurons_used || 0);
+
+                if (d.pool_usage && typeof updatePoolQuotaWidgets === 'function') {
+                    updatePoolQuotaWidgets(d.pool_usage);
+                }
 
                 ragLastTestedQuestion = question;
                 ragLastTopSnippet = picked.length ? String(picked[0].clean_content || picked[0].content || '').slice(0, 140) : '';
 
-                // 1. Single Dropdown Summary (real F1 / F2 / Out-of-Scope Lite / In-Scope)
+                // 1. Single Dropdown Summary (real F1 / F2 / Out-of-Scope Lite / In-Scope) + Explicit Neurons Pill
                 var banner = document.getElementById('rag-verdict-banner');
                 var pill = document.getElementById('rag-verdict-pill');
+                var neuPill = document.getElementById('rag-neuron-pill');
                 var headlineEl = document.getElementById('rag-summary-headline');
                 var subEl = document.getElementById('rag-summary-sub');
                 var ddEl = document.getElementById('rag-all-dropdown');
@@ -933,6 +961,19 @@
                 banner.className = 'card rag-dropdown-card ' + bannerCls;
                 pill.className = 'pill ' + pillCls;
                 pill.textContent = rt.stage || 'F5 → F6a';
+                if (neuPill) {
+                    if (neuUsed > 0) {
+                        var neuStr = neuUsed.toFixed(4).replace(/\.?0+$/, '');
+                        neuPill.className = 'pill pill-cf num';
+                        neuPill.textContent = neuStr + ' Neurons (BGE-M3)';
+                    } else if (bge.enabled && bge.active) {
+                        neuPill.className = 'pill pill-ok num';
+                        neuPill.textContent = '0 Neurons (Cache BGE-M3)';
+                    } else {
+                        neuPill.className = 'pill pill-ok num';
+                        neuPill.textContent = '0 Neurons';
+                    }
+                }
                 headlineEl.textContent = rt.title || 'Toàn bộ thông tin RAG lấy ra';
                 subEl.textContent = (rt.subtitle || '') + (d.source_label ? (' · ' + d.source_label) : '');
                 if (followBtn) followBtn.hidden = (status !== 'in_scope');
@@ -940,11 +981,21 @@
 
                 // 2. Populate ALL extracted RAG data inside the SINGLE dropdown
                 var parts = [];
-                parts.push('<div class="rag-dd-section"><span class="rag-dd-title">Tóm tắt định tuyến (0 quota)</span>'
+                var bgeDetail = bge.enabled
+                    ? ('\n<strong>Chi phí BGE-M3:</strong> ' + (neuUsed > 0 ? neuUsed.toFixed(4).replace(/\.?0+$/, '') : '0') + ' Neurons'
+                        + ' · ' + (bge.api_calls || 0) + ' lần gọi CF (' + (bge.input_tokens || 0) + ' input tok)'
+                        + ' · Cache DB: ' + (bge.chunk_cache_hits || 0) + ' đoạn, Cache câu hỏi: ' + (bge.query_cache_hits || 0)
+                        + (bge.key_name ? (' · Key: ' + ragEsc(bge.key_name)) : '')
+                        + (bge.top_dense_sim != null ? (' · Top Cosine: ' + Number(bge.top_dense_sim).toFixed(3)) : ''))
+                    : '\n<strong>Chi phí Neurons:</strong> 0 Neurons (Thuần PHP RAG — không gọi Cloudflare)';
+
+                parts.push('<div class="rag-dd-section"><span class="rag-dd-title">Tóm tắt động cơ &amp; chi phí Neurons</span>'
                     + '<div class="rag-dd-item"><div class="rag-dd-item-body">'
-                    + '<strong>Nhánh thực tế:</strong> ' + ragEsc(rt.stage || '') + ' → <strong>' + ragEsc(rt.llm_target || '') + '</strong>'
+                    + '<strong>Chế độ đang test:</strong> ' + ragEsc(d.engine_label || 'Thuần PHP RAG')
+                    + '\n<strong>Nhánh thực tế:</strong> ' + ragEsc(rt.stage || '') + ' → <strong>' + ragEsc(rt.llm_target || '') + '</strong>'
+                    + bgeDetail
                     + (xr.focused_clause ? ('\n<strong>Câu trọng tâm tách được:</strong> ' + ragEsc(xr.focused_clause)) : '')
-                    + '\n<strong>Câu truy vấn BM25:</strong> ' + ragEsc(xr.retrieval_query || question)
+                    + '\n<strong>Câu truy vấn tìm kiếm:</strong> ' + ragEsc(xr.retrieval_query || question)
                     + '</div></div></div>');
 
                 if (status === 'fast_path' || status === 'blocked') {
@@ -958,10 +1009,11 @@
                         parts.push('<div class="rag-dd-section"><span class="rag-dd-title">Tài liệu RAG lấy ra (' + picked.length + ' đoạn)</span>'
                             + picked.map(function (c) {
                                 var bodyText = c.clean_content || c.content || '';
+                                var simMeta = (c.dense_sim != null) ? (' · Cosine ' + Number(c.dense_sim).toFixed(3)) : '';
                                 return '<div class="rag-dd-item">'
                                     + '<div class="rag-dd-item-head">'
                                     +   '<strong style="font-size:13.5px;color:var(--grey-900);">#' + c.rank + ' · ' + ragHighlightText(c.display_title || c.title || c.source, question) + '</strong>'
-                                    +   '<span class="f-hint mono" style="font-size:11.5px;">' + ragEsc(c.match_label || 'Liên quan') + ' · BM25 ' + c.bm25_score + '</span>'
+                                    +   '<span class="f-hint mono" style="font-size:11.5px;">' + ragEsc(c.match_label || 'Liên quan') + ' · BM25 ' + c.bm25_score + simMeta + '</span>'
                                     + '</div>'
                                     + '<div class="rag-dd-item-body">' + ragHighlightText(bodyText, question) + '</div>'
                                     + '<div class="f-hint mono" style="font-size:11px;">Nguồn: ' + ragEsc(c.source) + ' (' + c.chars + ' ký tự)</div>'

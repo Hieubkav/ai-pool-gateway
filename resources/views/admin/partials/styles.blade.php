@@ -2062,6 +2062,15 @@
         .rag-cmd-card {
             padding: 16px 18px;
         }
+        .rag-engine-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            flex-wrap: wrap;
+            padding-bottom: 12px;
+            border-bottom: 1px solid var(--grey-200);
+        }
         .rag-cmd-row {
             display: flex;
             gap: 10px;
