@@ -311,8 +311,11 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         $session = ['admin_authenticated' => true, 'admin_email' => 'admin@admin.com'];
         $page = $this->withSession($session)->get('/admin?tab=rules')->assertOk();
         $page->assertSee('Quy chuẩn &amp; Lưu trữ', false);
-        $page->assertSee('Kiểm thử Quy chuẩn Trực tiếp (0ms · 0đ)');
-        $page->assertSee('6 tin / 10s · 20 tin / 60s');
+        $page->assertSee('Thử kiểm tra 1 câu hỏi ngay (0đ · không gọi AI)');
+        $page->assertSee('6 tin / 10s');
+        $page->assertSee('1. Bảo vệ &amp; Chống Spam', false);
+        $page->assertSee('2. Nơi lưu trữ &amp; Tự dọn', false);
+        $page->assertSee('3. Quy tắc AI trả lời', false);
         $page->assertSee('ai_faq_caches');
         $page->assertSee('ai_chunk_embeddings');
         $page->assertSee('cf_request_logs');
