@@ -104,7 +104,7 @@ class DashboardController extends Controller
 
         $recentLogs = $logsQuery->paginate($pageSize)->withQueryString();
 
-        $allowedTabs = ['pool', 'logs', 'widgets', 'tokens', 'simulator', 'rules'];
+        $allowedTabs = ['pool', 'logs', 'widgets', 'tokens', 'simulator', 'rules', 'rag'];
         $requestedTab = (string) ($request->query('tab') ?: session('active_tab', ''));
         if (! in_array($requestedTab, $allowedTabs, true)) {
             $hasLogQuery = $request->hasAny(['q', 'status', 'per_page', 'page']);

@@ -26,6 +26,10 @@
             rules: {
                 title: 'Quy chuẩn & Lưu trữ (F0 → F8)',
                 desc: 'Minh bạch toàn bộ ngưỡng chống spam, danh sách Guardrail an ninh, định tuyến AI và bản đồ lưu trữ DB/Cache đọc trực tiếp từ code.'
+            },
+            rag: {
+                title: 'Test RAG PHP (0đ · X-Ray & Benchmark)',
+                desc: 'Kiểm thử trực tiếp động cơ tìm kiếm PHP thuần (BM25-IDF + Precomputed TF), soi câu trọng tâm, từ neo và chạy Stress Benchmark 50 chunks ngay trên server.'
             }
         };
 
@@ -47,11 +51,11 @@
             var kpiStrip = document.getElementById('global-kpi-strip');
             var primaryCta = document.getElementById('page-primary-cta');
             if (kpiStrip) {
-                if (tab === 'simulator' || tab === 'rules') kpiStrip.setAttribute('hidden', '');
+                if (tab === 'simulator' || tab === 'rules' || tab === 'rag') kpiStrip.setAttribute('hidden', '');
                 else kpiStrip.removeAttribute('hidden');
             }
             if (primaryCta) {
-                if (tab === 'simulator' || tab === 'rules') primaryCta.setAttribute('hidden', '');
+                if (tab === 'simulator' || tab === 'rules' || tab === 'rag') primaryCta.setAttribute('hidden', '');
                 else primaryCta.removeAttribute('hidden');
             }
 
@@ -685,5 +689,352 @@
             .finally(function () {
                 btn.disabled = false;
                 btn.textContent = prevBtnText;
+            });
+        }
+
+        /* ================= PHP RAG LAB (?tab=rag) ================= */
+        function switchRagSubTab(sub) {
+            document.querySelectorAll('[data-rag-sub]').forEach(function (btn) {
+                var active = btn.getAttribute('data-rag-sub') === sub;
+                btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+                btn.setAttribute('aria-selected', active ? 'true' : 'false');
+            });
+            document.querySelectorAll('[data-rag-panel]').forEach(function (panel) {
+                if (panel.getAttribute('data-rag-panel') === sub) panel.removeAttribute('hidden');
+                else panel.setAttribute('hidden', '');
+            });
+        }
+
+        var ragLastTestedQuestion = '';
+        var ragLastTopSnippet = '';
+
+        function ragAddHistoryRow(role, content) {
+            var list = document.getElementById('rag-history-list');
+            if (!list) return;
+            var row = document.createElement('div');
+            row.className = 'rag-history-item';
+
+            var sel = document.createElement('select');
+            sel.className = 'input-well';
+            sel.innerHTML = '<option value="user">Khách hỏi</option><option value="assistant">Bot đáp</option>';
+            sel.value = role === 'assistant' ? 'assistant' : 'user';
+
+            var inp = document.createElement('input');
+            inp.type = 'text';
+            inp.className = 'input-well';
+            inp.placeholder = role === 'assistant' ? 'Nội dung bot vừa trả lời ở lượt trước...' : 'Câu hỏi khách đã hỏi ở lượt trước...';
+            inp.value = content || '';
+
+            var del = document.createElement('button');
+            del.type = 'button';
+            del.className = 'btn btn-ghost btn-sm';
+            del.textContent = '×';
+            del.title = 'Xóa lượt này';
+            del.onclick = function () { row.remove(); };
+
+            row.appendChild(sel);
+            row.appendChild(inp);
+            row.appendChild(del);
+            list.appendChild(row);
+        }
+
+        function ragClearHistory() {
+            var list = document.getElementById('rag-history-list');
+            if (list) list.innerHTML = '';
+        }
+
+        function ragCollectHistory() {
+            var list = document.getElementById('rag-history-list');
+            if (!list) return [];
+            var turns = [];
+            list.querySelectorAll('.rag-history-item').forEach(function (row) {
+                var sel = row.querySelector('select');
+                var inp = row.querySelector('input');
+                var val = inp ? inp.value.trim() : '';
+                if (val !== '') {
+                    turns.push({ role: sel ? sel.value : 'user', content: val });
+                }
+            });
+            return turns;
+        }
+
+        function ragPinLastTurnToHistory() {
+            if (!ragLastTestedQuestion) return;
+            ragAddHistoryRow('user', ragLastTestedQuestion);
+            if (ragLastTopSnippet) {
+                ragAddHistoryRow('assistant', ragLastTopSnippet);
+            }
+            var inp = document.getElementById('rag-question-input');
+            if (inp) {
+                inp.value = 'Còn gói cao hơn thì sao?';
+                inp.focus();
+            }
+        }
+
+        function onRagProfileChange() {
+            var errBox = document.getElementById('rag-test-error');
+            if (errBox) errBox.hidden = true;
+        }
+
+        function fillRagPreset(question, history) {
+            ragClearHistory();
+            if (Array.isArray(history)) {
+                history.forEach(function (t) { ragAddHistoryRow(t.role, t.content); });
+            }
+            var inp = document.getElementById('rag-question-input');
+            if (inp) inp.value = question || '';
+            runRagLabTest();
+        }
+
+        (function initRagInput() {
+            var inp = document.getElementById('rag-question-input');
+            if (inp) {
+                inp.addEventListener('keydown', function (e) {
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        runRagLabTest();
+                    }
+                });
+            }
+        })();
+
+        function ragEsc(str) {
+            return String(str == null ? '' : str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        function runRagLabTest() {
+            var qEl = document.getElementById('rag-question-input');
+            var btn = document.getElementById('rag-test-btn');
+            var errBox = document.getElementById('rag-test-error');
+            var outBox = document.getElementById('rag-xray-result');
+            if (!qEl || !btn) return;
+
+            var question = (qEl.value || '').trim();
+            if (!question) {
+                if (errBox) { errBox.textContent = 'Vui lòng nhập câu hỏi cần kiểm thử.'; errBox.hidden = false; }
+                return;
+            }
+            if (errBox) { errBox.hidden = true; errBox.textContent = ''; }
+
+            var profSel = document.getElementById('rag-profile-select');
+            var customKbEl = document.getElementById('rag-custom-kb');
+            var maxChunksEl = document.getElementById('rag-max-chunks');
+            var maxQnaEl = document.getElementById('rag-max-qna');
+
+            btn.disabled = true;
+            var prevTxt = btn.textContent;
+            btn.textContent = 'Đang chạy...';
+
+            fetch(@json(route('admin.rag.test')), {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-CSRF-TOKEN': @json(csrf_token())
+                },
+                body: JSON.stringify({
+                    profile_id: profSel && profSel.value ? Number(profSel.value) : null,
+                    custom_kb: customKbEl ? customKbEl.value : '',
+                    question: question,
+                    max_chunks: maxChunksEl ? Number(maxChunksEl.value) : 3,
+                    max_qna: maxQnaEl ? Number(maxQnaEl.value) : 2,
+                    history: ragCollectHistory()
+                })
+            })
+            .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+            .then(function (res) {
+                if (!res.ok || !res.data || !res.data.ok) {
+                    if (errBox) {
+                        errBox.textContent = (res.data && res.data.message) ? res.data.message : 'Không thể chạy PHP RAG lúc này.';
+                        errBox.hidden = false;
+                    }
+                    return;
+                }
+
+                var d = res.data;
+                var kb = d.kb_stats || {};
+                var xr = d.query_xray || {};
+                var picked = Array.isArray(d.picked_chunks) ? d.picked_chunks : [];
+                var runners = Array.isArray(d.runner_up_chunks) ? d.runner_up_chunks : [];
+                var qnas = Array.isArray(d.picked_qna) ? d.picked_qna : [];
+
+                ragLastTestedQuestion = question;
+                ragLastTopSnippet = picked.length ? String(picked[0].content || '').slice(0, 140) : '';
+
+                document.getElementById('rag-kpi-ms').textContent = d.latency_ms + ' ms';
+                document.getElementById('rag-kpi-ms-sub').textContent = 'Index ' + d.index_ms + 'ms · Rank ' + d.rank_ms + 'ms';
+                document.getElementById('rag-kpi-saved').textContent = '-' + (kb.saved_pct || 0) + '%';
+                document.getElementById('rag-kpi-tokens').textContent = Number(kb.original_tokens || 0).toLocaleString('vi-VN') + ' → ' + Number(kb.compressed_tokens || 0).toLocaleString('vi-VN') + ' tok';
+                document.getElementById('rag-kpi-chunks').textContent = picked.length + ' / ' + (kb.total_chunks || 0);
+                document.getElementById('rag-kpi-files').textContent = (kb.total_files || 0) + ' file · ' + qnas.length + '/' + (kb.total_qna || 0) + ' Q&A · ' + (kb.vocab_size || 0) + ' từ';
+                document.getElementById('rag-kpi-oov').textContent = Math.round((xr.oov_ratio || 0) * 100) + '%';
+                document.getElementById('rag-kpi-mode').textContent = (xr.is_contextual_followup ? 'Nối tiếp hội thoại · ' : 'Câu độc lập · ') + (d.source_label || '');
+
+                // Render Query X-Ray
+                var xrHtml = '';
+                xrHtml += '<div class="rag-xray-cell full"><span class="rag-xray-label">Câu truy vấn cuối gửi BM25</span><div class="rag-xray-val">' + ragEsc(xr.retrieval_query || '') + '</div></div>';
+                if (xr.focused_clause) {
+                    xrHtml += '<div class="rag-xray-cell full"><span class="rag-xray-label">Câu trọng tâm tách từ tin dài (≥ 120 ký tự)</span><div class="rag-xray-val" style="border-left:3px solid var(--primary-500);">' + ragEsc(xr.focused_clause) + '</div></div>';
+                }
+
+                var renderPills = function (arr, cls, emptyText) {
+                    if (!arr || !arr.length) return '<span class="f-hint">' + emptyText + '</span>';
+                    return '<div class="rag-pill-row">' + arr.map(function (t) {
+                        return '<span class="pill ' + cls + ' mono" style="font-size:11.5px;">' + ragEsc(t) + '</span>';
+                    }).join('') + '</div>';
+                };
+
+                xrHtml += '<div class="rag-xray-cell"><span class="rag-xray-label">Mã SKU khớp kho</span>' + renderPills(xr.matched_skus, 'pill-ok', 'Không có mã SKU') + '</div>';
+                xrHtml += '<div class="rag-xray-cell"><span class="rag-xray-label">Title Owner (chủ đề tệp)</span>' + renderPills(xr.title_owners, 'pill-cf', 'Không có') + '</div>';
+                xrHtml += '<div class="rag-xray-cell"><span class="rag-xray-label">Từ khóa hiếm (IDF cao)</span>' + renderPills(xr.rare_terms, 'pill-neutral', 'Không có') + '</div>';
+                xrHtml += '<div class="rag-xray-cell"><span class="rag-xray-label">Tách ý phụ (Sub-queries)</span>' + renderPills(xr.sub_queries, 'pill-warn', '1 ý chính') + '</div>';
+                document.getElementById('rag-xray-details').innerHTML = xrHtml;
+
+                // Render Picked Chunks
+                document.getElementById('rag-picked-count-pill').textContent = picked.length + ' chunks';
+                var pickedEl = document.getElementById('rag-picked-list');
+                if (!picked.length) {
+                    pickedEl.innerHTML = '<div class="empty" style="padding:28px;"><h3>Kho kiến thức trống</h3><p>Hồ sơ đang chọn chưa có tệp KB nào được bật.</p></div>';
+                } else {
+                    pickedEl.innerHTML = picked.map(function (c) {
+                        var badges = (c.badges || []).map(function (b) {
+                            return '<span class="pill pill-cf" style="font-size:11px;">' + ragEsc(b) + '</span>';
+                        }).join('');
+                        return '<div class="rag-chunk-item">'
+                            + '<div class="rag-chunk-head">'
+                            +   '<div class="rag-chunk-title-wrap">'
+                            +     '<span class="rag-rank-badge num">#' + c.rank + '</span>'
+                            +     '<strong style="font-size:13.5px;color:var(--grey-900);">' + ragEsc(c.title || c.source) + '</strong>'
+                            +     '<span class="mono f-hint">' + ragEsc(c.source) + '</span>'
+                            +     badges
+                            +   '</div>'
+                            +   '<span class="pill pill-neutral num" style="font-size:11.5px;">BM25: ' + c.bm25_score + ' · ' + c.chars + ' ký tự</span>'
+                            + '</div>'
+                            + '<pre class="rag-chunk-content">' + ragEsc(c.content) + '</pre>'
+                            + '</div>';
+                    }).join('');
+                }
+
+                // Render Picked Q&A
+                var qnaCard = document.getElementById('rag-qna-card');
+                var qnaList = document.getElementById('rag-qna-list');
+                if (qnas.length) {
+                    qnaList.innerHTML = qnas.map(function (qa, i) {
+                        return '<div class="rag-chunk-item">'
+                            + '<strong style="font-size:13.5px;color:var(--grey-900);">Q' + (i + 1) + ': ' + ragEsc(qa.question) + '</strong>'
+                            + '<div style="font-size:13px;color:var(--grey-700);line-height:1.5;">' + ragEsc(qa.answer) + '</div>'
+                            + '</div>';
+                    }).join('');
+                    qnaCard.hidden = false;
+                } else {
+                    qnaCard.hidden = true;
+                }
+
+                // Render Runner-Ups
+                var ruCard = document.getElementById('rag-runnerup-card');
+                var ruTbody = document.getElementById('rag-runnerup-tbody');
+                if (runners.length) {
+                    document.getElementById('rag-runnerup-hint').textContent = runners.length + ' ứng viên tiếp theo · bấm để mở';
+                    ruTbody.innerHTML = runners.map(function (r) {
+                        return '<tr>'
+                            + '<td><strong style="display:block;font-size:13px;color:var(--grey-900);">' + ragEsc(r.title) + '</strong><span class="mono f-hint">' + ragEsc(r.source) + '</span></td>'
+                            + '<td style="font-size:12.5px;color:var(--grey-700);">' + ragEsc(r.preview) + '…</td>'
+                            + '<td class="num" style="text-align:right;font-weight:700;">' + r.bm25_score + '</td>'
+                            + '</tr>';
+                    }).join('');
+                    ruCard.hidden = false;
+                } else {
+                    ruCard.hidden = true;
+                }
+
+                outBox.hidden = false;
+            })
+            .catch(function () {
+                if (errBox) { errBox.textContent = 'Lỗi kết nối khi gọi API kiểm thử PHP RAG.'; errBox.hidden = false; }
+            })
+            .finally(function () {
+                btn.disabled = false;
+                btn.textContent = prevTxt;
+            });
+        }
+
+        function runRagLabBenchmark() {
+            var btn = document.getElementById('rag-bench-btn');
+            var errBox = document.getElementById('rag-bench-error');
+            var emptyBox = document.getElementById('rag-bench-empty');
+            var resBox = document.getElementById('rag-bench-result');
+            if (!btn) return;
+
+            if (errBox) { errBox.hidden = true; errBox.textContent = ''; }
+            btn.disabled = true;
+            var prevTxt = btn.textContent;
+            btn.textContent = 'Đang chạy 36 case trên 50 chunks...';
+
+            fetch(@json(route('admin.rag.benchmark')), {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-CSRF-TOKEN': @json(csrf_token())
+                },
+                body: JSON.stringify({})
+            })
+            .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+            .then(function (res) {
+                if (!res.ok || !res.data || !res.data.ok) {
+                    if (errBox) { errBox.textContent = 'Không thể chạy Stress Benchmark lúc này.'; errBox.hidden = false; }
+                    return;
+                }
+
+                var d = res.data;
+                var lat = d.latency_ms || {};
+                document.getElementById('rag-b-rate').textContent = d.pass_rate_pct + '%';
+                document.getElementById('rag-b-counts').textContent = d.passed + ' / ' + d.total_cases + ' case đạt';
+                document.getElementById('rag-b-p50').textContent = lat.p50 + ' ms';
+                document.getElementById('rag-b-p95').textContent = lat.p95 + ' ms';
+                document.getElementById('rag-b-total').textContent = 'Tổng ' + lat.total + ' ms (' + d.total_cases + ' case)';
+                document.getElementById('rag-b-kb').textContent = d.kb_chunks + ' chunks';
+                document.getElementById('rag-b-base').textContent = '~' + Number(d.kb_est_tokens || 0).toLocaleString('vi-VN') + ' tok · Ngẫu nhiên ' + d.random_baseline_pct + '%';
+
+                var catTbody = document.getElementById('rag-b-cat-tbody');
+                catTbody.innerHTML = (d.categories || []).map(function (c) {
+                    var fillCls = c.pct >= 90 ? 'is-ok' : (c.pct >= 65 ? 'is-warn' : 'is-low');
+                    return '<tr>'
+                        + '<td style="font-weight:600;color:var(--grey-900);">' + ragEsc(c.label) + '</td>'
+                        + '<td class="num" style="text-align:right;font-weight:700;">' + c.pass + ' / ' + c.total + '</td>'
+                        + '<td><div style="display:flex;align-items:center;gap:10px;"><div class="rag-bar-track"><div class="rag-bar-fill ' + fillCls + '" style="width:' + c.pct + '%;"></div></div><span class="num" style="min-width:44px;text-align:right;font-weight:700;font-size:12.5px;">' + c.pct + '%</span></div></td>'
+                        + '</tr>';
+                }).join('');
+
+                var failWrap = document.getElementById('rag-b-fail-wrap');
+                var failTbody = document.getElementById('rag-b-fail-tbody');
+                var fails = Array.isArray(d.failures) ? d.failures : [];
+                if (fails.length) {
+                    failTbody.innerHTML = fails.map(function (f) {
+                        return '<tr>'
+                            + '<td style="font-size:12px;color:var(--grey-700);">' + ragEsc(f.category) + '</td>'
+                            + '<td style="font-size:12.5px;color:var(--grey-900);">' + ragEsc(f.query) + '</td>'
+                            + '<td class="mono" style="font-size:11.5px;color:var(--err-fg);font-weight:600;">' + ragEsc(f.expected) + '</td>'
+                            + '<td class="mono" style="font-size:11.5px;color:var(--grey-600);">' + ragEsc((f.picked || []).join(', ')) + '</td>'
+                            + '</tr>';
+                    }).join('');
+                    failWrap.hidden = false;
+                } else {
+                    failWrap.hidden = true;
+                }
+
+                if (emptyBox) emptyBox.hidden = true;
+                if (resBox) resBox.hidden = false;
+            })
+            .catch(function () {
+                if (errBox) { errBox.textContent = 'Lỗi kết nối khi chạy Stress Benchmark.'; errBox.hidden = false; }
+            })
+            .finally(function () {
+                btn.disabled = false;
+                btn.textContent = prevTxt;
             });
         }

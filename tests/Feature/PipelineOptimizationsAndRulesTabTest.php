@@ -497,4 +497,79 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         $this->assertTrue($dentalRes['compressed']);
         $this->assertStringContainsString('14.000.000đ', (string) $dentalRes['payload']['messages'][0]['content']);
     }
+
+    public function test_php_rag_long_rant_deep_multiturn_and_admin_rag_lab_tab_work_end_to_end(): void
+    {
+        $session = ['admin_authenticated' => true];
+
+        // 1. Admin ?tab=rag renders cleanly
+        $page = $this->withSession($session)
+            ->get('/admin?tab=rag')
+            ->assertOk();
+        $page->assertSee('Test RAG PHP');
+        $page->assertSee('Stress Benchmark 50 chunks');
+        $page->assertSee(SatekCloudRagService::RAG_INDEX_CACHE_VERSION);
+
+        // 2. POST /admin/rag/test with custom multi-file KB: long noisy rant + focused clause extraction
+        $customKb = "<knowledge_base>\n"
+            ."<file name=\"file-101.txt\"># Quảng cáo Facebook Ads\n- Chạy ads tối ưu ROAS, ngân sách từ 3 triệu.\n".str_repeat('Tối ưu tài khoản quảng cáo hàng ngày. ', 6)."</file>\n"
+            ."<file name=\"file-201.txt\"># Gói Landing Page Bán Hàng\n- 1 trang đích chuyển đổi cao, giá 1.900.000đ trọn gói, bàn giao sau 3 ngày làm việc, không cần đặt cọc.\n".str_repeat('Thiết kế chuẩn responsive di động. ', 6)."</file>\n"
+            ."<file name=\"file-303.txt\"># Bảo Mật Dữ Liệu & Ký NDA\n- Mã hóa AES-256, hỗ trợ ký NDA song ngữ (mã SEC-NDA256).\n".str_repeat('Tuân thủ quy định bảo vệ dữ liệu cá nhân. ', 6)."</file>\n"
+            ."<file name=\"file-105.txt\"># Gói Cloud VPS V1\n- 2 vCPU, 4GB RAM, giá 320.000đ/tháng.\n".str_repeat('Hạ tầng KVM toàn quyền root. ', 6)."</file>\n"
+            ."<file name=\"file-106.txt\"># Gói Cloud VPS V2\n- 4 vCPU, 8GB RAM, giá 620.000đ/tháng, IP riêng.\n".str_repeat('Hạ tầng KVM toàn quyền root. ', 6)."</file>\n"
+            .'</knowledge_base>';
+
+        $rantRes = $this->withSession($session)
+            ->postJson('/admin/rag/test', [
+                'custom_kb' => $customKb,
+                'question' => 'Alo shop ơi mình mới mở xưởng rang xay cà phê được 2 tháng, hiện tại chỉ bán qua Facebook cá nhân với chạy quảng cáo nhưng đơn hơi chững. Cho mình hỏi nhanh bên bạn có làm 1 trang Landing Page bán hàng nhanh gọn không cần đặt cọc không?',
+                'max_chunks' => 2,
+            ])
+            ->assertOk()
+            ->json();
+
+        $this->assertTrue($rantRes['ok']);
+        $this->assertNotEmpty($rantRes['query_xray']['focused_clause']);
+        $this->assertSame('file-201.txt', $rantRes['picked_chunks'][0]['source']);
+
+        // 3. Cross-comparison anaphora with 1-letter SKU ("So với gói V1 hồi nãy thì gói này hơn những gì?") retrieves BOTH V1 & V2
+        $compRes = $this->withSession($session)
+            ->postJson('/admin/rag/test', [
+                'custom_kb' => $customKb,
+                'question' => 'So với gói V1 hồi nãy thì gói này hơn những gì?',
+                'max_chunks' => 3,
+                'history' => [
+                    ['role' => 'user', 'content' => 'Xem gói VPS V1'],
+                    ['role' => 'assistant', 'content' => 'V1 có 2 vCPU, 4GB RAM giá 320.000đ/tháng.'],
+                    ['role' => 'user', 'content' => 'Còn V2 thì sao?'],
+                    ['role' => 'assistant', 'content' => 'V2 giá 620.000đ/tháng ạ.'],
+                ],
+            ])
+            ->assertOk()
+            ->json();
+
+        $pickedSources = array_column($compRes['picked_chunks'], 'source');
+        $this->assertContains('file-105.txt', $pickedSources);
+        $this->assertContains('file-106.txt', $pickedSources);
+
+        // 4. POST /admin/rag/benchmark runs live 50-chunk stress benchmark at 0đ
+        $benchRes = $this->withSession($session)
+            ->postJson('/admin/rag/benchmark')
+            ->assertOk()
+            ->json();
+
+        $this->assertTrue($benchRes['ok']);
+        $this->assertSame(50, $benchRes['kb_chunks']);
+        $this->assertGreaterThanOrEqual(80.0, (float) $benchRes['pass_rate_pct']);
+
+        $byKey = [];
+        foreach ($benchRes['categories'] as $c) {
+            $byKey[$c['key']] = $c['pct'];
+        }
+        $this->assertSame(100.0, (float) ($byKey['needle'] ?? 0));
+        $this->assertSame(100.0, (float) ($byKey['rant'] ?? 0));
+        $this->assertSame(100.0, (float) ($byKey['multiturn'] ?? 0));
+        $this->assertSame(100.0, (float) ($byKey['typo'] ?? 0));
+        $this->assertSame(100.0, (float) ($byKey['homonym'] ?? 0));
+    }
 }

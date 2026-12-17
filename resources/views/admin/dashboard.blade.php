@@ -42,6 +42,7 @@
             <button type="button" class="mobile-tab" role="tab" data-tab-btn="tokens" aria-selected="{{ $currentTab === 'tokens' ? 'true' : 'false' }}">API Tokens ({{ $apiTokens->count() }})</button>
             <button type="button" class="mobile-tab" role="tab" data-tab-btn="simulator" aria-selected="{{ $currentTab === 'simulator' ? 'true' : 'false' }}">FE Simulator</button>
             <button type="button" class="mobile-tab" role="tab" data-tab-btn="rules" aria-selected="{{ $currentTab === 'rules' ? 'true' : 'false' }}">Quy chuẩn &amp; Lưu trữ</button>
+            <button type="button" class="mobile-tab" role="tab" data-tab-btn="rag" aria-selected="{{ $currentTab === 'rag' ? 'true' : 'false' }}">Test RAG PHP</button>
         </nav>
     </header>
 
@@ -107,6 +108,14 @@
                         <span>Quy chuẩn &amp; Lưu trữ</span>
                     </span>
                     <span class="nav-count num">F0–F8</span>
+                </button>
+
+                <button type="button" class="nav-item" role="tab" data-tab-btn="rag" aria-selected="{{ $currentTab === 'rag' ? 'true' : 'false' }}">
+                    <span class="nav-item-left">
+                        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                        <span>Test RAG PHP</span>
+                    </span>
+                    <span class="nav-count num">0đ</span>
                 </button>
             </nav>
 
@@ -341,6 +350,10 @@
 
                 <div data-tab-panel="rules" @if ($currentTab !== 'rules') hidden @endif>
                     @include('admin.partials.rules')
+                </div>
+
+                <div data-tab-panel="rag" @if ($currentTab !== 'rag') hidden @endif>
+                    @include('admin.partials.rag')
                 </div>
             </div>
         </main>

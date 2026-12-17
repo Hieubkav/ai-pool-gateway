@@ -389,24 +389,65 @@ class VietnameseTextHelper
     }
 
     /**
-     * Corpus-aware BM25-IDF scoring with typo recovery and dampened generic synonym expansion.
+     * Precompute per-document search normalization and token-frequency stats once per cached KB index
+     * so warm BM25 queries avoid re-tokenizing every chunk on every request (O(1) hash lookups).
+     *
+     * @return array{
+     *     doc_tf: array<string, int>,
+     *     title_tf: array<string, int>,
+     *     len_norm: float,
+     *     norm_doc: string,
+     *     norm_title: string,
+     *     norm_combined: string
+     * }
+     */
+    public function buildDocumentScoringStats(string $docText, string $docTitle = ''): array
+    {
+        $normDoc = $this->normalizeForSearch($docText);
+        $normTitle = $this->normalizeForSearch($docTitle);
+        $docTokens = $this->tokenize($docText, false);
+        $titleTokens = $this->tokenize($docTitle, false);
+
+        $docCounts = array_count_values($docTokens);
+        $titleCounts = array_count_values($titleTokens);
+        $docLen = max(count($docTokens), 1);
+        $lenNorm = 0.75 + 0.25 * min($docLen / 85.0, 2.5);
+
+        return [
+            'doc_tf' => $docCounts,
+            'title_tf' => $titleCounts,
+            'len_norm' => $lenNorm,
+            'norm_doc' => $normDoc,
+            'norm_title' => $normTitle,
+        ];
+    }
+
+    /**
+     * Prepare a query's resolved tokens, IDF weights, bigrams, and damped synonyms ONCE per query
+     * instead of recomputing per chunk inside rankSparse().
      *
      * @param  array<string, float>  $idfMap
      * @param  list<string>  $corpusVocab
+     * @return array{
+     *     weights: array<string, float>,
+     *     primary_set: array<string, int>,
+     *     total_primary_weight: float,
+     *     query_plain: string
+     * }
      */
-    public function scoreDocumentWithIdf(
-        string $query,
-        string $docText,
-        string $docTitle,
-        array $idfMap,
-        array $corpusVocab = []
-    ): float {
+    public function prepareQueryProfile(string $query, array $idfMap, array $corpusVocab = []): array
+    {
         $rawTokens = $this->tokenize($query, true);
         if ($rawTokens === []) {
             $rawTokens = $this->tokenize($query, false);
         }
         if ($rawTokens === []) {
-            return 0.0;
+            return [
+                'weights' => [],
+                'primary_set' => [],
+                'total_primary_weight' => 0.0,
+                'query_plain' => '',
+            ];
         }
 
         // Resolve typos against corpus vocab when exact token is absent from corpus
@@ -456,35 +497,54 @@ class VietnameseTextHelper
             }
         }
 
-        $normDoc = $this->normalizeForSearch($docText);
-        $normTitle = $this->normalizeForSearch($docTitle);
-        $docTokens = $this->tokenize($docText, false);
-        $titleTokens = $this->tokenize($docTitle, false);
-
-        if ($docTokens === [] && $titleTokens === []) {
-            return 0.0;
-        }
-
-        $docCounts = array_count_values($docTokens);
-        $titleCounts = array_count_values($titleTokens);
-        $docLen = max(count($docTokens), 1);
-        $lenNorm = 0.75 + 0.25 * min($docLen / 85.0, 2.5);
-
-        $score = 0.0;
-        $primaryHitWeight = 0.0;
         $totalPrimaryWeight = 0.0;
-        $primarySet = array_flip($resolvedTokens);
-
         foreach ($resolvedTokens as $tok) {
             $totalPrimaryWeight += ($idfMap[$tok] ?? $defaultRareIdf);
         }
 
+        return [
+            'weights' => $weights,
+            'primary_set' => array_flip($resolvedTokens),
+            'total_primary_weight' => $totalPrimaryWeight,
+            'query_plain' => $this->normalizeForSearch($query),
+        ];
+    }
+
+    /**
+     * Score a precomputed query profile against precomputed document stats (fast hot-path BM25-IDF).
+     *
+     * @param  array{weights: array<string, float>, primary_set: array<string, int>, total_primary_weight: float, query_plain: string}  $queryProfile
+     * @param  array{doc_tf: array<string, int>, title_tf: array<string, int>, len_norm: float, norm_doc: string, norm_title: string, norm_combined: string}  $docStats
+     */
+    public function scorePrecomputedDocument(array $queryProfile, array $docStats): float
+    {
+        $weights = $queryProfile['weights'] ?? [];
+        if ($weights === []) {
+            return 0.0;
+        }
+
+        $docCounts = $docStats['doc_tf'] ?? [];
+        $titleCounts = $docStats['title_tf'] ?? [];
+        if ($docCounts === [] && $titleCounts === []) {
+            return 0.0;
+        }
+
+        $lenNorm = (float) ($docStats['len_norm'] ?? 1.0);
+        $normDoc = (string) ($docStats['norm_doc'] ?? '');
+        $normTitle = (string) ($docStats['norm_title'] ?? '');
+        $primarySet = $queryProfile['primary_set'] ?? [];
+        $totalPrimaryWeight = (float) ($queryProfile['total_primary_weight'] ?? 0.0);
+        $queryPlain = (string) ($queryProfile['query_plain'] ?? '');
+
+        $score = 0.0;
+        $primaryHitWeight = 0.0;
+
         foreach ($weights as $term => $weight) {
             $isPrimary = isset($primarySet[$term]);
             if (str_contains($term, ' ')) {
-                if (str_contains($normTitle, $term)) {
+                if ($normTitle !== '' && str_contains($normTitle, $term)) {
                     $score += $weight * 2.4;
-                } elseif (str_contains($normDoc, $term)) {
+                } elseif ($normDoc !== '' && str_contains($normDoc, $term)) {
                     $score += $weight * 1.4;
                 }
 
@@ -509,7 +569,6 @@ class VietnameseTextHelper
             }
         }
 
-        $queryPlain = $this->normalizeForSearch($query);
         if (strlen($queryPlain) >= 6 && str_contains($normTitle.' '.$normDoc, $queryPlain)) {
             $score += 3.0;
         }
@@ -520,6 +579,30 @@ class VietnameseTextHelper
         }
 
         return round($score, 4);
+    }
+
+    /**
+     * Corpus-aware BM25-IDF scoring with typo recovery and dampened generic synonym expansion.
+     *
+     * @param  array<string, float>  $idfMap
+     * @param  list<string>  $corpusVocab
+     */
+    public function scoreDocumentWithIdf(
+        string $query,
+        string $docText,
+        string $docTitle,
+        array $idfMap,
+        array $corpusVocab = []
+    ): float {
+        $queryProfile = $this->prepareQueryProfile($query, $idfMap, $corpusVocab);
+        if ($queryProfile['weights'] === []) {
+            return 0.0;
+        }
+
+        return $this->scorePrecomputedDocument(
+            $queryProfile,
+            $this->buildDocumentScoringStats($docText, $docTitle)
+        );
     }
 
     /**

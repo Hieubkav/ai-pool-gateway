@@ -10,7 +10,7 @@ class SatekCloudRagService
 {
     private const RRF_K = 60.0;
 
-    public const RAG_INDEX_CACHE_VERSION = 'v16';
+    public const RAG_INDEX_CACHE_VERSION = 'v17';
 
     /** @var array<string, array<string, mixed>> Per-request in-memory memo to avoid duplicate Cache::get calls */
     private array $requestIndexMemo = [];
@@ -125,7 +125,9 @@ class SatekCloudRagService
         $baseMaxChars = max((int) config('cloudflare.cloud_rag_max_chars', 2500), 1600);
 
         // N5: Expand chunk budget cleanly on 3+ distinct sub-topic queries so every topic gets its dedicated chunk
-        $subQueryCount = count($this->decomposeQuery($latestUserOnly !== '' ? $latestUserOnly : $query));
+        $primaryForDecompose = $latestUserOnly !== '' ? $latestUserOnly : $query;
+        $focusedForDecompose = $this->extractFocusedQuestionClause($primaryForDecompose);
+        $subQueryCount = count($this->decomposeQuery($focusedForDecompose !== '' ? $focusedForDecompose : $primaryForDecompose));
         if ($subQueryCount >= 3) {
             $maxChunks = max($maxChunks, 4);
             $baseMaxChars += 750;
@@ -229,7 +231,30 @@ class SatekCloudRagService
             return $this->requestIndexMemo[$cacheKey];
         }
 
-        $index = Cache::remember($cacheKey, 3600, function () use ($parsed, $systemPrompt): array {
+        $cachedRaw = null;
+        try {
+            $cachedRaw = Cache::get($cacheKey);
+        } catch (\Throwable) {
+            $cachedRaw = null;
+        }
+
+        $index = null;
+        if (is_array($cachedRaw)) {
+            $index = $cachedRaw;
+        } elseif (is_string($cachedRaw) && str_starts_with($cachedRaw, 'gz1:') && function_exists('gzuncompress')) {
+            $decoded = base64_decode(substr($cachedRaw, 4), true);
+            if ($decoded !== false) {
+                $inflated = @gzuncompress($decoded);
+                if (is_string($inflated)) {
+                    $unpacked = @unserialize($inflated, ['allowed_classes' => false]);
+                    if (is_array($unpacked)) {
+                        $index = $unpacked;
+                    }
+                }
+            }
+        }
+
+        if (! is_array($index)) {
             $effectiveParsed = $parsed !== []
                 ? $parsed
                 : $this->parser->parse([['role' => 'system', 'content' => $systemPrompt]]);
@@ -249,6 +274,7 @@ class SatekCloudRagService
             $chunkTokenSets = [];
             $chunkTitleTokenSets = [];
             $chunkCleanTitles = [];
+            $chunkDocStats = [];
             $kbVocabSet = [];
             $exactTokenDf = [];
             $exactBigrams = [];
@@ -290,12 +316,11 @@ class SatekCloudRagService
                     ? $cleanSource.' - '.$chunk['title']
                     : $cleanSource;
                 $chunkCleanTitles[$idx] = $cleanTitle;
-                $chunkTitleTokenSets[$idx] = array_flip(
-                    $this->text->tokenize($cleanTitle, false)
-                );
-                $tokensAll = $this->text->tokenize($cleanTitle.' '.$chunk['content'], false);
-                $chunkTokenSets[$idx] = array_flip($tokensAll);
-                foreach ($tokensAll as $tok) {
+                $docStats = $this->text->buildDocumentScoringStats((string) $chunk['content'], $cleanTitle);
+                $chunkDocStats[$idx] = $docStats;
+                $chunkTitleTokenSets[$idx] = $docStats['title_tf'];
+                $chunkTokenSets[$idx] = $docStats['title_tf'] + $docStats['doc_tf'];
+                foreach (array_keys($chunkTokenSets[$idx]) as $tok) {
                     $kbVocabSet[$tok] = true;
                 }
                 $indexExactText($cleanTitle.' '.$chunk['content']);
@@ -305,7 +330,7 @@ class SatekCloudRagService
                 $indexExactText(((string) ($qa['question'] ?? '')).' '.((string) ($qa['answer'] ?? '')));
             }
 
-            return [
+            $index = [
                 'chunks' => $chunks,
                 'qna_items' => $qnaItems,
                 'catalog' => $this->buildCatalogIndex($chunks),
@@ -317,13 +342,26 @@ class SatekCloudRagService
                 'chunk_token_sets' => $chunkTokenSets,
                 'chunk_title_token_sets' => $chunkTitleTokenSets,
                 'chunk_clean_titles' => $chunkCleanTitles,
+                'chunk_doc_stats' => $chunkDocStats,
                 'kb_vocab_set' => $kbVocabSet,
                 'exact_token_df' => $exactTokenDf,
                 'exact_bigrams' => $exactBigrams,
                 'exact_acronyms' => $exactAcronyms,
                 'exact_doc_count' => max(1, count($chunks) + count($qnaItems)),
             ];
-        });
+
+            // Compress cached KB index (8-12x smaller) so huge 300+ chunk KBs never exceed MySQL max_allowed_packet
+            try {
+                if (function_exists('gzcompress')) {
+                    $compressed = @gzcompress(serialize($index), 3);
+                    Cache::put($cacheKey, is_string($compressed) ? 'gz1:'.base64_encode($compressed) : $index, 3600);
+                } else {
+                    Cache::put($cacheKey, $index, 3600);
+                }
+            } catch (\Throwable) {
+                // Fail-open: in-memory memo still serves this request safely
+            }
+        }
 
         // Prevent unbounded memory growth in long-running test/worker processes
         if (count($this->requestIndexMemo) > 24) {
@@ -622,9 +660,67 @@ class SatekCloudRagService
         }
 
         $unique = array_values(array_unique($subQueries));
+        if (count($unique) < 2) {
+            return [];
+        }
 
-        // Only treat as decomposed when we have at least 2 distinct sub-queries
-        return count($unique) >= 2 ? array_slice($unique, 0, 4) : [];
+        // Preserve tail clauses (where the real question lives in long multi-clause messages) instead of keeping only the first 4
+        if (count($unique) > 4) {
+            return array_values(array_unique(array_merge(
+                array_slice($unique, 0, 1),
+                array_slice($unique, -3)
+            )));
+        }
+
+        return $unique;
+    }
+
+    /**
+     * For long multi-sentence customer messages (>= 120 chars, e.g. backstory + final question),
+     * extract the focused question sentence(s) so story filler never dilutes BM25 or steals anchor slots.
+     */
+    public function extractFocusedQuestionClause(string $query): string
+    {
+        $trimmed = trim($query);
+        if (mb_strlen($trimmed, 'UTF-8') < 120) {
+            return '';
+        }
+
+        $sentences = preg_split('/(?<=[.?!])\s+|\r?\n+/u', $trimmed) ?: [];
+        $sentences = array_values(array_filter(
+            array_map('trim', $sentences),
+            static fn (string $s): bool => mb_strlen($s, 'UTF-8') >= 10
+        ));
+
+        if (count($sentences) >= 2) {
+            $questionSentences = [];
+            foreach ($sentences as $sent) {
+                $endsWithQ = str_ends_with($sent, '?');
+                $hasCue = preg_match('/(?:cho\s+(?:em|mình|anh|chị|tôi)\s+(?:hỏi|xin)|xin\s+hỏi|nhân\s+tiện|bên\s+(?:bạn|mình|shop)\s+có|có\s+(?:hỗ\s+trợ|miễn\s+phí|làm|mở\s+cửa|giải\s+pháp|mã\s+giảm|chính\s+sách)|bao\s+nhiêu|mấy\s+(?:ngày|tiếng|giờ|tháng|năm|phần\s+trăm)|giá\s+(?:sao|thế\s+nào|bao\s+nhiêu)|what\s+is|how\s+much|do\s+you|can\s+i)/ui', $sent) === 1;
+                if ($endsWithQ || $hasCue) {
+                    $questionSentences[] = $sent;
+                }
+            }
+
+            if ($questionSentences !== []) {
+                $tail = array_slice($questionSentences, -1)[0];
+                if (mb_strlen($tail, 'UTF-8') < 25 && count($sentences) >= 2) {
+                    $prevSent = $sentences[count($sentences) - 2];
+
+                    return trim($prevSent.' '.$tail);
+                }
+
+                return $tail;
+            }
+
+            return $sentences[count($sentences) - 1];
+        }
+
+        if (preg_match('/(?:cho\s+(?:em|mình|anh|chị|tôi)\s+(?:hỏi|xin)|xin\s+hỏi|nhân\s+tiện|vậy\s+(?:cho\s+hỏi|phí|giá|bên)|bên\s+(?:bạn|mình|shop)\s+có).{15,}$/ui', $trimmed, $m)) {
+            return trim($m[0]);
+        }
+
+        return '';
     }
 
     /**
@@ -653,11 +749,18 @@ class SatekCloudRagService
         $titleOwnerTokens = $this->extractTitleOwnerTokens($anchorProbe, $index);
         $latestRare = $this->extractRareQueryTerms($anchorProbe, $idf, $vocab, max((int) ($index['doc_count'] ?? 1), 1));
         $isAnaphoricFollowUp = $this->isAnaphoricOrComparativeFollowUp($latest, $index);
+        $hasConversationHistory = trim((string) ($ctx['parsed']['last_assistant_message'] ?? '')) !== '' || count($history) > 1;
+        $hasDemonstrativeBackRef = $hasConversationHistory && $this->hasExplicitDemonstrativeBackRef($latest);
+        $isShortDiscourseContinuation = $hasConversationHistory && $this->isShortDiscourseContinuation($latest, $index);
 
         $coreLen = mb_strlen($this->stripConversationalWrappers($latest), 'UTF-8');
-        $isSelfContained = $titleOwnerTokens !== []
-            || count($latestRare) >= 2
-            || (! $isAnaphoricFollowUp && $coreLen >= 50);
+        $isSelfContained = ! $hasDemonstrativeBackRef
+            && ! $isShortDiscourseContinuation
+            && (
+                $titleOwnerTokens !== []
+                || count($latestRare) >= 2
+                || (! $isAnaphoricFollowUp && $coreLen >= 50)
+            );
         if ($isSelfContained) {
             return $latest;
         }
@@ -741,6 +844,56 @@ class SatekCloudRagService
     }
 
     /**
+     * Detect explicit demonstrative back-references ("gói này", "loại đó", "cái này", "this one") that ALWAYS
+     * require resolving the active previous turn's entity — even when another SKU is also named for comparison
+     * (e.g. "So với gói V1 hồi nãy thì gói này hơn những gì?").
+     */
+    private function hasExplicitDemonstrativeBackRef(string $latest): bool
+    {
+        $core = $this->stripConversationalWrappers($latest);
+        if ($core === '') {
+            return false;
+        }
+
+        return preg_match(
+            '/(?:^|\b)(?:gói|goi|loại|loai|bản|ban|mẫu|mau|căn|can|phòng|phong|dòng|dong|cái|cai|món|mon|cuốn|cuon|bộ|bo|dịch\s+vụ|dich\s+vu|sản\s+phẩm|san\s+pham)\s+(?:đó|này|nay|kia|ấy|ay|vừa\s+rồi|vua\s+roi|vừa\s+nói|vua\s+noi|ở\s+trên|o\s+tren)\b|\b(?:that|this)\s+(?:one|plan|package|option|model|service|product|item)\b/ui',
+            $core
+        ) === 1;
+    }
+
+    /**
+     * Detect short multi-turn continuation questions opening with universal Vietnamese/English discourse markers
+     * ("Thế thời gian bàn giao mất mấy ngày?", "Vậy bảo hành sao?", "How about warranty?") lacking a concrete SKU.
+     *
+     * @param  array<string, mixed>  $index
+     */
+    private function isShortDiscourseContinuation(string $latest, array $index): bool
+    {
+        $core = $this->stripConversationalWrappers($latest);
+        if ($core === '' || mb_strlen($core, 'UTF-8') >= 50) {
+            return false;
+        }
+
+        if (preg_match('/^(?:thế(?:\s+thì|\s+còn)?|vậy(?:\s+thì|\s+còn)?|thế\s+nào|rồi|nó|and\s+what\s+about|how\s+about|what\s+about)\b/ui', $core) !== 1) {
+            return false;
+        }
+
+        $vocab = is_array($index['vocab'] ?? null) ? $index['vocab'] : [];
+        $idf = is_array($index['idf'] ?? null) ? $index['idf'] : [];
+        if (preg_match_all('/\b([a-z]{2,14}\s*\d{1,3})\b/ui', $core, $skuMatches)) {
+            $vocabSet = array_flip($vocab);
+            foreach ($skuMatches[1] as $sku) {
+                $normSku = strtolower((string) preg_replace('/\s+/', '', $sku));
+                if ($normSku !== '' && (isset($vocabSet[$normSku]) || isset($idf[$normSku]))) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
      * Detect universal Vietnamese/English anaphoric or comparative follow-ups that depend on the prior turn's topic
      * (e.g. "Còn gói cao hơn thì sao?", "Còn loại rẻ hơn thì bao nhiêu?", "Gói đó bảo hành sao?", "Any cheaper option?").
      *
@@ -753,7 +906,12 @@ class SatekCloudRagService
             return false;
         }
 
-        // If the user explicitly names a corpus-validated alphanumeric SKU/code, it's a concrete target, not anaphora
+        // Explicit demonstrative back-ref ("gói này", "loại đó") ALWAYS needs prior turn even if comparing against another SKU
+        if ($this->hasExplicitDemonstrativeBackRef($core)) {
+            return true;
+        }
+
+        // If the user explicitly names a corpus-validated alphanumeric SKU/code without demonstrative back-ref, it's a concrete target
         $vocab = is_array($index['vocab'] ?? null) ? $index['vocab'] : [];
         $idf = is_array($index['idf'] ?? null) ? $index['idf'] : [];
         if (preg_match_all('/\b([a-z]{2,14}\s*\d{1,3})\b/ui', $core, $skuMatches)) {
@@ -771,10 +929,8 @@ class SatekCloudRagService
             '/(?:^|\b)(?:còn|con|có|co)?\s*(?:gói|goi|loại|loai|bản|ban|mẫu|mau|căn|can|phòng|phong|dòng|dong|mức|muc|hạng|hang|combo|cái|cai|bộ|bo|cuốn|cuon|dịch\s+vụ|dich\s+vu|sản\s+phẩm|san\s+pham)?\s*(?:nào|nao)?\s*(?:cao|thấp|thap|rẻ|re|đắt|dat|mắc|mac|tốt|tot|mạnh|manh|lớn|lon|to|nhỏ|nho|rộng|rong|nhanh|mới|moi|nhẹ|nhe|nhiều|nhieu|ít|it)\s+(?:hơn|hon|nhất|nhat)\b/ui',
             // Alternative option follow-up ("còn loại nào khác không?")
             '/(?:^|\b)(?:còn|con)\s+(?:gói|goi|loại|loai|bản|ban|mẫu|mau|căn|can|phòng|phong|dòng|dong|cái|cai|bộ|bo|phương\s+án|lựa\s+chọn)\s+(?:nào\s+|nao\s+)?(?:khác|khac)\b/ui',
-            // Demonstrative back-reference ("gói đó", "loại này", "cái vừa rồi")
-            '/(?:^|\b)(?:gói|goi|loại|loai|bản|ban|mẫu|mau|căn|can|phòng|phong|dòng|dong|cái|cai|món|mon|cuốn|cuon|bộ|bo|dịch\s+vụ|dich\s+vu|sản\s+phẩm|san\s+pham)\s+(?:đó|này|nay|kia|ấy|ay|vừa\s+rồi|vua\s+roi|vừa\s+nói|vua\s+noi|ở\s+trên|o\s+tren)\b/ui',
-            // English comparative / demonstrative follow-up
-            '/\b(?:higher|lower|cheaper|more\s+expensive|better|bigger|larger|smaller|stronger|faster|other|another)\s+(?:one|tier|plan|package|option|model|version|type|room|unit)\b|\b(?:any|got|have)\s+(?:cheaper|higher|lower|better|other)\b|\b(?:that|this)\s+(?:one|plan|package|option|model|service|product|item)\b/i',
+            // English comparative follow-up
+            '/\b(?:higher|lower|cheaper|more\s+expensive|better|bigger|larger|smaller|stronger|faster|other|another)\s+(?:one|tier|plan|package|option|model|version|type|room|unit)\b|\b(?:any|got|have)\s+(?:cheaper|higher|lower|better|other)\b/i',
         ];
 
         foreach ($patterns as $pattern) {
@@ -874,34 +1030,62 @@ class SatekCloudRagService
         $chunkTitleTokenSets = $index['chunk_title_token_sets'];
         /** @var array<int, string> $chunkCleanTitles */
         $chunkCleanTitles = $index['chunk_clean_titles'];
+        /** @var array<int, array<string, mixed>> $chunkDocStats */
+        $chunkDocStats = is_array($index['chunk_doc_stats'] ?? null) ? $index['chunk_doc_stats'] : [];
 
-        $subQueries = $this->decomposeQuery($query);
+        $focusedClause = $this->extractFocusedQuestionClause($primaryUserQuery);
+        $anchorBaseQuery = $focusedClause !== '' ? $focusedClause : $primaryUserQuery;
+        $subQueries = $this->decomposeQuery($focusedClause !== '' ? $focusedClause : $query);
 
         // Compute authoritative title-owner & rare-term anchors early so File-Level Pruning never drops dedicated service files
-        $primaryAnchorProbe = $this->stripComparativeAndWrapperNoise($primaryUserQuery);
+        $primaryAnchorProbe = $this->stripComparativeAndWrapperNoise($anchorBaseQuery);
         $titleOwnerTerms = $this->extractTitleOwnerTokens($primaryAnchorProbe, $index);
         $rareTerms = $this->extractRareQueryTerms($primaryAnchorProbe, $idf, $vocab, max((int) $index['doc_count'], 1));
-        $isContextualFollowUp = $titleOwnerTerms === [] && $rareTerms === [] && $query !== $primaryUserQuery;
-        if ($isContextualFollowUp) {
-            $ctxAnchorProbe = $this->stripComparativeAndWrapperNoise($query);
-            $titleOwnerTerms = $this->extractTitleOwnerTokens($ctxAnchorProbe, $index);
-            $rareTerms = $this->extractRareQueryTerms($ctxAnchorProbe, $idf, $vocab, max((int) $index['doc_count'], 1));
+        if ($focusedClause !== '' && $titleOwnerTerms === [] && $rareTerms === []) {
+            $fallbackProbe = $this->stripComparativeAndWrapperNoise($primaryUserQuery);
+            $titleOwnerTerms = $this->extractTitleOwnerTokens($fallbackProbe, $index);
+            $rareTerms = $this->extractRareQueryTerms($fallbackProbe, $idf, $vocab, max((int) $index['doc_count'], 1));
         }
 
-        // Order must-cover terms by specificity (IDF descending) so ultra-rare attributes (e.g. "hoan", "uptime", "zirconia")
-        // are ALWAYS seeded before broad product-category titles, while corpus-validated SKUs keep top priority.
-        $combinedAnchors = array_values(array_unique(array_merge($rareTerms, $titleOwnerTerms)));
-        usort($combinedAnchors, static fn (string $a, string $b): int => ($idf[$b] ?? 0.0) <=> ($idf[$a] ?? 0.0));
-        $mustCoverTerms = $combinedAnchors;
+        $hasContextSuffix = $query !== $primaryUserQuery;
+        $isContextualFollowUp = $hasContextSuffix && (
+            ($titleOwnerTerms === [] && $rareTerms === [])
+            || $this->hasExplicitDemonstrativeBackRef($primaryUserQuery)
+            || $this->isShortDiscourseContinuation($primaryUserQuery, $index)
+        );
+        $primaryCombinedAnchors = array_values(array_unique(array_merge($rareTerms, $titleOwnerTerms)));
+        usort($primaryCombinedAnchors, static fn (string $a, string $b): int => ($idf[$b] ?? 0.0) <=> ($idf[$a] ?? 0.0));
 
-        // Industry-agnostic alphanumeric SKU/plan code detection (e.g. Web2, Pro3, VIP1, Business2, Plan4...) validated against tenant corpus
+        $historyExtraAnchors = [];
+        if ($isContextualFollowUp) {
+            $ctxAnchorProbe = $this->stripComparativeAndWrapperNoise($query);
+            $ctxTitleOwners = $this->extractTitleOwnerTokens($ctxAnchorProbe, $index);
+            $ctxRare = $this->extractRareQueryTerms($ctxAnchorProbe, $idf, $vocab, max((int) $index['doc_count'], 1));
+            $titleOwnerTerms = array_values(array_unique(array_merge($titleOwnerTerms, $ctxTitleOwners)));
+            $rareTerms = array_values(array_unique(array_merge($rareTerms, $ctxRare)));
+            $historyExtraAnchors = array_values(array_diff(
+                array_unique(array_merge($ctxRare, $ctxTitleOwners)),
+                $primaryCombinedAnchors
+            ));
+            usort($historyExtraAnchors, static fn (string $a, string $b): int => ($idf[$b] ?? 0.0) <=> ($idf[$a] ?? 0.0));
+        }
+
+        // Order must-cover terms: current-turn anchors FIRST (IDF desc), then contextual history anchors (IDF desc),
+        // while corpus-validated SKUs keep top priority.
+        $mustCoverTerms = array_values(array_unique(array_merge($primaryCombinedAnchors, $historyExtraAnchors)));
+
+        // Industry-agnostic alphanumeric SKU/plan code detection (e.g. V1, H4, W3, Web2, Pro3, VIP1...) validated against tenant corpus
         $matchedSkuTokens = [];
-        if (preg_match_all('/\b([a-z]{2,14}\s*\d{1,3})\b/ui', $primaryUserQuery.' '.$query, $skuMatches)) {
+        $skuSource = $focusedClause !== '' ? $focusedClause : ($primaryUserQuery.' '.$query);
+        if (preg_match_all('/\b([a-z]{1,14}\s*\d{1,3})\b/ui', $skuSource, $skuMatches)) {
             $skuTokens = [];
             $vocabSet = array_flip($vocab);
             foreach ($skuMatches[1] as $sku) {
                 $normSku = strtolower((string) preg_replace('/\s+/', '', $sku));
-                if ($normSku !== '' && (isset($vocabSet[$normSku]) || isset($idf[$normSku]))) {
+                if ($normSku === '' || preg_match('/^(?:m2|m3|t[2-8]|q\d{1,2}|p\d{1,2})$/i', $normSku) === 1) {
+                    continue;
+                }
+                if (isset($vocabSet[$normSku]) || isset($idf[$normSku])) {
                     $skuTokens[] = $normSku;
                 }
             }
@@ -912,7 +1096,7 @@ class SatekCloudRagService
         }
         $isMultiTopic = count($subQueries) >= 2 || count($mustCoverTerms) >= 2;
         $queryPercents = $this->extractQueryPercents($query);
-        $oovRatio = $this->computeQueryOovRatio($primaryUserQuery, $idf, $vocab);
+        $oovRatio = $this->computeQueryOovRatio($anchorBaseQuery, $idf, $vocab);
 
         // 0. File-Level Batch Pruning using Gatekeeper file_scores:
         // preserve files owning title-owner terms OR matching >= 2 strictly rare body terms (DF <= 25%)
@@ -939,17 +1123,30 @@ class SatekCloudRagService
         $sparseRawScores = [];
         $subQueryTopIdx = [];
 
-        // 1. Sparse BM25-IDF ranking for full query (on active scoped chunks)
-        $fullSparse = $this->rankSparse($query, $activeChunks, $activeTitles, $idf, $vocab);
+        // 1. Sparse BM25-IDF ranking for full query (on active scoped chunks, using precomputed TF cache)
+        $fullSparse = $this->rankSparse($query, $activeChunks, $activeTitles, $idf, $vocab, $chunkDocStats);
         foreach ($fullSparse as $rank => $row) {
             $idx = $row['idx'];
             $sparseRawScores[$idx] = max($sparseRawScores[$idx] ?? 0.0, $row['score']);
             $rrfScores[$idx] = ($rrfScores[$idx] ?? 0.0) + (1.25 / (self::RRF_K + ($rank + 1)));
         }
 
+        // 1b. Focused question-clause BM25 boost for long multi-sentence messages (backstory + question at tail)
+        if ($focusedClause !== '' && $focusedClause !== $query) {
+            $focusedSparse = $this->rankSparse($focusedClause, $activeChunks, $activeTitles, $idf, $vocab, $chunkDocStats);
+            if ($focusedSparse !== []) {
+                $subQueryTopIdx[] = $focusedSparse[0]['idx'];
+            }
+            foreach (array_slice($focusedSparse, 0, 12) as $rank => $row) {
+                $idx = $row['idx'];
+                $sparseRawScores[$idx] = max($sparseRawScores[$idx] ?? 0.0, $row['score']);
+                $rrfScores[$idx] = ($rrfScores[$idx] ?? 0.0) + (1.65 / (self::RRF_K + ($rank + 1)));
+            }
+        }
+
         // 2. Sparse BM25-IDF ranking per sub-query (Multi-Topic boost)
         foreach ($subQueries as $sq) {
-            $sqRanked = $this->rankSparse($sq, $activeChunks, $activeTitles, $idf, $vocab);
+            $sqRanked = $this->rankSparse($sq, $activeChunks, $activeTitles, $idf, $vocab, $chunkDocStats);
             if ($sqRanked !== []) {
                 $subQueryTopIdx[] = $sqRanked[0]['idx'];
             }
@@ -1079,7 +1276,7 @@ class SatekCloudRagService
 
         // 5a. Guarantee authoritative rare-term / title-owner chunks FIRST (IDF-sorted with compound-phrase & file-affinity scoring)
         $this->seedAnchorCoverageChunks(
-            $primaryUserQuery,
+            $anchorBaseQuery,
             $mustCoverTerms,
             $titleOwnerTerms,
             $chunks,
@@ -1091,6 +1288,7 @@ class SatekCloudRagService
             $sparseRawScores,
             $pickedIds,
             $tryAdd,
+            $chunkDocStats,
         );
 
         // 5a-1. On cross-lingual queries (high OOV ratio), preserve the #1 multilingual dense winner if space remains
@@ -1304,6 +1502,7 @@ class SatekCloudRagService
         array $sparseRawScores,
         array &$pickedIds,
         callable $tryAdd,
+        array $chunkDocStats = [],
     ): void {
         if ($mustCoverTerms === []) {
             return;
@@ -1321,7 +1520,10 @@ class SatekCloudRagService
         $chunkNormBlobs = [];
         $sourceTitleAffinity = [];
         foreach ($activeChunks as $idx => $chunk) {
-            $chunkNormBlobs[$idx] = ' '.$this->text->normalizeForSearch(($activeTitles[$idx] ?? '').' '.($chunk['content'] ?? '')).' ';
+            $ds = $chunkDocStats[$idx] ?? null;
+            $chunkNormBlobs[$idx] = is_array($ds)
+                ? ' '.trim(((string) ($ds['norm_title'] ?? '')).' '.((string) ($ds['norm_doc'] ?? ''))).' '
+                : ' '.$this->text->normalizeForSearch(($activeTitles[$idx] ?? '').' '.($chunk['content'] ?? '')).' ';
             $src = (string) ($chunk['source'] ?? '');
             if ($src === '') {
                 continue;
@@ -1750,23 +1952,33 @@ class SatekCloudRagService
      * @param  array<int, string>  $chunkCleanTitles
      * @param  array<string, float>  $idf
      * @param  list<string>  $vocab
+     * @param  array<int, array<string, mixed>>  $chunkDocStats
      * @return list<array{idx: int, score: float}>
      */
-    private function rankSparse(string $query, array $chunks, array $chunkCleanTitles, array $idf, array $vocab): array
-    {
+    private function rankSparse(
+        string $query,
+        array $chunks,
+        array $chunkCleanTitles,
+        array $idf,
+        array $vocab,
+        array $chunkDocStats = [],
+    ): array {
         if (trim($query) === '') {
+            return [];
+        }
+
+        $queryProfile = $this->text->prepareQueryProfile($query, $idf, $vocab);
+        if ($queryProfile['weights'] === []) {
             return [];
         }
 
         $ranked = [];
         foreach ($chunks as $idx => $chunk) {
-            $score = $this->text->scoreDocumentWithIdf(
-                $query,
-                $chunk['content'],
-                $chunkCleanTitles[$idx] ?? $chunk['title'],
-                $idf,
-                $vocab
+            $docStats = $chunkDocStats[$idx] ?? $this->text->buildDocumentScoringStats(
+                (string) $chunk['content'],
+                (string) ($chunkCleanTitles[$idx] ?? $chunk['title'])
             );
+            $score = $this->text->scorePrecomputedDocument($queryProfile, $docStats);
             if ($score > 0.35) {
                 $ranked[] = ['idx' => $idx, 'score' => $score];
             }
@@ -1985,5 +2197,220 @@ class SatekCloudRagService
     private function escapeReplacement(string $replacement): string
     {
         return $this->renderer->escapeReplacement($replacement);
+    }
+
+    /**
+     * Full X-Ray diagnostic run of Pure PHP RAG (0 external APIs) for Admin ?tab=rag Lab.
+     * Executes the exact same index, query-building, BM25-IDF, and anchor-seeding logic used in production.
+     *
+     * @param  array<string, mixed>  $payload
+     * @param  array<string, mixed>  $ctx
+     * @return array<string, mixed>
+     */
+    public function inspectPurePhpRetrieval(array $payload, array $ctx, int $maxChunks = 3, int $maxQna = 2): array
+    {
+        $messages = is_array($payload['messages'] ?? null) ? $payload['messages'] : [];
+        $systemPrompt = '';
+        foreach ($messages as $m) {
+            if (is_array($m) && strtolower((string) ($m['role'] ?? '')) === 'system' && is_string($m['content'] ?? null)) {
+                $systemPrompt = $m['content'];
+                break;
+            }
+        }
+
+        $t0 = microtime(true);
+        $index = $this->getCorpusIndex($ctx, $systemPrompt);
+        $tIndex = microtime(true);
+
+        $latestUserOnly = trim((string) ($ctx['normalized_user_message'] ?? $ctx['latest_user_message'] ?? ''));
+        $query = $this->buildRetrievalQuery($ctx, $index);
+        $primaryUserQuery = $latestUserOnly !== '' ? $latestUserOnly : $query;
+        $focusedClause = $this->extractFocusedQuestionClause($primaryUserQuery);
+        $anchorBase = $focusedClause !== '' ? $focusedClause : $primaryUserQuery;
+        $subQueries = $this->decomposeQuery($focusedClause !== '' ? $focusedClause : $query);
+
+        $idf = is_array($index['idf'] ?? null) ? $index['idf'] : [];
+        $vocab = is_array($index['vocab'] ?? null) ? $index['vocab'] : [];
+        $chunks = is_array($index['chunks'] ?? null) ? $index['chunks'] : [];
+        $chunkCleanTitles = is_array($index['chunk_clean_titles'] ?? null) ? $index['chunk_clean_titles'] : [];
+        $chunkDocStats = is_array($index['chunk_doc_stats'] ?? null) ? $index['chunk_doc_stats'] : [];
+        $docCount = max((int) ($index['doc_count'] ?? 1), 1);
+
+        $probe = $this->stripComparativeAndWrapperNoise($anchorBase);
+        $titleOwners = $this->extractTitleOwnerTokens($probe, $index);
+        $rareTerms = $this->extractRareQueryTerms($probe, $idf, $vocab, $docCount);
+        $isContextual = $query !== $primaryUserQuery && (
+            ($titleOwners === [] && $rareTerms === [])
+            || $this->hasExplicitDemonstrativeBackRef($primaryUserQuery)
+            || $this->isShortDiscourseContinuation($primaryUserQuery, $index)
+        );
+        if ($isContextual) {
+            $ctxProbe = $this->stripComparativeAndWrapperNoise($query);
+            $titleOwners = array_values(array_unique(array_merge($titleOwners, $this->extractTitleOwnerTokens($ctxProbe, $index))));
+            $rareTerms = array_values(array_unique(array_merge($rareTerms, $this->extractRareQueryTerms($ctxProbe, $idf, $vocab, $docCount))));
+        }
+
+        $matchedSkus = [];
+        $skuSrc = $focusedClause !== '' ? $focusedClause : ($primaryUserQuery.' '.$query);
+        if (preg_match_all('/\b([a-z]{1,14}\s*\d{1,3})\b/ui', $skuSrc, $skuMatches)) {
+            $vocabSet = array_flip($vocab);
+            foreach ($skuMatches[1] as $sku) {
+                $normSku = strtolower((string) preg_replace('/\s+/', '', $sku));
+                if ($normSku === '' || preg_match('/^(?:m2|m3|t[2-8]|q\d{1,2}|p\d{1,2})$/i', $normSku) === 1) {
+                    continue;
+                }
+                if (isset($vocabSet[$normSku]) || isset($idf[$normSku])) {
+                    $matchedSkus[] = $normSku;
+                }
+            }
+            $matchedSkus = array_values(array_unique($matchedSkus));
+        }
+
+        $oovRatio = round($this->computeQueryOovRatio($anchorBase, $idf, $vocab), 3);
+
+        // Compute raw BM25 scores per chunk for X-Ray ranking visibility
+        $bm25ByIdx = [];
+        foreach ($this->rankSparse($query, $chunks, $chunkCleanTitles, $idf, $vocab, $chunkDocStats) as $row) {
+            $bm25ByIdx[$row['idx']] = round((float) $row['score'], 2);
+        }
+        if ($focusedClause !== '' && $focusedClause !== $query) {
+            foreach ($this->rankSparse($focusedClause, $chunks, $chunkCleanTitles, $idf, $vocab, $chunkDocStats) as $row) {
+                $bm25ByIdx[$row['idx']] = max($bm25ByIdx[$row['idx']] ?? 0.0, round((float) $row['score'], 2));
+            }
+        }
+
+        $maxChunksSafe = max(1, min($maxChunks, 8));
+        $maxQnaSafe = max(1, min($maxQna, 8));
+        $maxChars = max(2500, $maxChunksSafe * 900);
+
+        $selectedQna = $this->selectTopQna(
+            $query,
+            is_array($index['qna_items'] ?? null) ? $index['qna_items'] : [],
+            $maxQnaSafe,
+            is_array($index['qna_idf'] ?? null) ? $index['qna_idf'] : [],
+            is_array($index['qna_vocab'] ?? null) ? $index['qna_vocab'] : [],
+        );
+
+        [$selectedChunks, $mode] = $this->selectTopChunksHybrid(
+            $query,
+            $primaryUserQuery,
+            $index,
+            $maxChunksSafe,
+            $maxChars,
+            [],
+            $this->feGuidanceMentionsPromo($ctx),
+        );
+        $tEnd = microtime(true);
+
+        // Map selected chunks back to indices to separate picked vs runner-ups cleanly
+        $pickedKeys = [];
+        $pickedRows = [];
+        $chunkTokenSets = is_array($index['chunk_token_sets'] ?? null) ? $index['chunk_token_sets'] : [];
+        $chunkTitleTokenSets = is_array($index['chunk_title_token_sets'] ?? null) ? $index['chunk_title_token_sets'] : [];
+
+        foreach ($selectedChunks as $rankPos => $chunk) {
+            $matchedIdx = null;
+            foreach ($chunks as $idx => $orig) {
+                if (! isset($pickedKeys[$idx]) && $orig['source'] === $chunk['source'] && $orig['content'] === $chunk['content']) {
+                    $matchedIdx = $idx;
+                    $pickedKeys[$idx] = true;
+                    break;
+                }
+            }
+
+            $badges = [];
+            if ($matchedIdx !== null) {
+                foreach ($matchedSkus as $sku) {
+                    if (isset($chunkTokenSets[$matchedIdx][$sku])) {
+                        $badges[] = 'SKU: '.strtoupper($sku);
+                        break;
+                    }
+                }
+                foreach ($titleOwners as $to) {
+                    if (isset($chunkTitleTokenSets[$matchedIdx][$to])) {
+                        $badges[] = 'Title: '.$to;
+                        break;
+                    }
+                }
+                foreach ($rareTerms as $rt) {
+                    if (isset($chunkTokenSets[$matchedIdx][$rt])) {
+                        $badges[] = 'IDF hiếm: '.$rt;
+                        break;
+                    }
+                }
+            }
+            if ($badges === []) {
+                $badges[] = 'Top BM25/RRF';
+            }
+
+            $pickedRows[] = [
+                'rank' => $rankPos + 1,
+                'source' => (string) $chunk['source'],
+                'title' => (string) ($matchedIdx !== null ? ($chunkCleanTitles[$matchedIdx] ?? $chunk['title']) : $chunk['title']),
+                'bm25_score' => $matchedIdx !== null ? ($bm25ByIdx[$matchedIdx] ?? 0.0) : 0.0,
+                'chars' => mb_strlen((string) $chunk['content'], 'UTF-8'),
+                'content' => (string) $chunk['content'],
+                'badges' => $badges,
+            ];
+        }
+
+        // Runner-up candidates (top 5 non-picked chunks by BM25)
+        arsort($bm25ByIdx);
+        $runnerUps = [];
+        foreach ($bm25ByIdx as $idx => $score) {
+            if (isset($pickedKeys[$idx]) || ! isset($chunks[$idx])) {
+                continue;
+            }
+            $runnerUps[] = [
+                'source' => (string) $chunks[$idx]['source'],
+                'title' => (string) ($chunkCleanTitles[$idx] ?? $chunks[$idx]['title']),
+                'bm25_score' => $score,
+                'chars' => mb_strlen((string) $chunks[$idx]['content'], 'UTF-8'),
+                'preview' => mb_substr(trim((string) $chunks[$idx]['content']), 0, 180, 'UTF-8'),
+            ];
+            if (count($runnerUps) >= 5) {
+                break;
+            }
+        }
+
+        $origTokens = $this->estimateVietnameseTokens(mb_strlen($systemPrompt, 'UTF-8'));
+        $pickedChars = array_sum(array_map(static fn (array $r): int => $r['chars'], $pickedRows));
+        $qnaChars = array_sum(array_map(static fn (array $q): int => mb_strlen($q['question'].$q['answer'], 'UTF-8'), $selectedQna));
+        $catalogChars = mb_strlen((string) ($index['catalog'] ?? ''), 'UTF-8');
+        $compTokens = $this->estimateVietnameseTokens($pickedChars + $qnaChars + $catalogChars + 260);
+        $savedPct = $origTokens > 0 ? max(0, (int) round((1 - ($compTokens / $origTokens)) * 100)) : 0;
+
+        $uniqueFiles = array_values(array_unique(array_map(static fn (array $c): string => (string) ($c['source'] ?? ''), $chunks)));
+
+        return [
+            'mode' => $mode,
+            'index_version' => self::RAG_INDEX_CACHE_VERSION,
+            'latency_ms' => round(($tEnd - $t0) * 1000, 2),
+            'index_ms' => round(($tIndex - $t0) * 1000, 2),
+            'rank_ms' => round(($tEnd - $tIndex) * 1000, 2),
+            'kb_stats' => [
+                'total_files' => count($uniqueFiles),
+                'total_chunks' => count($chunks),
+                'total_qna' => count(is_array($index['qna_items'] ?? null) ? $index['qna_items'] : []),
+                'vocab_size' => count($vocab),
+                'original_tokens' => $origTokens,
+                'compressed_tokens' => $compTokens,
+                'saved_pct' => $savedPct,
+            ],
+            'query_xray' => [
+                'original_query' => $primaryUserQuery,
+                'focused_clause' => $focusedClause,
+                'retrieval_query' => $query,
+                'is_contextual_followup' => $isContextual,
+                'sub_queries' => $subQueries,
+                'matched_skus' => $matchedSkus,
+                'title_owners' => $titleOwners,
+                'rare_terms' => $rareTerms,
+                'oov_ratio' => $oovRatio,
+            ],
+            'picked_chunks' => $pickedRows,
+            'runner_up_chunks' => $runnerUps,
+            'picked_qna' => $selectedQna,
+        ];
     }
 }
