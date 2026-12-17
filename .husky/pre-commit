@@ -1,0 +1,49 @@
+#!/usr/bin/env sh
+
+resolve_php() {
+  if command -v php >/dev/null 2>&1; then
+    echo "php"
+    return 0
+  fi
+  if command -v php.exe >/dev/null 2>&1; then
+    echo "php.exe"
+    return 0
+  fi
+  for candidate in \
+    "$HOME/.config/herd/bin/php84/php.exe" \
+    "$HOME/.config/herd/bin/php83/php.exe" \
+    "$HOME/.config/herd/bin/php82/php.exe" \
+    "/c/laragon/bin/php/"*"/php.exe" \
+    "/c/xampp/php/php.exe"; do
+    if [ -x "$candidate" ]; then
+      echo "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+PHP_BIN="$(resolve_php)"
+if [ -z "$PHP_BIN" ]; then
+  echo "❌ [VietLint] Không tìm thấy PHP CLI trong PATH hoặc Laravel Herd/Laragon/XAMPP."
+  exit 1
+fi
+
+echo "🚀 [VietLint Harness] Đang kiểm tra staged PHP files..."
+
+# 1) VietLint preset=ci trên các tệp PHP đã staged (chặn mọi lỗi SSOT, DUP, Multi-Tenant, Architecture, Hygiene)
+"$PHP_BIN" tools/viet-lint/bin/viet-lint.php check --preset=ci --staged --max=50 || {
+  echo ""
+  echo "❌ [VietLint] COMMIT BỊ CHẶN! Vui lòng sửa toàn bộ lỗi SSOT / Kiến trúc / Anti-Hardcode ở trên trước khi commit."
+  exit 1
+}
+
+# 2) Nếu có đụng tới lõi F0–F8, Admin Lab, API hoặc config/cloudflare.php -> quét chéo toàn bộ SSOT & DUP trên app/
+STAGED_FILES="$(git diff --name-only --cached --diff-filter=ACMR)"
+if echo "$STAGED_FILES" | grep -Eq '^(app/Services/(Satek|Gateway|Simulator|Nlp)/|app/Http/Controllers/(Api|Admin)/|config/cloudflare\.php)'; then
+  echo "🏛️ [VietLint SSOT Gate] Quét chéo toàn bộ SSOT + chống copy-paste giữa F0–F8 và Admin Lab..."
+  "$PHP_BIN" tools/viet-lint/bin/viet-lint.php check --preset=ci --group=ssot --max=50 || exit 1
+  "$PHP_BIN" tools/viet-lint/bin/viet-lint.php check --preset=ci --group=dup --max=50 || exit 1
+fi
+
+echo "✅ [VietLint Harness] Tất cả gate SSOT & kiến trúc đã đạt. Cho phép commit."

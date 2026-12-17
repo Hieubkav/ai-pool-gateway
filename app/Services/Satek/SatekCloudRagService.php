@@ -10,6 +10,8 @@ class SatekCloudRagService
 {
     private const RRF_K = 60.0;
 
+    public const RAG_INDEX_CACHE_PREFIX = 'satek_cloud_rag';
+
     public const RAG_INDEX_CACHE_VERSION = 'v18';
 
     /** @var array<string, array<string, mixed>> Per-request in-memory memo to avoid duplicate Cache::get calls */
@@ -231,7 +233,7 @@ class SatekCloudRagService
         $fingerprintSource = ($kbRaw !== '' || $qnaRaw !== '')
             ? $kbRaw.'||'.$qnaRaw
             : ($systemPrompt !== '' ? $systemPrompt : json_encode($parsed['knowledge_chunks'] ?? []));
-        $cacheKey = 'satek_cloud_rag:'.self::RAG_INDEX_CACHE_VERSION.':'.hash('sha256', (string) $fingerprintSource);
+        $cacheKey = self::RAG_INDEX_CACHE_PREFIX.':'.self::RAG_INDEX_CACHE_VERSION.':'.hash('sha256', (string) $fingerprintSource);
 
         if (isset($this->requestIndexMemo[$cacheKey])) {
             return $this->requestIndexMemo[$cacheKey];

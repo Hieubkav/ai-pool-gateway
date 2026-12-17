@@ -1,0 +1,58 @@
+{
+  "preset": "ci",
+  "max": 50,
+  "ignore": [
+    "vendor/**",
+    "node_modules/**",
+    "storage/**",
+    "bootstrap/cache/**",
+    "public/**",
+    "tools/**",
+    "tests/**",
+    "database/**",
+    "reports/**",
+    "coverage/**"
+  ],
+  "exceptions": [
+    {
+      "rule": "RULE-SIZE-001",
+      "path": "app/Services/Satek/SatekCloudRagService.php",
+      "reason": "Engine Hybrid RAG (BM25 + bge-m3 + Chunk Reranker + Multi-turn Anchor) đang được theo dõi định kỳ qua preset=migration"
+    },
+    {
+      "rule": "RULE-SIZE-001",
+      "path": "app/Services/Nlp/LeadAndSummaryExtractor.php",
+      "reason": "Bộ trích xuất Lead/Summary đa ngành & tiếng Việt có dấu/không dấu đang được theo dõi qua preset=migration"
+    },
+    {
+      "rule": "RULE-SIZE-001",
+      "path": "app/Services/Satek/SatekFastRouterService.php",
+      "reason": "Bộ định tuyến F2/F4 (Greeting 0đ + Cross-Encoder Reranker + Fail-open SSOT) đang được theo dõi qua preset=migration"
+    },
+    {
+      "rule": "RULE-SIZE-001",
+      "path": "app/Services/Satek/SatekFaqCacheService.php",
+      "reason": "Semantic FAQ Cache + Alias Pointer + Auto-prune đang được theo dõi qua preset=migration"
+    },
+    {
+      "rule": "RULE-SIZE-001",
+      "path": "app/Services/Simulator/PhpRagLabService.php",
+      "reason": "Bao gồm bộ benchmark tổng hợp 50 file cho tab ?tab=rag (mọi logic truy xuất/scope đã ủy quyền SSOT)"
+    },
+    {
+      "rule": "RULE-SIZE-001",
+      "path": "app/Services/Simulator/KnowledgePortabilityService.php",
+      "reason": "Bộ import/export ZIP/TXT/JSON nhiều định dạng FE cho Simulator"
+    },
+    {
+      "rule": "RULE-SIZE-001",
+      "path": "app/Services/Satek/SatekChatGuardService.php",
+      "reason": "Facade hậu xử lý (đã tách ReplyPostProcessors; không thêm transformation mới vào file này)"
+    },
+    {
+      "rule": "RULE-ARCH-002",
+      "path": "app/Services/Satek/SatekChatGuardService.php",
+      "reason": "Theo dõi lộ trình thu gọn SatekChatGuardService qua preset=migration; mọi hậu xử lý mới bắt buộc viết thành ReplyPostProcessorInterface"
+    }
+  ]
+}

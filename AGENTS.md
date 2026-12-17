@@ -47,6 +47,8 @@ Do **NOT** degrade the codebase into god classes or piled-up inline regex hacks.
 ## 3. SCOPE & DEPLOYMENT HYGIENE
 
 - **Read-only sibling repos:** Never modify `Satek-Manage-BE` or `Satek-Client-FE` when working in this repository.
-- **Mandatory pre-push verification:** Run `php artisan test` and confirm 100% pass before committing/pushing to `master`.
+- **Mandatory pre-commit & pre-push verification:**
+  - `.husky/pre-commit` enforces **VietLint** (`php tools/viet-lint/bin/viet-lint.php check --preset=ci --staged` + cross-layer `--group=ssot` & `--group=dup` gates). Commits with SSOT drift, cross-layer copy-paste, multi-tenant hardcoding, or architecture boundary violations are blocked automatically.
+  - Run `composer lint:arch` (or `composer lint:arch:strict`) and `php artisan test` and confirm 100% pass before committing/pushing to `master`.
 - **Production sync:** After pushing to `master`, verify remote HEAD on `vietnix-host69:~/free-api.vitrasau.info.vn` and run `php artisan optimize:clear`.
 - **Windows PowerShell 5.1:** Use `;` (never `&&`) locally and pipe PHP scripts via `Get-Content ... -Raw | ssh ... php` to avoid variable interpolation issues.

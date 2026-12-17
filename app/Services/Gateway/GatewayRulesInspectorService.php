@@ -236,7 +236,7 @@ class GatewayRulesInspectorService
                     'ttl' => '24 giờ',
                 ],
                 [
-                    'prefix' => 'satek_cloud_rag:'.SatekCloudRagService::RAG_INDEX_CACHE_VERSION.':*',
+                    'prefix' => SatekCloudRagService::RAG_INDEX_CACHE_PREFIX.':'.SatekCloudRagService::RAG_INDEX_CACHE_VERSION.':*',
                     'stage' => 'F2 / F4 / F5',
                     'purpose' => 'Chỉ mục KB đã tách chunk, IDF từ vựng & mục lục (không tính lại mỗi lượt)',
                     'ttl' => '1 giờ',

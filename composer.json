@@ -51,6 +51,21 @@
         "dev": [
             "Composer\\Config::disableProcessTimeout",
             "npx concurrently -c \"#93c5fd,#c4b5fd,#fb7185\" \"php artisan serve\" \"php artisan queue:listen --tries=1\" \"php artisan pail --timeout=0\" --names=server,queue,logs"
+        ],
+        "lint:arch": [
+            "@php tools/viet-lint/bin/viet-lint.php check --preset=ci"
+        ],
+        "lint:arch:staged": [
+            "@php tools/viet-lint/bin/viet-lint.php check --preset=ci --staged"
+        ],
+        "lint:arch:strict": [
+            "@php tools/viet-lint/bin/viet-lint.php check --preset=strict"
+        ],
+        "lint:arch:report": [
+            "@php tools/viet-lint/bin/viet-lint.php check --preset=migration --format=json --report=storage/logs/viet-lint.json"
+        ],
+        "lint:rules": [
+            "@php tools/viet-lint/bin/viet-lint.php rules"
         ]
     },
     "extra": {
