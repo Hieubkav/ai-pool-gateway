@@ -10,7 +10,7 @@ class SatekCloudRagService
 {
     private const RRF_K = 60.0;
 
-    public const RAG_INDEX_CACHE_VERSION = 'v17';
+    public const RAG_INDEX_CACHE_VERSION = 'v18';
 
     /** @var array<string, array<string, mixed>> Per-request in-memory memo to avoid duplicate Cache::get calls */
     private array $requestIndexMemo = [];
@@ -277,6 +277,7 @@ class SatekCloudRagService
             $chunkDocStats = [];
             $kbVocabSet = [];
             $exactTokenDf = [];
+            $exactTitleTokens = [];
             $exactBigrams = [];
             $exactAcronyms = [];
 
@@ -287,6 +288,12 @@ class SatekCloudRagService
                 if (preg_match_all('/\b[A-Z][A-Z0-9]{1,7}\b/u', $rawText, $acrMatches)) {
                     foreach ($acrMatches[0] as $acr) {
                         $exactAcronyms[strtolower($acr)] = true;
+                    }
+                }
+                // Preserve technical symbol tokens like C++, C#, F#, .net, .vn, .com.vn
+                if (preg_match_all('/(?<![\p{L}\p{N}])(?:[a-z][+#]{1,2}|\.[a-z]{2,6}(?:\.[a-z]{2,4})?)(?![\p{L}\p{N}])/iu', $rawText, $symMatches)) {
+                    foreach ($symMatches[0] as $sym) {
+                        $exactAcronyms[strtolower($sym)] = true;
                     }
                 }
                 $lower = mb_strtolower($rawText, 'UTF-8');
@@ -324,10 +331,25 @@ class SatekCloudRagService
                     $kbVocabSet[$tok] = true;
                 }
                 $indexExactText($cleanTitle.' '.$chunk['content']);
+                if (preg_match_all('/[\p{L}\p{N}]+/u', mb_strtolower($cleanTitle, 'UTF-8'), $titleMatches)) {
+                    foreach ($titleMatches[0] as $tw) {
+                        if (mb_strlen($tw, 'UTF-8') >= 3) {
+                            $exactTitleTokens[$tw] = true;
+                        }
+                    }
+                }
             }
 
             foreach ($qnaItems as $qa) {
-                $indexExactText(((string) ($qa['question'] ?? '')).' '.((string) ($qa['answer'] ?? '')));
+                $qText = (string) ($qa['question'] ?? '');
+                $indexExactText($qText.' '.((string) ($qa['answer'] ?? '')));
+                if (preg_match_all('/[\p{L}\p{N}]+/u', mb_strtolower($qText, 'UTF-8'), $qTitleMatches)) {
+                    foreach ($qTitleMatches[0] as $qw) {
+                        if (mb_strlen($qw, 'UTF-8') >= 3) {
+                            $exactTitleTokens[$qw] = true;
+                        }
+                    }
+                }
             }
 
             $index = [
@@ -345,6 +367,7 @@ class SatekCloudRagService
                 'chunk_doc_stats' => $chunkDocStats,
                 'kb_vocab_set' => $kbVocabSet,
                 'exact_token_df' => $exactTokenDf,
+                'exact_title_tokens' => $exactTitleTokens,
                 'exact_bigrams' => $exactBigrams,
                 'exact_acronyms' => $exactAcronyms,
                 'exact_doc_count' => max(1, count($chunks) + count($qnaItems)),
@@ -546,6 +569,7 @@ class SatekCloudRagService
         }
 
         $exactDf = is_array($corpusIndex['exact_token_df'] ?? null) ? $corpusIndex['exact_token_df'] : [];
+        $exactTitleTokens = is_array($corpusIndex['exact_title_tokens'] ?? null) ? $corpusIndex['exact_title_tokens'] : [];
         $exactBigrams = is_array($corpusIndex['exact_bigrams'] ?? null) ? $corpusIndex['exact_bigrams'] : [];
         $exactAcronyms = is_array($corpusIndex['exact_acronyms'] ?? null) ? $corpusIndex['exact_acronyms'] : [];
         $docTotal = max(1, (int) ($corpusIndex['exact_doc_count'] ?? ($corpusIndex['doc_count'] ?? 1)));
@@ -555,6 +579,16 @@ class SatekCloudRagService
         }
 
         $lower = mb_strtolower($trimmed, 'UTF-8');
+        // 0. Exact technical symbol tokens like C++, C#, F#, .com.vn, .vn present in KB
+        if (preg_match_all('/(?<![\p{L}\p{N}])(?:[a-z][+#]{1,2}|\.[a-z]{2,6}(?:\.[a-z]{2,4})?)(?![\p{L}\p{N}])/iu', $lower, $symQ)) {
+            foreach ($symQ[0] as $sym) {
+                $symLow = strtolower($sym);
+                if (isset($exactAcronyms[$symLow]) && ! in_array($symLow, ['.vn', '.com'], true)) {
+                    return true;
+                }
+            }
+        }
+
         if (! preg_match_all('/[\p{L}\p{N}]+/u', $lower, $m)) {
             return false;
         }
@@ -598,6 +632,16 @@ class SatekCloudRagService
             $isNonViDomainWord = $this->isNonVietnameseAsciiToken($w);
             if ($isNonViDomainWord && ($docTotal <= 4 || $dfRatio <= 0.45) && ! in_array($w, self::GENERIC_BOILERPLATE_TOKENS, true)) {
                 return true;
+            }
+
+            // Exact diacritic-preserved single Vietnamese TITLE word (e.g. "phở" in "# Thực đơn Phở", "niềng" in "# Niềng răng"):
+            // Restricted to real heading/Q&A title tokens on concise queries (<= 6 words) so stray body adjectives ("chuẩn") never hijack OOS!
+            $hasAccent = preg_match('/[^\x00-\x7F]/', $w) === 1;
+            if ($hasAccent && mb_strlen($w, 'UTF-8') >= 3 && count($words) <= 6 && isset($exactTitleTokens[$w]) && ($docTotal <= 4 || $dfRatio <= 0.30)) {
+                $asciiFold = $this->text->stripAccents($w);
+                if (! in_array($asciiFold, self::GENERIC_BOILERPLATE_TOKENS, true)) {
+                    return true;
+                }
             }
         }
 

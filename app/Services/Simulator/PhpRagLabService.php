@@ -138,7 +138,9 @@ class PhpRagLabService
             }
 
             // 2. Real F2 Deterministic Fast-Path (Greetings, Thanks, Handoff, Lead-only -> 0ms · 0 files sent)
-            $fastHit = $this->fastRouter->evaluateDeterministic($payload, $ctx);
+            $ctxForFastPath = $ctx;
+            $ctxForFastPath['is_satek'] = true;
+            $fastHit = $this->fastRouter->evaluateDeterministic($payload, $ctxForFastPath);
             if ($fastHit !== null) {
                 $routeKey = (string) ($fastHit['route_key'] ?? 'router:fast');
                 $botReply = $this->extractReplyTextFromFastBody($fastHit['body'] ?? null);
@@ -165,23 +167,43 @@ class PhpRagLabService
                 );
             }
 
+            // 2b. Empty KB guard (profile has 0 enabled KB files AND 0 Q&A items)
+            $hasAnyKnowledge = str_contains($systemPrompt, '<knowledge_base>') || str_contains($systemPrompt, '<qna_list>');
+            if (! $hasAnyKnowledge) {
+                return $this->buildShortCircuitResult(
+                    status: 'out_of_scope',
+                    stage: 'Kho trống (0 file · 0 Q&A)',
+                    title: 'Kho kiến thức đang trống — chưa có tệp hoặc Q&A nào để tìm',
+                    subtitle: 'Hãy bật ít nhất 1 tệp kiến thức / thêm Q&A trong hồ sơ Simulator hoặc dán nội dung tự nhập.',
+                    llmTarget: 'AI Nhẹ (không có dữ liệu kho)',
+                    botReply: 'Kho kiến thức của cấu hình này hiện chưa có tệp tài liệu hay mục Q&A nào được bật. Bạn vui lòng thêm tài liệu ở tab FE Simulator hoặc bấm "Dán văn bản riêng" để kiểm thử.',
+                    question: $trimmedQuestion,
+                    index: $index,
+                    systemPrompt: $systemPrompt,
+                    elapsedMs: round((microtime(true) - $t0) * 1000, 2),
+                );
+            }
+
             // 3. Run Real Pure PHP RAG Inspection
             $result = $this->rag->inspectPurePhpRetrieval($payload, $ctx, $maxChunks, $maxQna);
             $result['ok'] = true;
 
-            // 4. Determine True Topic Scope (In-Scope -> AI Chính + Top Chunks vs. Out-of-Scope -> AI Nhẹ Lite, 0 files)
+            // 4. Determine True Topic Scope (In-Scope -> AI Chính + Top Chunks/Q&A vs. Out-of-Scope -> AI Nhẹ Lite, 0 files)
             $xr = is_array($result['query_xray'] ?? null) ? $result['query_xray'] : [];
             $picked = is_array($result['picked_chunks'] ?? null) ? $result['picked_chunks'] : [];
+            $pickedQna = is_array($result['picked_qna'] ?? null) ? $result['picked_qna'] : [];
             $topBm25 = $picked !== [] ? (float) ($picked[0]['bm25_score'] ?? 0.0) : 0.0;
             $oovRatio = (float) ($xr['oov_ratio'] ?? 1.0);
             $hasSubstantialOverlap = $this->rag->hasExactScopeEntityMatch($trimmedQuestion, $index, 0.0);
             $hasBusinessCue = $this->hasGeneralBusinessQueryCue($trimmedQuestion);
             $isFollowUp = ! empty($xr['is_contextual_followup']);
+            $hasStrongQnaMatch = $pickedQna !== [] && $this->hasStrongQnaOverlap($trimmedQuestion, $pickedQna[0]);
 
             $isInScope = $hasSubstantialOverlap
                 || ! empty($xr['matched_skus'])
                 || $isFollowUp
                 || $hasBusinessCue
+                || $hasStrongQnaMatch
                 || ($oovRatio <= 0.35 && $topBm25 >= 6.0);
 
             // Humanize every picked chunk & runner-up (strip raw UUID prefixes & duplicate first-line headers)
@@ -447,17 +469,9 @@ class PhpRagLabService
         $topChunk = $pickedChunks[0] ?? null;
         $topQna = $pickedQna[0] ?? null;
 
-        // If Q&A #1 directly matches the user's topic tokens, show that ready-made Q&A answer first
+        // If Q&A #1 directly matches the user's topic tokens (accented OR accentless), show that ready-made Q&A answer first
         if (is_array($topQna) && trim((string) ($topQna['answer'] ?? '')) !== '') {
-            $qTokens = preg_split('/[\s,.;:?!()\/\\\-]+/u', mb_strtolower($question, 'UTF-8')) ?: [];
-            $qnaHay = mb_strtolower(((string) ($topQna['question'] ?? '')).' '.((string) ($topQna['answer'] ?? '')), 'UTF-8');
-            $hits = 0;
-            foreach ($qTokens as $t) {
-                if (mb_strlen($t, 'UTF-8') >= 3 && str_contains($qnaHay, $t)) {
-                    $hits++;
-                }
-            }
-            if ($hits >= 1) {
+            if ($pickedChunks === [] || $this->hasStrongQnaOverlap($question, $topQna)) {
                 return [
                     trim((string) $topQna['answer']),
                     'Trích trực tiếp từ Q&A khớp nhất (0 quota · thuần PHP)',
@@ -480,6 +494,29 @@ class PhpRagLabService
             'Kho kiến thức hiện chưa có nội dung phù hợp với câu hỏi này.',
             'Không tìm thấy dữ liệu trong kho (0 quota · thuần PHP)',
         ];
+    }
+
+    /**
+     * Check whether the user's query genuinely overlaps the #1 selected Q&A item (supports accentless Vietnamese).
+     *
+     * @param  array{question?: string, answer?: string}  $qna
+     */
+    private function hasStrongQnaOverlap(string $question, array $qna): bool
+    {
+        $helper = app(\App\Services\Nlp\VietnameseTextHelper::class);
+        $qTokens = $helper->tokenize($question, true);
+        if ($qTokens === []) {
+            return false;
+        }
+        $qnaSet = array_flip($helper->tokenize(((string) ($qna['question'] ?? '')).' '.((string) ($qna['answer'] ?? '')), false));
+        $hits = 0;
+        foreach ($qTokens as $tok) {
+            if (strlen($tok) >= 3 && isset($qnaSet[$tok])) {
+                $hits++;
+            }
+        }
+
+        return $hits >= min(2, count($qTokens));
     }
 
     /**

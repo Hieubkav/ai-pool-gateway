@@ -609,8 +609,8 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         $this->assertSame(100.0, (float) ($byKey['typo'] ?? 0));
         $this->assertSame(100.0, (float) ($byKey['homonym'] ?? 0));
 
-        // 5. Single-file KB (docTotal=1) with 4-letter tech/domain word ("rust") MUST resolve IN-SCOPE while OOS stays Lite
-        $singleFileKb = "<knowledge_base>\n<file name=\"tai_lieu_moi.txt\"># Hướng dẫn cài đặt Rust trên Windows và Linux\n- Chạy lệnh cài rustup từ trang chủ rust-lang.org, sau đó kiểm tra bằng cargo --version.\n</file>\n</knowledge_base>";
+        // 5. Single-file KB (docTotal=1) with 4-letter tech word ("rust"), symbol tech ("C++"), pure VN single word ("Phở"), and Q&A-only accentless
+        $singleFileKb = "<knowledge_base>\n<file name=\"tai_lieu_moi.txt\"># Hướng dẫn cài đặt Rust và C++\n- Chạy lệnh cài rustup từ trang chủ rust-lang.org, kiểm tra cargo --version, hỗ trợ cả C++ và C#.\n</file>\n</knowledge_base>";
         $rustRes = $this->withSession($session)
             ->postJson('/admin/rag/test', ['custom_kb' => $singleFileKb, 'question' => 'Cách cài rust'])
             ->assertOk()
@@ -618,6 +618,26 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         $this->assertSame('in_scope', $rustRes['routing']['status']);
         $this->assertTrue($rustRes['routing']['sends_files_to_llm']);
         $this->assertStringContainsString('rustup', (string) $rustRes['routing']['direct_answer']);
+
+        $cppRes = $this->withSession($session)
+            ->postJson('/admin/rag/test', ['custom_kb' => $singleFileKb, 'question' => 'C++'])
+            ->assertOk()
+            ->json();
+        $this->assertSame('in_scope', $cppRes['routing']['status']);
+
+        $phoKb = "<knowledge_base>\n<file name=\"menu.txt\"># Thực đơn Phở Gia Truyền\n- Phở tái nạm: 45.000đ/tô.\n</file>\n</knowledge_base>";
+        $phoRes = $this->withSession($session)
+            ->postJson('/admin/rag/test', ['custom_kb' => $phoKb, 'question' => 'Có bán phở không?'])
+            ->assertOk()
+            ->json();
+        $this->assertSame('in_scope', $phoRes['routing']['status']);
+        $this->assertStringContainsString('45.000đ', (string) $phoRes['routing']['direct_answer']);
+
+        $qnaOnlyKb = "<qna_list>\n- Q: Sách Đắc Nhân Tâm giá mấy tiền?\n  A: Đắc Nhân Tâm bìa cứng giá 108.000đ ạ.\n</qna_list>";
+        $qnaOnlyRes = app(\App\Services\Simulator\PhpRagLabService::class)
+            ->inspectQuery("Vai trò: Tư vấn Shop Sách\n\n".$qnaOnlyKb, 'sach dac nhan tam');
+        $this->assertSame('in_scope', $qnaOnlyRes['routing']['status']);
+        $this->assertStringContainsString('108.000đ', (string) $qnaOnlyRes['routing']['direct_answer']);
 
         $rustOos = $this->withSession($session)
             ->postJson('/admin/rag/test', ['custom_kb' => $singleFileKb, 'question' => 'Con voi nặng mấy ký?'])
