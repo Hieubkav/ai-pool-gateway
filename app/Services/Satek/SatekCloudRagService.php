@@ -2442,8 +2442,60 @@ class SatekCloudRagService
             ];
         }
 
-        // Runner-up candidates (top 5 non-picked chunks by BM25)
+        // Top 6 chunks ranked purely by PHP BM25-IDF
         arsort($bm25ByIdx);
+        $phpRanked = [];
+        $phpPos = 0;
+        foreach ($bm25ByIdx as $idx => $score) {
+            if (! isset($chunks[$idx])) {
+                continue;
+            }
+            $phpPos++;
+            $phpRanked[] = [
+                'rank' => $phpPos,
+                'source' => (string) $chunks[$idx]['source'],
+                'title' => (string) ($chunkCleanTitles[$idx] ?? $chunks[$idx]['title']),
+                'bm25_score' => $score,
+                'dense_sim' => $denseSimByIdx[$idx] ?? null,
+                'in_final' => isset($pickedKeys[$idx]),
+                'chars' => mb_strlen((string) $chunks[$idx]['content'], 'UTF-8'),
+                'content' => (string) $chunks[$idx]['content'],
+                'preview' => mb_substr(trim((string) $chunks[$idx]['content']), 0, 180, 'UTF-8'),
+            ];
+            if (count($phpRanked) >= 6) {
+                break;
+            }
+        }
+
+        // Top 6 chunks ranked purely by Cloudflare BGE-M3 Cosine Similarity
+        $bgeRanked = [];
+        if ($denseSimByIdx !== []) {
+            $sortedDense = $denseSimByIdx;
+            arsort($sortedDense);
+            $bgePos = 0;
+            foreach ($sortedDense as $idx => $sim) {
+                if (! isset($chunks[$idx])) {
+                    continue;
+                }
+                $bgePos++;
+                $bgeRanked[] = [
+                    'rank' => $bgePos,
+                    'source' => (string) $chunks[$idx]['source'],
+                    'title' => (string) ($chunkCleanTitles[$idx] ?? $chunks[$idx]['title']),
+                    'cosine' => round((float) $sim, 4),
+                    'bm25_score' => $bm25ByIdx[$idx] ?? 0.0,
+                    'in_final' => isset($pickedKeys[$idx]),
+                    'chars' => mb_strlen((string) $chunks[$idx]['content'], 'UTF-8'),
+                    'content' => (string) $chunks[$idx]['content'],
+                    'preview' => mb_substr(trim((string) $chunks[$idx]['content']), 0, 220, 'UTF-8'),
+                ];
+                if (count($bgeRanked) >= 6) {
+                    break;
+                }
+            }
+        }
+
+        // Runner-up candidates (top 5 non-picked chunks by BM25)
         $runnerUps = [];
         foreach ($bm25ByIdx as $idx => $score) {
             if (isset($pickedKeys[$idx]) || ! isset($chunks[$idx])) {
@@ -2498,6 +2550,8 @@ class SatekCloudRagService
                 'top_dense_sim' => $topDenseSim,
             ],
             'picked_chunks' => $pickedRows,
+            'php_ranked_chunks' => $phpRanked,
+            'bge_ranked_chunks' => $bgeRanked,
             'runner_up_chunks' => $runnerUps,
             'picked_qna' => $selectedQna,
             'embedding_metrics' => $this->embeddings->getRunMetrics(),

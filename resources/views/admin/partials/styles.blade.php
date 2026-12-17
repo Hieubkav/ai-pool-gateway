@@ -2177,11 +2177,28 @@
             white-space: nowrap;
         }
         .rag-dropdown-body {
-            padding: 16px 18px;
+            padding: 14px 18px 18px;
             display: flex;
             flex-direction: column;
             gap: 14px;
             background: var(--surface);
+        }
+        .rag-dd-tabs {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            flex-wrap: wrap;
+            padding-bottom: 12px;
+            border-bottom: 1px solid var(--grey-200);
+        }
+        .rag-dd-panel {
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+        }
+        .rag-dd-panel[hidden] {
+            display: none;
         }
         .rag-dd-section {
             display: flex;

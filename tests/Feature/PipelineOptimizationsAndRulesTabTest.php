@@ -569,7 +569,7 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         $this->assertNotEmpty($rantRes['query_xray']['focused_clause']);
         $this->assertSame('file-1796288330-27b580d2-779b-4449-99b0-7450ff11cacb.txt', $rantRes['picked_chunks'][0]['source']);
         $this->assertStringNotContainsString('1796288330', (string) $rantRes['picked_chunks'][0]['display_title']);
-        $this->assertStringContainsString('LANDING PAGE', (string) $rantRes['picked_chunks'][0]['display_title']);
+        $this->assertStringStartsWith('2. BẢNG GIÁ LANDING PAGE', (string) $rantRes['picked_chunks'][0]['display_title']);
 
         // 3. Cross-comparison anaphora with 1-letter SKU ("So với gói V1 hồi nãy thì gói này hơn những gì?") retrieves BOTH V1 & V2
         $compRes = $this->withSession($session)
@@ -694,6 +694,9 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         $this->assertGreaterThan(0.0, (float) $bgeRun1['neurons_used']);
         $this->assertTrue($bgeRun1['bge_m3']['active']);
         $this->assertSame('di_chuyen.txt', $bgeRun1['picked_chunks'][0]['source']);
+        $this->assertNotEmpty($bgeRun1['bge_ranked_chunks']);
+        $this->assertSame('di_chuyen.txt', $bgeRun1['bge_ranked_chunks'][0]['source']);
+        $this->assertGreaterThan(0.5, (float) $bgeRun1['bge_ranked_chunks'][0]['cosine']);
 
         // Second identical call: hits MySQL chunk embeddings + 10m query cache -> 0 Neurons!
         $bgeRun2 = $this->withSession($session)

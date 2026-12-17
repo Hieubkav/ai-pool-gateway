@@ -868,6 +868,23 @@
             }
         }
 
+        function switchRagDdTab(tab) {
+            document.querySelectorAll('[data-rag-dd-tab]').forEach(function (btn) {
+                var active = btn.getAttribute('data-rag-dd-tab') === tab;
+                btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+                btn.setAttribute('aria-selected', active ? 'true' : 'false');
+            });
+            document.querySelectorAll('[data-rag-dd-panel]').forEach(function (panel) {
+                if (panel.getAttribute('data-rag-dd-panel') === tab) panel.removeAttribute('hidden');
+                else panel.setAttribute('hidden', '');
+            });
+        }
+
+        function ragEnableBgeAndRerun() {
+            setRagEngine('php_bge_m3');
+            runRagLabTest();
+        }
+
         function ragToggleDocBody(btn) {
             var card = btn.closest('.rag-doc-card');
             if (!card) return;
@@ -930,10 +947,13 @@
                 var xr = d.query_xray || {};
                 var bge = d.bge_m3 || {};
                 var picked = Array.isArray(d.picked_chunks) ? d.picked_chunks : [];
+                var phpRanked = Array.isArray(d.php_ranked_chunks) ? d.php_ranked_chunks : [];
+                var bgeRanked = Array.isArray(d.bge_ranked_chunks) ? d.bge_ranked_chunks : [];
                 var runners = Array.isArray(d.runner_up_chunks) ? d.runner_up_chunks : [];
                 var qnas = Array.isArray(d.picked_qna) ? d.picked_qna : [];
                 var status = rt.status || 'in_scope';
                 var neuUsed = Number(d.neurons_used || 0);
+                var neuFmt = neuUsed > 0 ? neuUsed.toFixed(4).replace(/\.?0+$/, '') : '0';
 
                 if (d.pool_usage && typeof updatePoolQuotaWidgets === 'function') {
                     updatePoolQuotaWidgets(d.pool_usage);
@@ -963,9 +983,8 @@
                 pill.textContent = rt.stage || 'F5 → F6a';
                 if (neuPill) {
                     if (neuUsed > 0) {
-                        var neuStr = neuUsed.toFixed(4).replace(/\.?0+$/, '');
                         neuPill.className = 'pill pill-cf num';
-                        neuPill.textContent = neuStr + ' Neurons (BGE-M3)';
+                        neuPill.textContent = neuFmt + ' Neurons (BGE-M3)';
                     } else if (bge.enabled && bge.active) {
                         neuPill.className = 'pill pill-ok num';
                         neuPill.textContent = '0 Neurons (Cache BGE-M3)';
@@ -979,41 +998,30 @@
                 if (followBtn) followBtn.hidden = (status !== 'in_scope');
                 if (ddEl) ddEl.open = false;
 
-                // 2. Populate ALL extracted RAG data inside the SINGLE dropdown
-                var parts = [];
-                var bgeDetail = bge.enabled
-                    ? ('\n<strong>Chi phí BGE-M3:</strong> ' + (neuUsed > 0 ? neuUsed.toFixed(4).replace(/\.?0+$/, '') : '0') + ' Neurons'
-                        + ' · ' + (bge.api_calls || 0) + ' lần gọi CF (' + (bge.input_tokens || 0) + ' input tok)'
-                        + ' · Cache DB: ' + (bge.chunk_cache_hits || 0) + ' đoạn, Cache câu hỏi: ' + (bge.query_cache_hits || 0)
-                        + (bge.key_name ? (' · Key: ' + ragEsc(bge.key_name)) : '')
-                        + (bge.top_dense_sim != null ? (' · Top Cosine: ' + Number(bge.top_dense_sim).toFixed(3)) : ''))
-                    : '\n<strong>Chi phí Neurons:</strong> 0 Neurons (Thuần PHP RAG — không gọi Cloudflare)';
-
-                parts.push('<div class="rag-dd-section"><span class="rag-dd-title">Tóm tắt động cơ &amp; chi phí Neurons</span>'
+                // 2. Build 2 Clean Sub-Tabs inside the Dropdown: [Tab 1: PHP RAG] | [Tab 2: BGE-M3]
+                var phpParts = [];
+                phpParts.push('<div class="rag-dd-section"><span class="rag-dd-title">Định tuyến &amp; Truy vấn PHP RAG (0 Neurons)</span>'
                     + '<div class="rag-dd-item"><div class="rag-dd-item-body">'
-                    + '<strong>Chế độ đang test:</strong> ' + ragEsc(d.engine_label || 'Thuần PHP RAG')
-                    + '\n<strong>Nhánh thực tế:</strong> ' + ragEsc(rt.stage || '') + ' → <strong>' + ragEsc(rt.llm_target || '') + '</strong>'
-                    + bgeDetail
+                    + '<strong>Nhánh thực tế:</strong> ' + ragEsc(rt.stage || '') + ' → <strong>' + ragEsc(rt.llm_target || '') + '</strong>'
                     + (xr.focused_clause ? ('\n<strong>Câu trọng tâm tách được:</strong> ' + ragEsc(xr.focused_clause)) : '')
-                    + '\n<strong>Câu truy vấn tìm kiếm:</strong> ' + ragEsc(xr.retrieval_query || question)
+                    + '\n<strong>Câu truy vấn BM25:</strong> ' + ragEsc(xr.retrieval_query || question)
                     + '</div></div></div>');
 
                 if (status === 'fast_path' || status === 'blocked') {
-                    parts.push('<div class="rag-dd-section"><span class="rag-dd-title">Dữ liệu tài liệu trích xuất</span>'
+                    phpParts.push('<div class="rag-dd-section"><span class="rag-dd-title">Dữ liệu trích xuất</span>'
                         + '<div class="rag-dd-item"><div class="rag-dd-item-body"><strong>0 đoạn tài liệu · 0 Q&amp;A</strong> — hệ thống dừng sớm ngay tại ' + ragEsc(rt.stage || '') + ', không gửi file nào cho AI.</div></div></div>');
                 } else if (status === 'out_of_scope') {
-                    parts.push('<div class="rag-dd-section"><span class="rag-dd-title">Mục lục ngắn (&lt;catalog_index&gt;) gửi AI Nhẹ — 0 đoạn tài liệu nặng</span>'
+                    phpParts.push('<div class="rag-dd-section"><span class="rag-dd-title">Mục lục ngắn (&lt;catalog_index&gt;) gửi AI Nhẹ — 0 đoạn tài liệu nặng</span>'
                         + '<div class="rag-dd-item"><div class="rag-dd-item-body">' + ragEsc(rt.catalog_preview || '(Kho chưa có mục lục)') + '</div></div></div>');
                 } else {
                     if (picked.length) {
-                        parts.push('<div class="rag-dd-section"><span class="rag-dd-title">Tài liệu RAG lấy ra (' + picked.length + ' đoạn)</span>'
+                        phpParts.push('<div class="rag-dd-section"><span class="rag-dd-title">Tài liệu RAG lấy ra (' + picked.length + ' đoạn)</span>'
                             + picked.map(function (c) {
                                 var bodyText = c.clean_content || c.content || '';
-                                var simMeta = (c.dense_sim != null) ? (' · Cosine ' + Number(c.dense_sim).toFixed(3)) : '';
                                 return '<div class="rag-dd-item">'
                                     + '<div class="rag-dd-item-head">'
                                     +   '<strong style="font-size:13.5px;color:var(--grey-900);">#' + c.rank + ' · ' + ragHighlightText(c.display_title || c.title || c.source, question) + '</strong>'
-                                    +   '<span class="f-hint mono" style="font-size:11.5px;">' + ragEsc(c.match_label || 'Liên quan') + ' · BM25 ' + c.bm25_score + simMeta + '</span>'
+                                    +   '<span class="f-hint mono" style="font-size:11.5px;">' + ragEsc(c.match_label || 'Liên quan') + ' · BM25 ' + c.bm25_score + '</span>'
                                     + '</div>'
                                     + '<div class="rag-dd-item-body">' + ragHighlightText(bodyText, question) + '</div>'
                                     + '<div class="f-hint mono" style="font-size:11px;">Nguồn: ' + ragEsc(c.source) + ' (' + c.chars + ' ký tự)</div>'
@@ -1022,7 +1030,7 @@
                     }
 
                     if (qnas.length) {
-                        parts.push('<div class="rag-dd-section"><span class="rag-dd-title">Q&amp;A khớp (' + qnas.length + ' câu)</span>'
+                        phpParts.push('<div class="rag-dd-section"><span class="rag-dd-title">Q&amp;A khớp (' + qnas.length + ' câu)</span>'
                             + qnas.map(function (qa, idx) {
                                 return '<div class="rag-dd-item">'
                                     + '<strong style="font-size:13.5px;color:var(--grey-900);">Q' + (idx + 1) + ': ' + ragHighlightText(qa.question || '', question) + '</strong>'
@@ -1033,14 +1041,14 @@
 
                     var anchors = (xr.matched_skus || []).concat(xr.title_owners || []).concat(xr.rare_terms || []);
                     if (anchors.length) {
-                        parts.push('<div class="rag-dd-section"><span class="rag-dd-title">Từ khóa neo PHP đã dùng</span>'
+                        phpParts.push('<div class="rag-dd-section"><span class="rag-dd-title">Từ khóa neo PHP đã dùng</span>'
                             + '<div class="rag-pill-row">' + anchors.slice(0, 12).map(function (t) {
                                 return '<span class="pill pill-neutral mono" style="font-size:11.5px;">' + ragEsc(t) + '</span>';
                             }).join('') + '</div></div>');
                     }
 
                     if (runners.length) {
-                        parts.push('<div class="rag-dd-section"><span class="rag-dd-title">Các đoạn xếp sau (không chọn)</span>'
+                        phpParts.push('<div class="rag-dd-section"><span class="rag-dd-title">Các đoạn xếp sau theo BM25 (không chọn)</span>'
                             + '<div class="rag-dd-item"><div class="rag-dd-item-body mono" style="font-size:12px;">'
                             + runners.map(function (r) {
                                 return '• ' + ragEsc(r.display_title || r.title) + ' (BM25 ' + r.bm25_score + ')';
@@ -1048,7 +1056,67 @@
                             + '</div></div></div>');
                     }
                 }
-                ddBody.innerHTML = parts.join('');
+
+                // Tab 2: Dedicated BGE-M3 Semantic Vector tab
+                var bgeParts = [];
+                if (!bge.enabled) {
+                    bgeParts.push('<div class="rag-dd-section">'
+                        + '<div class="rag-dd-item">'
+                        +   '<div class="rag-dd-item-body"><strong>BGE-M3 chưa bật (0 Neurons).</strong> Bạn đang chạy chế độ <em>Thuần PHP RAG</em> nên không gọi Cloudflare <code>@cf/baai/bge-m3</code>.</div>'
+                        +   '<div style="margin-top:6px;"><button type="button" class="btn btn-secondary btn-sm" onclick="ragEnableBgeAndRerun()">Bật PHP RAG + BGE-M3 và chạy lại câu này</button></div>'
+                        + '</div></div>');
+                } else if (status === 'fast_path' || status === 'blocked') {
+                    bgeParts.push('<div class="rag-dd-section">'
+                        + '<div class="rag-dd-item"><div class="rag-dd-item-body"><strong>0 Neurons · Không gọi BGE-M3.</strong> Câu hỏi đã dừng sớm ở ' + ragEsc(rt.stage || '') + ' trước khi vào tầng RAG.</div></div></div>');
+                } else {
+                    bgeParts.push('<div class="rag-dd-section"><span class="rag-dd-title">Chi phí &amp; Cache Cloudflare @cf/baai/bge-m3</span>'
+                        + '<div class="rag-dd-item"><div class="rag-dd-item-body">'
+                        + '<strong>Số Neurons tiêu tốn:</strong> ' + neuFmt + ' Neurons (' + (bge.api_calls || 0) + ' lần gọi CF · ' + (bge.input_tokens || 0) + ' input tok)'
+                        + '\n<strong>Trúng Cache:</strong> ' + (bge.chunk_cache_hits || 0) + ' đoạn trong MySQL (ai_chunk_embeddings) · ' + (bge.query_cache_hits || 0) + ' cache câu hỏi (10 phút)'
+                        + (bge.key_name ? ('\n<strong>Key CF đã dùng:</strong> ' + ragEsc(bge.key_name)) : '')
+                        + (bge.top_dense_sim != null ? ('\n<strong>Độ tương đồng ngữ nghĩa cao nhất (Top Cosine):</strong> ' + Number(bge.top_dense_sim).toFixed(3)) : '\n<strong>Trạng thái:</strong> Không có vector từ CF (fallback PHP thuần)')
+                        + '</div></div></div>');
+
+                    if (bgeRanked.length) {
+                        bgeParts.push('<div class="rag-dd-section"><span class="rag-dd-title">Xếp hạng riêng của BGE-M3 theo điểm ngữ nghĩa (Cosine)</span>'
+                            + bgeRanked.map(function (c) {
+                                var bodyText = c.clean_content || c.preview || c.content || '';
+                                var statusBadge = c.in_final
+                                    ? '<span class="pill pill-ok" style="font-size:11px;">Vào Top cuối</span>'
+                                    : '<span class="pill pill-neutral" style="font-size:11px;">Ngoài Top cuối</span>';
+                                return '<div class="rag-dd-item">'
+                                    + '<div class="rag-dd-item-head">'
+                                    +   '<strong style="font-size:13.5px;color:var(--grey-900);">#' + c.rank + ' · ' + ragHighlightText(c.display_title || c.title || c.source, question) + '</strong>'
+                                    +   '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">'
+                                    +     '<span class="f-hint mono" style="font-size:11.5px;font-weight:700;color:var(--primary-700);">Cosine ' + Number(c.cosine || 0).toFixed(3) + '</span>'
+                                    +     '<span class="f-hint mono" style="font-size:11px;">(BM25 ' + c.bm25_score + ')</span>'
+                                    +     statusBadge
+                                    +   '</div>'
+                                    + '</div>'
+                                    + '<div class="rag-dd-item-body">' + ragHighlightText(bodyText, question) + '</div>'
+                                    + '<div class="f-hint mono" style="font-size:11px;">Nguồn: ' + ragEsc(c.source) + ' (' + c.chars + ' ký tự)</div>'
+                                    + '</div>';
+                            }).join('') + '</div>');
+                    } else {
+                        bgeParts.push('<div class="rag-dd-section"><div class="rag-dd-item"><div class="rag-dd-item-body">Chưa có bảng điểm Cosine từ BGE-M3 (kiểm tra key CF hoặc chế độ fallback).</div></div></div>');
+                    }
+                }
+
+                var phpTabLabel = 'PHP RAG (' + (status === 'in_scope' ? (picked.length + ' đoạn') : '0 đoạn') + ')';
+                var bgeTabLabel = bge.enabled
+                    ? ('BGE-M3 (' + neuFmt + ' neu' + (bgeRanked.length ? (' · ' + bgeRanked.length + ' đoạn') : '') + ')')
+                    : 'BGE-M3 (Tắt · 0 neu)';
+
+                ddBody.innerHTML = ''
+                    + '<div class="rag-dd-tabs">'
+                    +   '<div class="seg-group" role="tablist" aria-label="Tách dữ liệu PHP RAG và BGE-M3">'
+                    +     '<button type="button" class="seg-btn" role="tab" data-rag-dd-tab="php" aria-pressed="true" aria-selected="true" onclick="switchRagDdTab(\'php\')">' + ragEsc(phpTabLabel) + '</button>'
+                    +     '<button type="button" class="seg-btn" role="tab" data-rag-dd-tab="bge" aria-pressed="false" aria-selected="false" onclick="switchRagDdTab(\'bge\')">' + ragEsc(bgeTabLabel) + '</button>'
+                    +   '</div>'
+                    +   '<span class="f-hint">Bấm chuyển tab để so sánh riêng PHP RAG và BGE-M3</span>'
+                    + '</div>'
+                    + '<div class="rag-dd-panel" data-rag-dd-panel="php">' + phpParts.join('') + '</div>'
+                    + '<div class="rag-dd-panel" data-rag-dd-panel="bge" hidden>' + bgeParts.join('') + '</div>';
 
                 // 3. Render Clean Direct Answer Card (0 quota · thuần PHP)
                 document.getElementById('rag-answer-source').textContent = rt.answer_source || 'Thuần PHP (0 quota)';

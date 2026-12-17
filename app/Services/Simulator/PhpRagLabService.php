@@ -236,10 +236,18 @@ class PhpRagLabService
                 || $hasStrongDenseSemanticMatch
                 || ($oovRatio <= 0.35 && $topBm25 >= 6.0);
 
-            // Humanize every picked chunk & runner-up (strip raw UUID prefixes & duplicate first-line headers)
+            // Humanize every picked chunk, ranked list & runner-up (strip raw UUID prefixes & duplicate first-line headers)
             $result['picked_chunks'] = array_map(
                 fn (array $row): array => $this->humanizeChunkRow($row, $trimmedQuestion),
                 $picked
+            );
+            $result['php_ranked_chunks'] = array_map(
+                fn (array $row): array => $this->humanizeChunkRow($row, $trimmedQuestion),
+                is_array($result['php_ranked_chunks'] ?? null) ? $result['php_ranked_chunks'] : []
+            );
+            $result['bge_ranked_chunks'] = array_map(
+                fn (array $row): array => $this->humanizeChunkRow($row, $trimmedQuestion),
+                is_array($result['bge_ranked_chunks'] ?? null) ? $result['bge_ranked_chunks'] : []
             );
             $result['runner_up_chunks'] = array_map(
                 fn (array $row): array => $this->humanizeRunnerUpRow($row),
@@ -376,6 +384,8 @@ class PhpRagLabService
                 'oov_ratio' => 0.0,
             ],
             'picked_chunks' => [],
+            'php_ranked_chunks' => [],
+            'bge_ranked_chunks' => [],
             'runner_up_chunks' => [],
             'picked_qna' => [],
         ];
@@ -468,8 +478,11 @@ class PhpRagLabService
 
     private function cleanHumanTitle(string $rawTitle, string $source, string $content): string
     {
-        // Strip leading generated UUID file prefix: "file 1796288330 27b580d2 779b 4449 99b0 7450ff11cacb - "
-        $t = (string) preg_replace('/^file[\s\-_]+\d+[\s\-_]+[a-f0-9\s\-_]{6,}(?:\s*-\s*)?/i', '', $rawTitle);
+        // Strip leading generated UUID file prefix cleanly (non-greedy up to " - " so "2. BẢNG GIÁ" never loses its "2")
+        $t = (string) preg_replace('/^file[\s\-_]+\d+[\s\-_]+[a-f0-9\s\-_]{6,}?\s+-\s+/i', '', $rawTitle);
+        if ($t === $rawTitle) {
+            $t = (string) preg_replace('/^file[\s\-_]+\d+[\s\-_]+[a-f0-9\s\-_]{6,}$/i', '', $rawTitle);
+        }
         $t = trim($t, " \t\n\r\0\x0B[]-#");
 
         // If title was purely a UUID filename with no heading, inspect first line of content
