@@ -10,7 +10,7 @@ class SatekCloudRagService
 {
     private const RRF_K = 60.0;
 
-    private const RAG_INDEX_CACHE_VERSION = 'v16';
+    public const RAG_INDEX_CACHE_VERSION = 'v16';
 
     /** @var array<string, array<string, mixed>> Per-request in-memory memo to avoid duplicate Cache::get calls */
     private array $requestIndexMemo = [];
@@ -75,6 +75,7 @@ class SatekCloudRagService
             'selected_chunks' => 0,
             'selected_qna' => 0,
             'pruned_files' => null,
+            'neurons' => 0.0,
         ];
 
         if (! config('cloudflare.cloud_rag_enabled', true) || ! ($ctx['is_satek_structured'] ?? false)) {
@@ -148,7 +149,7 @@ class SatekCloudRagService
 
         $feWantsPromo = $this->feGuidanceMentionsPromo($ctx);
 
-        [$selectedChunks, $retrievalMode, $prunedFiles] = $this->selectTopChunksHybrid(
+        [$selectedChunks, $retrievalMode, $prunedFiles, $f5Neurons] = $this->selectTopChunksHybrid(
             $query,
             $latestUserOnly !== '' ? $latestUserOnly : $query,
             $index,
@@ -194,6 +195,7 @@ class SatekCloudRagService
             'selected_chunks' => count($selectedChunks),
             'selected_qna' => count($selectedQna),
             'pruned_files' => $prunedFiles,
+            'neurons' => round($f5Neurons, 4),
         ];
     }
 
@@ -361,6 +363,7 @@ class SatekCloudRagService
             'selected_chunks' => 0,
             'selected_qna' => 0,
             'pruned_files' => '0',
+            'neurons' => 0.0,
         ];
 
         $messages = is_array($payload['messages'] ?? null) ? $payload['messages'] : [];
@@ -440,6 +443,7 @@ class SatekCloudRagService
             'selected_chunks' => 0,
             'selected_qna' => 0,
             'pruned_files' => '0',
+            'neurons' => 0.0,
         ];
     }
 
@@ -754,7 +758,7 @@ class SatekCloudRagService
         /** @var list<array{source: string, title: string, content: string}> $chunks */
         $chunks = $index['chunks'];
         if ($chunks === []) {
-            return [[], 'sparse', null];
+            return [[], 'sparse', null, 0.0];
         }
 
         /** @var array<string, float> $idf */
@@ -786,6 +790,7 @@ class SatekCloudRagService
         $mustCoverTerms = $combinedAnchors;
 
         // Industry-agnostic alphanumeric SKU/plan code detection (e.g. Web2, Pro3, VIP1, Business2, Plan4...) validated against tenant corpus
+        $matchedSkuTokens = [];
         if (preg_match_all('/\b([a-z]{2,14}\s*\d{1,3})\b/ui', $primaryUserQuery.' '.$query, $skuMatches)) {
             $skuTokens = [];
             $vocabSet = array_flip($vocab);
@@ -796,7 +801,8 @@ class SatekCloudRagService
                 }
             }
             if ($skuTokens !== []) {
-                $mustCoverTerms = array_values(array_unique(array_merge($skuTokens, $mustCoverTerms)));
+                $matchedSkuTokens = array_values(array_unique($skuTokens));
+                $mustCoverTerms = array_values(array_unique(array_merge($matchedSkuTokens, $mustCoverTerms)));
             }
         }
         $isMultiTopic = count($subQueries) >= 2 || count($mustCoverTerms) >= 2;
@@ -850,7 +856,23 @@ class SatekCloudRagService
         }
 
         // 3. Dense multilingual embedding (@cf/baai/bge-m3) ranking via RRF (runs only on pruned active chunks)
-        [$mode, $topDenseIdx, $rrfScores] = $this->applyDenseEmbeddingFusion($query, $activeChunks, $oovRatio, $rrfScores);
+        // Latency optimization: when a single-topic exact-SKU query already has a decisive BM25 hit (oov=0)
+        // and the cross-encoder chunk reranker is active, skip the redundant bi-encoder bge-m3 HTTP round-trip (~400ms saved).
+        $topSparseScore = $fullSparse !== [] ? (float) ($fullSparse[0]['score'] ?? 0.0) : 0.0;
+        $skipRedundantDense = (bool) config('cloudflare.rag_skip_dense_on_exact_sku', true)
+            && ! $isMultiTopic
+            && count($matchedSkuTokens) === 1
+            && $oovRatio === 0.0
+            && $topSparseScore >= 8.0
+            && config('cloudflare.rag_reranker_enabled', true)
+            && $this->reranker->isEnabled();
+
+        if ($skipRedundantDense) {
+            $mode = 'sparse';
+            $topDenseIdx = null;
+        } else {
+            [$mode, $topDenseIdx, $rrfScores] = $this->applyDenseEmbeddingFusion($query, $activeChunks, $oovRatio, $rrfScores);
+        }
 
         // Include file-level prior gently into RRF for active chunks
         if ($fileScoreHints !== []) {
@@ -892,7 +914,7 @@ class SatekCloudRagService
         $orderedIds = array_keys($rrfScores);
 
         // 3b. Cross-Encoder Chunk Rerank Fusion (@cf/baai/bge-reranker-base) when candidates exceed slot budget
-        [$mode, $rrfScores, $orderedIds] = $this->applyCrossEncoderRerankFusion(
+        [$mode, $rrfScores, $orderedIds, $rerankNeurons] = $this->applyCrossEncoderRerankFusion(
             $query,
             $primaryUserQuery,
             $isContextualFollowUp,
@@ -1038,7 +1060,7 @@ class SatekCloudRagService
 
         $pickedChunks = array_map(static fn (int $idx): array => $chunks[$idx], $pickedIds);
 
-        return [$pickedChunks, $mode, $prunedFilesNote];
+        return [$pickedChunks, $mode, $prunedFilesNote, $rerankNeurons];
     }
 
     /**
@@ -1115,7 +1137,7 @@ class SatekCloudRagService
         string $mode,
     ): array {
         if (! config('cloudflare.rag_reranker_enabled', true) || ! $this->reranker->isEnabled() || count($orderedIds) <= $limit) {
-            return [$mode, $rrfScores, $orderedIds];
+            return [$mode, $rrfScores, $orderedIds, 0.0];
         }
 
         $candBudget = max($limit + 2, (int) config('cloudflare.rag_reranker_candidates', 10));
@@ -1129,6 +1151,7 @@ class SatekCloudRagService
         // Use contextual query for short follow-ups ("Gói nào dị") so cross-encoder sees what the bot just discussed
         $rerankQuery = ($isContextualFollowUp || $primaryUserQuery === '') ? $query : $primaryUserQuery;
         $reranked = $this->reranker->rerank($rerankQuery, $candTexts, count($candIds));
+        $rerankNeurons = (float) ($reranked['neurons'] ?? 0.0);
 
         if ($reranked['results'] !== []) {
             $mode .= '+rerank';
@@ -1144,7 +1167,7 @@ class SatekCloudRagService
             $orderedIds = array_keys($rrfScores);
         }
 
-        return [$mode, $rrfScores, $orderedIds];
+        return [$mode, $rrfScores, $orderedIds, $rerankNeurons];
     }
 
     /**

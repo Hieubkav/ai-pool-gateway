@@ -270,7 +270,9 @@ class SatekFastRouterService
                 $matchedQna = $qnaItems[$topQnaIdx] ?? null;
                 $answer = is_array($matchedQna) ? trim((string) ($matchedQna['answer'] ?? '')) : '';
 
-                if ($answer !== '' && ! $this->isRepeatingLastAssistant($answer, $lastAssistant)) {
+                if ($answer !== ''
+                    && ! $this->isRepeatingLastAssistant($answer, $lastAssistant)
+                    && ! $this->qnaAnswerMissesQuerySpecifics($latest, $answer, $corpusIndex)) {
                     if (! empty($ctx['effective_phone'])) {
                         $answer = $this->guard->stripContactAskCta($answer);
                     }
@@ -1137,5 +1139,38 @@ class SatekFastRouterService
         }
 
         return mb_strtoupper(mb_substr($value, 0, 1, 'UTF-8'), 'UTF-8').mb_substr($value, 1, null, 'UTF-8');
+    }
+
+    /**
+     * Guard against returning a generic static Q&A answer when the customer explicitly asks about
+     * a specific corpus SKU/plan code or percentage that does not appear in that Q&A answer.
+     *
+     * @param  array<string, mixed>  $corpusIndex
+     */
+    private function qnaAnswerMissesQuerySpecifics(string $query, string $qnaAnswer, array $corpusIndex): bool
+    {
+        $normAnswer = $this->text->normalizeForSearch($qnaAnswer);
+        $vocabSet = is_array($corpusIndex['kb_vocab_set'] ?? null) ? $corpusIndex['kb_vocab_set'] : [];
+
+        // 1. Corpus-validated alphanumeric SKU/plan codes (e.g. Web3, Pro50, VPS2, Plan4)
+        if (preg_match_all('/\b([a-z]{2,14}\s*\d{1,3})\b/ui', $query, $skuMatches)) {
+            foreach ($skuMatches[1] as $rawSku) {
+                $sku = strtolower((string) preg_replace('/\s+/', '', $rawSku));
+                if ($sku !== '' && isset($vocabSet[$sku]) && ! str_contains($normAnswer, $sku)) {
+                    return true;
+                }
+            }
+        }
+
+        // 2. Explicit percentage figure mentioned in query (e.g. "30%") absent from the static Q&A answer
+        if (preg_match_all('/(?<!\d)(\d{1,3}(?:[.,]\d+)?)\s*%/u', $query, $pctMatches)) {
+            foreach ($pctMatches[1] as $pct) {
+                if (preg_match('/(?<!\d)'.preg_quote($pct, '/').'\s*%/u', $qnaAnswer) !== 1) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 }

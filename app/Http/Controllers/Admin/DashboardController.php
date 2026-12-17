@@ -8,6 +8,7 @@ use App\Models\SimulatorProfile;
 use App\Models\WidgetClient;
 use App\Services\Cloudflare\CfKeyPoolService;
 use App\Services\Cloudflare\PoolKey;
+use App\Services\Gateway\GatewayRulesInspectorService;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -17,7 +18,7 @@ use Laravel\Sanctum\PersonalAccessToken;
 
 class DashboardController extends Controller
 {
-    public function index(Request $request, CfKeyPoolService $pool): View
+    public function index(Request $request, CfKeyPoolService $pool, GatewayRulesInspectorService $rulesInspector): View
     {
         $poolKeys = $pool->allKeys()->map(function (PoolKey $key) use ($pool): array {
             $stats = $pool->statsOf($key);
@@ -103,7 +104,7 @@ class DashboardController extends Controller
 
         $recentLogs = $logsQuery->paginate($pageSize)->withQueryString();
 
-        $allowedTabs = ['pool', 'logs', 'widgets', 'tokens', 'simulator'];
+        $allowedTabs = ['pool', 'logs', 'widgets', 'tokens', 'simulator', 'rules'];
         $requestedTab = (string) ($request->query('tab') ?: session('active_tab', ''));
         if (! in_array($requestedTab, $allowedTabs, true)) {
             $hasLogQuery = $request->hasAny(['q', 'status', 'per_page', 'page']);
@@ -136,6 +137,7 @@ class DashboardController extends Controller
             'baseUrl' => rtrim($request->getSchemeAndHttpHost(), '/'),
             'defaultModel' => config('cloudflare.default_model'),
             'poolStrategy' => $pool->activeStrategy(),
+            'rulesSnapshot' => $rulesInspector->snapshot($pool),
         ]);
     }
 }

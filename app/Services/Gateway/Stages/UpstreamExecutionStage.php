@@ -76,7 +76,8 @@ class UpstreamExecutionStage
                     : "Full Hybrid RAG ({$context->ragMeta['mode']}): nén {$origTok} → {$compTok} tok (-{$savedPct}%) · {$context->ragMeta['selected_chunks']} chunks · {$context->ragMeta['selected_qna']} Q&A")
                 : 'KB nhỏ gọn — nạp trực tiếp nguyên văn vào ngữ cảnh AI';
 
-            $context->addTrace('F5', 'Tầng 2', 'Xây ngữ cảnh AI theo Scope (RAG + Q&A + Summary)', 'executed', GatewayContext::elapsedMs($f5Start), 0, 0.0, $isOutOfScope ? 'Lite Context (0 embed)' : 'Hybrid RAG (BM25 + bge-m3)', $f5Summary, [
+            $f5Neurons = (float) ($context->ragMeta['neurons'] ?? 0.0);
+            $context->addTrace('F5', 'Tầng 2', 'Xây ngữ cảnh AI theo Scope (RAG + Q&A + Summary)', 'executed', GatewayContext::elapsedMs($f5Start), 0, $f5Neurons, $isOutOfScope ? 'Lite Context (0 embed)' : 'Hybrid RAG (BM25 + bge-m3)', $f5Summary, [
                 'mode' => (string) ($context->ragMeta['mode'] ?? 'none'),
                 'original_tokens' => $origTok,
                 'compressed_tokens' => $compTok,
@@ -84,6 +85,7 @@ class UpstreamExecutionStage
                 'selected_chunks' => (int) ($context->ragMeta['selected_chunks'] ?? 0),
                 'selected_qna' => (int) ($context->ragMeta['selected_qna'] ?? 0),
                 'pruned_files' => $context->ragMeta['pruned_files'] ?? null,
+                'neurons' => $f5Neurons,
             ]);
         }
 
@@ -252,6 +254,7 @@ class UpstreamExecutionStage
                 $promptTok = (int) ($usage['prompt_tokens'] ?? 0);
                 $compTok = (int) ($usage['completion_tokens'] ?? 0);
                 $totalTok = (int) ($usage['total_tokens'] ?? ($promptTok + $compTok));
+                $cachedTok = (int) ($usage['prompt_tokens_details']['cached_tokens'] ?? 0);
                 $usedEffort = (string) ($context->upstreamPayload['reasoning_effort'] ?? '');
                 $isRerankerFallback = str_contains((string) ($routing['reason'] ?? ''), 'reranker-fallback-none');
                 $tierTitle = $key->isLuna()
@@ -263,13 +266,15 @@ class UpstreamExecutionStage
                     : ($routing['tier'] === 'system1'
                         ? 'Model nhẹ (20B / Luna fast · Ngoài Scope)'
                         : ($routing['tier'] === 'system2' ? 'Model chính (120B / Luna medium · Trong Scope)' : 'Custom Model'));
-                $context->addTrace('F6', 'Tầng 3', 'Định tuyến & Gọi não AI theo Scope', 'executed', $durationMs, $totalTok, 0.0, "{$key->name} · {$keyModel}", "{$tierTitle} · {$promptTok} in + {$compTok} out = {$totalTok} tok", [
+                $cachedNote = $cachedTok > 0 ? " (cached {$cachedTok})" : '';
+                $context->addTrace('F6', 'Tầng 3', 'Định tuyến & Gọi não AI theo Scope', 'executed', $durationMs, $totalTok, 0.0, "{$key->name} · {$keyModel}", "{$tierTitle} · {$promptTok} in{$cachedNote} + {$compTok} out = {$totalTok} tok", [
                     'tier' => $routing['tier'],
                     'reason' => $routing['reason'],
                     'key_name' => $key->name,
                     'model' => $keyModel,
                     'reasoning_effort' => $usedEffort !== '' ? $usedEffort : null,
                     'prompt_tokens' => $promptTok,
+                    'cached_tokens' => $cachedTok,
                     'completion_tokens' => $compTok,
                     'total_tokens' => $totalTok,
                 ]);
@@ -292,7 +297,7 @@ class UpstreamExecutionStage
 
                 $assistantMsg = is_array($body['choices'][0]['message'] ?? null) ? $body['choices'][0]['message'] : [];
                 $responseText = is_string($assistantMsg['content'] ?? null) ? $assistantMsg['content'] : null;
-                $reasoningText = $this->buildReasoningText($context, $assistantMsg, $hallucinationNote, $routing);
+                $reasoningText = $this->buildReasoningText($context, $assistantMsg, $hallucinationNote, $routing, $keyModel, $usedEffort, $cachedTok);
 
                 $this->logger->record(
                     context: $context,
@@ -719,17 +724,34 @@ class UpstreamExecutionStage
      * @param  array<string, mixed>  $assistantMsg
      * @param  array{tier: string, model: string, reason: ?string}  $routing
      */
-    private function buildReasoningText(GatewayContext $context, array $assistantMsg, ?string $hallucinationNote, array $routing): ?string
-    {
+    private function buildReasoningText(
+        GatewayContext $context,
+        array $assistantMsg,
+        ?string $hallucinationNote,
+        array $routing,
+        string $actualModel = '',
+        string $usedEffort = '',
+        int $cachedTokens = 0,
+    ): ?string {
         $reasoningText = is_string($assistantMsg['reasoning_content'] ?? null)
             ? $assistantMsg['reasoning_content']
             : (is_string($assistantMsg['reasoning'] ?? null) ? $assistantMsg['reasoning'] : null);
 
         $diagNotes = [];
+        $isLunaActual = str_contains(strtolower($actualModel), 'luna');
         if ($routing['tier'] === 'system1') {
-            $diagNotes[] = '[Router: System-1 gpt-oss-20b'.($routing['reason'] ? " · {$routing['reason']}" : '').']';
+            $label = $isLunaActual
+                ? trim($actualModel.($usedEffort !== '' ? " ({$usedEffort})" : ''))
+                : 'System-1 gpt-oss-20b';
+            $diagNotes[] = '[Router: '.$label.($routing['reason'] ? " · {$routing['reason']}" : '').']';
         } elseif ($routing['tier'] === 'system2') {
-            $diagNotes[] = '[Router: System-2 gpt-oss-120b'.($routing['reason'] ? " · {$routing['reason']}" : '').']';
+            $label = $isLunaActual
+                ? trim($actualModel.($usedEffort !== '' ? " ({$usedEffort})" : ''))
+                : 'System-2 gpt-oss-120b';
+            $diagNotes[] = '[Router: '.$label.($routing['reason'] ? " · {$routing['reason']}" : '').']';
+        }
+        if ($cachedTokens > 0) {
+            $diagNotes[] = "[PromptCache: {$cachedTokens} cached input tok (-90%)]";
         }
         if (! empty($context->ragMeta['compressed'])) {
             $fileNote = ! empty($context->ragMeta['pruned_files']) ? " · files {$context->ragMeta['pruned_files']}" : '';

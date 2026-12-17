@@ -22,6 +22,10 @@
             simulator: {
                 title: 'FE Config Simulator',
                 desc: 'Giả lập đầy đủ cấu hình BotConfig của Satek-Client-FE và test trực tiếp trên Pipeline thực tế (không lộ FE).'
+            },
+            rules: {
+                title: 'Quy chuẩn & Lưu trữ (F0 → F8)',
+                desc: 'Minh bạch toàn bộ ngưỡng chống spam, danh sách Guardrail an ninh, định tuyến AI và bản đồ lưu trữ DB/Cache đọc trực tiếp từ code.'
             }
         };
 
@@ -43,11 +47,11 @@
             var kpiStrip = document.getElementById('global-kpi-strip');
             var primaryCta = document.getElementById('page-primary-cta');
             if (kpiStrip) {
-                if (tab === 'simulator') kpiStrip.setAttribute('hidden', '');
+                if (tab === 'simulator' || tab === 'rules') kpiStrip.setAttribute('hidden', '');
                 else kpiStrip.removeAttribute('hidden');
             }
             if (primaryCta) {
-                if (tab === 'simulator') primaryCta.setAttribute('hidden', '');
+                if (tab === 'simulator' || tab === 'rules') primaryCta.setAttribute('hidden', '');
                 else primaryCta.removeAttribute('hidden');
             }
 
@@ -549,4 +553,154 @@
                 if (kpiSub && parts.length > 0) kpiSub.textContent = parts.join(' · ');
                 if (mobilePill) mobilePill.textContent = 'Pool ' + freePct + '%';
             }
+        }
+
+        // === Tab: Quy chuẩn & Lưu trữ — 0ms Live Rule Tester ===
+        (function initRulesTester() {
+            var input = document.getElementById('rules-test-input');
+            var counter = document.getElementById('rules-char-counter');
+            var maxLimit = {{ (int) config('cloudflare.max_user_message_chars', 1500) }};
+
+            function updateCounter() {
+                if (!input || !counter) return;
+                var len = input.value.length;
+                counter.textContent = len.toLocaleString('vi-VN') + ' / ' + maxLimit.toLocaleString('vi-VN') + ' ký tự';
+                counter.style.color = len > maxLimit ? 'var(--err-fg)' : 'var(--grey-500)';
+                counter.style.fontWeight = len > maxLimit ? '700' : '400';
+            }
+
+            if (input) {
+                input.addEventListener('input', updateCounter);
+                input.addEventListener('keydown', function (e) {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                        e.preventDefault();
+                        runRulesTester();
+                    }
+                });
+                updateCounter();
+            }
+
+            window.fillRulesPreset = function (text, hasMedia) {
+                if (!input) return;
+                input.value = text;
+                var mediaCb = document.getElementById('rules-test-media');
+                if (mediaCb) mediaCb.checked = !!hasMedia;
+                updateCounter();
+                runRulesTester();
+            };
+        })();
+
+        function escapeRulesHtml(str) {
+            return String(str == null ? '' : str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        function runRulesTester() {
+            var input = document.getElementById('rules-test-input');
+            var mediaCb = document.getElementById('rules-test-media');
+            var btn = document.getElementById('rules-test-btn');
+            var errBox = document.getElementById('rules-test-error');
+            var resBox = document.getElementById('rules-test-result');
+            if (!input || !btn) return;
+
+            var msg = input.value || '';
+            var hasMedia = !!(mediaCb && mediaCb.checked);
+            if (errBox) { errBox.hidden = true; errBox.textContent = ''; }
+
+            btn.disabled = true;
+            var prevBtnText = btn.textContent;
+            btn.textContent = 'Đang quét 0ms...';
+
+            fetch(@json(route('admin.rules.test')), {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-CSRF-TOKEN': @json(csrf_token())
+                },
+                body: JSON.stringify({ message: msg, has_media: hasMedia })
+            })
+            .then(function (r) {
+                return r.json().then(function (data) { return { ok: r.ok, data: data }; });
+            })
+            .then(function (res) {
+                if (!res.ok || !res.data || !res.data.ok) {
+                    if (errBox) {
+                        errBox.textContent = (res.data && res.data.message) ? res.data.message : 'Không thể kiểm tra câu hỏi này.';
+                        errBox.hidden = false;
+                    }
+                    if (resBox) resBox.hidden = true;
+                    return;
+                }
+
+                var d = res.data;
+                var v = d.verdict || {};
+                var c = d.checks || {};
+
+                var statusClass = 'is-pass';
+                var pillClass = 'pill-cf';
+                if (v.status === 'blocked') { statusClass = 'is-blocked'; pillClass = 'pill-err'; }
+                else if (v.status === 'fast') { statusClass = 'is-fast'; pillClass = 'pill-ok'; }
+                else if (v.status === 'normalize') { statusClass = 'is-normalize'; pillClass = 'pill-warn'; }
+
+                resBox.className = 'rules-verdict-box ' + statusClass;
+                var pillEl = document.getElementById('rules-verdict-pill');
+                if (pillEl) { pillEl.className = 'pill ' + pillClass; pillEl.textContent = v.stage || 'F1-F4'; }
+                var titleEl = document.getElementById('rules-verdict-title');
+                if (titleEl) titleEl.textContent = v.title || '';
+                var reasonEl = document.getElementById('rules-verdict-reason');
+                if (reasonEl) reasonEl.textContent = v.reason || '';
+                var msEl = document.getElementById('rules-verdict-ms');
+                if (msEl) msEl.textContent = (d.elapsed_ms ?? 0) + ' ms · 0 tok · ' + (d.language || 'VI');
+
+                var grid = document.getElementById('rules-check-grid');
+                if (grid) {
+                    var cells = [
+                        {
+                            lbl: 'F1 · Bảo mật Guardrail',
+                            val: c.f1_security ? ('Chặn: ' + c.f1_security.label) : 'Sạch (không dính 6 nhóm hack)'
+                        },
+                        {
+                            lbl: 'F1 · Độ dài & Ảnh thuần',
+                            val: c.f1_length
+                                ? ('Chặn: ' + c.f1_length)
+                                : (c.f1_media_only ? 'Chặn: Ảnh thuần (< 12 ký tự)' : ('Hợp lệ (' + d.chars + ' / ' + d.max_chars + ' ký tự)'))
+                        },
+                        {
+                            lbl: 'F2 · Fast-Path 0ms',
+                            val: c.f2_fast_path ? ('Trúng: ' + c.f2_fast_path.key) : 'Không trúng (tiếp F3/F4)'
+                        },
+                        {
+                            lbl: 'F3 · Cổng chuẩn hóa tiếng Việt',
+                            val: c.f3_typo_trigger ? 'Bật (sẽ gọi Model nhẹ sửa dấu/teencode)' : 'Bỏ qua 0ms (đã chuẩn hoặc bị chặn sớm)'
+                        }
+                    ];
+                    if (c.extracted_name || c.extracted_phone) {
+                        cells.push({
+                            lbl: 'F0 · Trích xuất Lead',
+                            val: [c.extracted_name ? ('Tên: ' + c.extracted_name) : '', c.extracted_phone ? ('SĐT: ' + c.extracted_phone) : ''].filter(Boolean).join(' · ')
+                        });
+                    }
+                    grid.innerHTML = cells.map(function (item) {
+                        return '<div class="rules-check-cell">'
+                            + '<span class="rules-check-cell-lbl">' + escapeRulesHtml(item.lbl) + '</span>'
+                            + '<span class="rules-check-cell-val">' + escapeRulesHtml(item.val) + '</span>'
+                            + '</div>';
+                    }).join('');
+                }
+                resBox.hidden = false;
+            })
+            .catch(function () {
+                if (errBox) {
+                    errBox.textContent = 'Lỗi kết nối khi gọi bộ kiểm thử 0ms.';
+                    errBox.hidden = false;
+                }
+            })
+            .finally(function () {
+                btn.disabled = false;
+                btn.textContent = prevBtnText;
+            });
         }

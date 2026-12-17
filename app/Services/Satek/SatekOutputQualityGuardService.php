@@ -92,6 +92,13 @@ class SatekOutputQualityGuardService
             $instructions[] = 'LỖI HỨA ẢNH ẢO (KÊNH CHAT CHỈ HỖ TRỢ VĂN BẢN): Câu trả lời trước nói đã gửi/đính kèm ảnh bên dưới, NHƯNG kênh chat chỉ hỗ trợ văn bản! Hãy viết lại: xóa mọi câu hứa gửi ảnh, thông báo ngắn gọn là kênh chat không gửi được ảnh, và trả lời đầy đủ tất cả các ý bằng chữ còn lại của khách.';
         }
 
+        // 6. Truncated / Abruptly Cut-Off Reply (finish_reason=length or dangling comma/colon/dash)
+        $finishReason = (string) ($responseBody['choices'][0]['finish_reason'] ?? '');
+        if ($this->isTruncatedReply($reply, $finishReason)) {
+            $defects[] = 'truncated_reply';
+            $instructions[] = 'LỖI CÂU TRẢ LỜI BỊ CẮT CỤT GIỮA CHỪNG: Câu trả lời trước bị ngắt ngang (kết thúc bằng dấu phẩy/hai chấm/gạch ngang hoặc chạm giới hạn token). Hãy viết lại trọn vẹn, súc tích và kết thúc đầy đủ câu có dấu chấm/hỏi hoàn chỉnh.';
+        }
+
         if ($defects === []) {
             return $pass;
         }
@@ -289,5 +296,30 @@ class SatekOutputQualityGuardService
             '/(?:(?:đã|xin)\s+(?:gửi|đính\s+kèm|kèm\s+theo)\s+(?:hình\s+ảnh|ảnh|hình\s+minh\s+họa)(?:\s+(?:bên\s+dưới|ở\s+dưới|sau\s+đây))?|xem\s+(?:hình\s+ảnh|ảnh\s+minh\s+họa)\s+(?:bên\s+dưới|ở\s+dưới)|dưới\s+đây\s+là\s+(?:hình\s+ảnh|ảnh\s+minh\s+họa)|!\[[^\]]*\]\([^\)]+\)|(?:here\s+is|see)\s+the\s+image\s+below|i\s+have\s+(?:attached|sent)\s+(?:the\s+|an?\s+)?image)/ui',
             $reply
         ) === 1;
+    }
+
+    /**
+     * Detect abruptly cut-off / truncated model outputs (`finish_reason === 'length'` or dangling trailing punctuation).
+     */
+    private function isTruncatedReply(string $reply, string $finishReason): bool
+    {
+        if (strtolower(trim($finishReason)) === 'length') {
+            return true;
+        }
+
+        $trimmed = rtrim($reply);
+        if ($trimmed === '') {
+            return false;
+        }
+
+        if (preg_match('/[,;:\-–—]\s*$/u', $trimmed) === 1) {
+            return true;
+        }
+
+        if (substr_count($trimmed, '**') % 2 === 1 && mb_strlen($trimmed, 'UTF-8') < 180) {
+            return true;
+        }
+
+        return false;
     }
 }

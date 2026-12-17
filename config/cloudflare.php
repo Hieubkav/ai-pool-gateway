@@ -208,6 +208,8 @@ return [
 
     'rag_reranker_candidates' => (int) env('CF_AI_RAG_RERANKER_CANDIDATES', 10),
 
+    'rag_skip_dense_on_exact_sku' => filter_var(env('CF_AI_RAG_SKIP_DENSE_ON_EXACT_SKU', true), FILTER_VALIDATE_BOOL),
+
     // Semantic FAQ Cache Promotion (Gray-zone token similarity 0.45..minSimilarity)
     'faq_cache_reranker_enabled' => filter_var(env('CF_AI_FAQ_CACHE_RERANKER_ENABLED', true), FILTER_VALIDATE_BOOL),
 
@@ -218,6 +220,8 @@ return [
     'output_quality_guard_enabled' => filter_var(env('CF_AI_OUTPUT_QUALITY_GUARD_ENABLED', true), FILTER_VALIDATE_BOOL),
 
     'query_normalizer_enabled' => filter_var(env('CF_AI_QUERY_NORMALIZER_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'query_normalizer_timeout' => (int) env('CF_AI_QUERY_NORMALIZER_TIMEOUT', 5),
 
     'hallucination_auto_repair' => filter_var(env('CF_AI_HALLUCINATION_AUTO_REPAIR', true), FILTER_VALIDATE_BOOL),
 

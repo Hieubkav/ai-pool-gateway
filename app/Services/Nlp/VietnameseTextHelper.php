@@ -565,6 +565,13 @@ class VietnameseTextHelper
             ['web', 'website', 'app', 'shop', 'ad', 'admin', 'bot', 'zalo', 'email', 'mail', 'facebook', 'hotline', 'online', 'sale', 'link', 'sdt']
         ));
 
+        // Catch high-frequency unambiguous Vietnamese chat shorthand inside mixed-diacritic sentences
+        // (zero large dictionary: just triggers full-sentence LLM normalization in F3)
+        if (preg_match('/(?<![\p{L}\p{N}])(?:ko|nhiu|bnh|mún|zậy|rùi|hok|đc|bgia|ntn)(?![\p{L}\p{N}])/ui', $cleanForScan) === 1
+            || preg_match('/\b(?:có|được|giảm|hỗ\s+trợ|bán|làm|nhận|tặng|xuất|gửi)\s+k(?:\s+(?:ạ|nhỉ|nha|nhé|shop|ad))?\s*[?!.]*$/ui', $cleanForScan) === 1) {
+            return true;
+        }
+
         if (! preg_match_all('/(?<![\/@.\-_])\b([\p{L}]{2,12})\b(?![\/@.\-_])/u', $cleanForScan, $matches)) {
             return false;
         }

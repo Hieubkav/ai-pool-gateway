@@ -41,6 +41,7 @@
             <button type="button" class="mobile-tab" role="tab" data-tab-btn="widgets" aria-selected="{{ $currentTab === 'widgets' ? 'true' : 'false' }}">CDN Widgets ({{ $widgets->count() }})</button>
             <button type="button" class="mobile-tab" role="tab" data-tab-btn="tokens" aria-selected="{{ $currentTab === 'tokens' ? 'true' : 'false' }}">API Tokens ({{ $apiTokens->count() }})</button>
             <button type="button" class="mobile-tab" role="tab" data-tab-btn="simulator" aria-selected="{{ $currentTab === 'simulator' ? 'true' : 'false' }}">FE Simulator</button>
+            <button type="button" class="mobile-tab" role="tab" data-tab-btn="rules" aria-selected="{{ $currentTab === 'rules' ? 'true' : 'false' }}">Quy chuẩn &amp; Lưu trữ</button>
         </nav>
     </header>
 
@@ -98,6 +99,14 @@
                         <span>FE Simulator</span>
                     </span>
                     <span class="nav-count num">{{ $simulatorProfiles->count() }}</span>
+                </button>
+
+                <button type="button" class="nav-item" role="tab" data-tab-btn="rules" aria-selected="{{ $currentTab === 'rules' ? 'true' : 'false' }}">
+                    <span class="nav-item-left">
+                        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                        <span>Quy chuẩn &amp; Lưu trữ</span>
+                    </span>
+                    <span class="nav-count num">F0–F8</span>
                 </button>
             </nav>
 
@@ -226,7 +235,7 @@
                         <h1 id="page-title">AI Pool Gateway</h1>
                         <p id="page-desc">Theo dõi hạn mức Cloudflare, Groq &amp; Luna từ <code class="inline-code">.env</code>, cấp mã nhúng CDN và kiểm tra nhật ký.</p>
                     </div>
-                    <button type="button" id="page-primary-cta" class="btn btn-primary btn-md" onclick="openCreateModal()" @if ($currentTab === 'simulator') hidden @endif>
+                    <button type="button" id="page-primary-cta" class="btn btn-primary btn-md" onclick="openCreateModal()" @if (in_array($currentTab, ['simulator', 'rules'], true)) hidden @endif>
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
                         Tạo Key CDN
                     </button>
@@ -253,7 +262,7 @@
                 @endif
 
                 {{-- 4 Balanced KPI Cards (ẩn trên FE Simulator để ưu tiên tối đa không gian workbench) --}}
-                <section class="kpi-grid" id="global-kpi-strip" aria-label="Thống kê nhanh" @if ($currentTab === 'simulator') hidden @endif>
+                <section class="kpi-grid" id="global-kpi-strip" aria-label="Thống kê nhanh" @if (in_array($currentTab, ['simulator', 'rules'], true)) hidden @endif>
                     <button type="button" class="kpi-card is-clickable" onclick="switchTab('pool')">
                         <span class="kpi-label">Keys đang hoạt động</span>
                         <span class="kpi-value num">{{ $activePool }} <span class="kpi-unit">/ {{ $totalPool }}</span></span>
@@ -328,6 +337,10 @@
 
                 <div data-tab-panel="simulator" @if ($currentTab !== 'simulator') hidden @endif>
                     @include('admin.partials.simulator')
+                </div>
+
+                <div data-tab-panel="rules" @if ($currentTab !== 'rules') hidden @endif>
+                    @include('admin.partials.rules')
                 </div>
             </div>
         </main>

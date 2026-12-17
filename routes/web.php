@@ -3,6 +3,7 @@
 use App\Http\Controllers\Admin\AuthController;
 use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Admin\PoolAdminController;
+use App\Http\Controllers\Admin\RulesAdminController;
 use App\Http\Controllers\Admin\SimulatorAdminController;
 use App\Http\Controllers\Admin\TokenAdminController;
 use App\Http\Controllers\Admin\WidgetAdminController;
@@ -67,5 +68,6 @@ Route::prefix('admin')->name('admin.')->group(function () {
         Route::get('/simulator/profiles/{profile}/export/kb', [SimulatorAdminController::class, 'exportKbZip'])->name('simulator.profiles.export.kb');
         Route::get('/simulator/profiles/{profile}/export/bundle', [SimulatorAdminController::class, 'exportBundleJson'])->name('simulator.profiles.export.bundle');
         Route::post('/simulator/chat', [SimulatorAdminController::class, 'chat'])->name('simulator.chat');
+        Route::post('/rules/test', [RulesAdminController::class, 'test'])->name('rules.test');
     });
 });

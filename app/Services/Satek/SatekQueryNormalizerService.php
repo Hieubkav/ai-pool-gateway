@@ -157,14 +157,18 @@ class SatekQueryNormalizerService
             ];
         }
 
+        $normTimeout = max(2, (int) config('cloudflare.query_normalizer_timeout', 5));
+
         try {
-            $res = $this->client->chatCompletions($key, $normPayload);
+            $res = $this->client->chatCompletions($key, $normPayload, $normTimeout);
             if (! $res->successful()) {
                 return [
                     'suspected_typo' => true,
                     'repaired' => false,
                     'normalized' => $raw,
                     'key_name' => $key->name,
+                    'model' => $targetModel,
+                    'is_luna' => $key->isLuna(),
                     'from_cache' => false,
                 ];
             }
@@ -187,6 +191,8 @@ class SatekQueryNormalizerService
                     'repaired' => false,
                     'normalized' => $raw,
                     'key_name' => $key->name,
+                    'model' => $keyModel,
+                    'is_luna' => $key->isLuna(),
                     'from_cache' => false,
                     'tokens' => $usedTokens,
                     'duration_ms' => $elapsedMs,
@@ -206,6 +212,8 @@ class SatekQueryNormalizerService
                 'repaired' => $repaired,
                 'normalized' => $candidateText,
                 'key_name' => $key->name,
+                'model' => $keyModel,
+                'is_luna' => $key->isLuna(),
                 'from_cache' => false,
                 'tokens' => $usedTokens,
                 'duration_ms' => $elapsedMs,
@@ -216,6 +224,8 @@ class SatekQueryNormalizerService
                 'repaired' => false,
                 'normalized' => $raw,
                 'key_name' => $key->name,
+                'model' => $targetModel,
+                'is_luna' => $key->isLuna(),
                 'from_cache' => false,
             ];
         }

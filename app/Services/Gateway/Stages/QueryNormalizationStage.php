@@ -186,10 +186,17 @@ class QueryNormalizationStage
             ];
         }
 
-        $context->addTrace('F3', 'Tầng 1', 'Chuẩn hóa tiếng Việt chọn lọc (20B / Luna fast)', 'executed', max(1, GatewayContext::elapsedMs($startedAt)), $normTokens, 0.0, ! empty($result['from_cache']) ? 'cache:norm (10p)' : "Model nhẹ 20B ({$normKey})", "Đã sửa: \"{$rawOriginal}\" → \"{$normalized}\"", [
+        $normEngine = ! empty($result['from_cache'])
+            ? 'cache:norm (10p)'
+            : (! empty($result['is_luna'])
+                ? "GPT-6 Luna (none · {$normKey})"
+                : "Model nhẹ 20B ({$normKey})");
+
+        $context->addTrace('F3', 'Tầng 1', 'Chuẩn hóa tiếng Việt chọn lọc (20B / Luna fast)', 'executed', max(1, GatewayContext::elapsedMs($startedAt)), $normTokens, 0.0, $normEngine, "Đã sửa: \"{$rawOriginal}\" → \"{$normalized}\"", [
             'raw' => $rawOriginal,
             'normalized' => $normalized,
             'from_cache' => ! empty($result['from_cache']),
+            'model' => (string) ($result['model'] ?? ''),
         ]);
 
         return null;

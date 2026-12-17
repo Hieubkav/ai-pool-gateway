@@ -23,6 +23,7 @@ class ChatboxFormattingProcessor implements ReplyPostProcessorInterface
         }
 
         $candidate = $this->unescapeLiteralNewlines($candidate);
+        $candidate = $this->stripLeakedInternalXmlTags($candidate);
         $candidate = $this->stripRoboticMetaParentheticals($candidate);
         $candidate = $this->normalizeUnicodeSpacesAndNumbers($candidate, $ctx);
         $candidate = $this->splitPackedInlineBullets($candidate);
@@ -52,6 +53,23 @@ class ChatboxFormattingProcessor implements ReplyPostProcessorInterface
         return ($ctx['language'] ?? 'vi') === 'en'
             ? 'Our chat channel supports text messages only and cannot display images directly. Please let me know if you need the details described in text.'
             : 'Hiện kênh chat chỉ hỗ trợ nội dung văn bản nên không hiển thị được hình ảnh trực tiếp. Vui lòng cho biết nếu cần mô tả thêm chi tiết bằng chữ.';
+    }
+
+    /**
+     * Strip accidental internal prompt XML tags (`<knowledge_base>`, `<catalog_index>`, `<qna_list>`, `<file>`)
+     * if a lightweight model ever echoes them in customer-facing text.
+     */
+    private function stripLeakedInternalXmlTags(string $text): string
+    {
+        if (! str_contains($text, '<')) {
+            return $text;
+        }
+
+        return (string) preg_replace(
+            '/<\/?\s*(?:knowledge_base|qna_list|catalog_index|file)\b[^>]*>/i',
+            '',
+            $text
+        );
     }
 
     /**
