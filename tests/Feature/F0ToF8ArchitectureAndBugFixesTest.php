@@ -1157,4 +1157,148 @@ SYS;
             ->assertSee('id="sq-cf-pct"', false)
             ->assertSee('LUNA1');
     }
+
+    public function test_cf_reranker_marks_exhausted_and_rate_limited_rotates_cf_keys_and_falls_back_to_luna_none_when_all_cf_die(): void
+    {
+        Sanctum::actingAs(User::factory()->create(), ['*']);
+
+        config([
+            'cloudflare.env_keys' => [
+                ['provider' => 'cloudflare', 'name' => 'CF1', 'account_id' => '11111111111111111111111111111111', 'api_token' => 'cf_tok_1'],
+                ['provider' => 'cloudflare', 'name' => 'CF2', 'account_id' => '22222222222222222222222222222222', 'api_token' => 'cf_tok_2'],
+                ['provider' => 'cloudflare', 'name' => 'CF3', 'account_id' => '33333333333333333333333333333333', 'api_token' => 'cf_tok_3'],
+                ['provider' => 'luna', 'name' => 'LUNA1', 'account_id' => 'luna', 'api_token' => 'sk-proj-luna-failover-test'],
+            ],
+            'cloudflare.pool_strategy' => 'prod',
+            'cloudflare.luna_base_url' => 'https://api.openai.com/v1',
+            'cloudflare.luna_default_model' => 'gpt-6-luna',
+            'cloudflare.luna_main_reasoning_effort' => 'low',
+            'cloudflare.luna_fast_reasoning_effort' => 'none',
+            'cloudflare.scope_routing_enabled' => true,
+            'cloudflare.faq_cache_enabled' => false,
+        ]);
+
+        $cf3Alive = true;
+        $lunaEfforts = [];
+        $cfHitAccounts = [];
+
+        Http::fake(function (Request $request) use (&$cf3Alive, &$lunaEfforts, &$cfHitAccounts) {
+            $url = $request->url();
+            $data = $request->data();
+
+            if (str_contains($url, '/ai/run/@cf/baai/bge-reranker-base')) {
+                if (str_contains($url, '/11111111111111111111111111111111/')) {
+                    $cfHitAccounts[] = 'CF1';
+
+                    return Http::response([
+                        'success' => false,
+                        'errors' => [['code' => 4006, 'message' => 'Daily free allocation of 10,000 neurons exceeded']],
+                    ], 429);
+                }
+
+                if (str_contains($url, '/22222222222222222222222222222222/')) {
+                    $cfHitAccounts[] = 'CF2';
+
+                    return Http::response([
+                        'success' => false,
+                        'errors' => [['code' => 429, 'message' => 'Too many requests rate limit']],
+                    ], 429, ['Retry-After' => '30']);
+                }
+
+                if (str_contains($url, '/33333333333333333333333333333333/')) {
+                    $cfHitAccounts[] = 'CF3';
+                    if (! $cf3Alive) {
+                        return Http::response([
+                            'success' => false,
+                            'errors' => [['code' => 4006, 'message' => 'Daily free allocation exceeded']],
+                        ], 429);
+                    }
+
+                    return Http::response([
+                        'success' => true,
+                        'result' => ['response' => [['id' => 0, 'score' => 0.91]]],
+                    ], 200);
+                }
+            }
+
+            if (str_contains($url, '/ai/run/@cf/baai/bge-m3')) {
+                return Http::response([
+                    'success' => false,
+                    'errors' => [['code' => 4006, 'message' => 'Daily free allocation exceeded']],
+                ], 429);
+            }
+
+            if (str_contains($url, 'api.openai.com/v1/chat/completions')) {
+                $effort = (string) ($data['reasoning_effort'] ?? '');
+                $lunaEfforts[] = $effort;
+
+                return Http::response([
+                    'id' => 'chatcmpl-luna-fb',
+                    'object' => 'chat.completion',
+                    'created' => time(),
+                    'model' => 'gpt-6-luna',
+                    'choices' => [[
+                        'index' => 0,
+                        'message' => [
+                            'role' => 'assistant',
+                            'content' => json_encode([
+                                'name' => null,
+                                'phone' => null,
+                                'summary' => 'Tư vấn khách.',
+                                'reply' => 'Dạ niềng răng mắc cài sứ giá 28.000.000đ trọn gói tại Nha khoa Tâm An ạ.',
+                            ], JSON_UNESCAPED_UNICODE),
+                        ],
+                        'finish_reason' => 'stop',
+                    ]],
+                    'usage' => ['prompt_tokens' => 420, 'completion_tokens' => 40, 'total_tokens' => 460],
+                ], 200);
+            }
+
+            $this->fail('Unexpected HTTP call: '.$url);
+        });
+
+        // 1. CF1 (4006 exhausted) -> CF2 (429 rate_limited) -> rotates cleanly to CF3 (200 OK) -> F6a uses Luna low!
+        $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildDentalPrompt()],
+                ['role' => 'user', 'content' => 'Giá niềng răng mắc cài sứ bao nhiêu?'],
+            ],
+        ])->assertOk()->assertHeader('X-CF-Pool-Key', 'LUNA1');
+
+        $pool = app(\App\Services\Cloudflare\CfKeyPoolService::class);
+        $keysByName = $pool->allKeys()->keyBy('name');
+        $this->assertSame(['CF1', 'CF2', 'CF3'], $cfHitAccounts, 'Reranker must fail over CF1 -> CF2 -> CF3 automatically.');
+        $this->assertSame('exhausted', $pool->statusOf($keysByName['CF1']), 'CF1 4006 must be marked exhausted.');
+        $this->assertSame('cooldown', $pool->statusOf($keysByName['CF2']), 'CF2 429 must be marked rate-limited cooldown.');
+        $this->assertSame('active', $pool->statusOf($keysByName['CF3']));
+        $this->assertSame('low', $lunaEfforts[0], 'When CF3 succeeds In-Scope, Luna stays at low.');
+
+        // 2. Now CF3 also exhausts (ALL CF keys dead!) -> In-Scope & Out-of-Scope MUST fall back to gpt-6-luna `none` (NEVER `low`)!
+        $cf3Alive = false;
+
+        $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildDentalPrompt()],
+                ['role' => 'user', 'content' => 'Cho em hỏi bảng giá bọc răng sứ ạ?'],
+            ],
+        ])->assertOk()->assertHeader('X-CF-Pool-Key', 'LUNA1');
+
+        $this->assertSame('exhausted', $pool->statusOf($keysByName['CF3']), 'CF3 4006 must also be marked exhausted.');
+        $this->assertSame('none', $lunaEfforts[1], 'When ALL CF Reranker keys are exhausted, In-Scope fallback MUST use gpt-6-luna none (never low).');
+
+        $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'response_format' => $this->satekFormat(),
+            'messages' => [
+                ['role' => 'system', 'content' => $this->buildDentalPrompt()],
+                ['role' => 'user', 'content' => 'Con voi nặng mấy ký?'],
+            ],
+        ])->assertOk()->assertHeader('X-CF-Pool-Key', 'LUNA1');
+
+        $this->assertSame('none', $lunaEfforts[2], 'When ALL CF Reranker keys are exhausted, Out-of-Scope fallback MUST use gpt-6-luna none.');
+    }
 }

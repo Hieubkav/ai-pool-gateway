@@ -37,7 +37,7 @@ class FastRouterStage
             $qnaCount = count(is_array($hints['qna_scores'] ?? null) ? $hints['qna_scores'] : []);
             $summary = $scopeDetermined
                 ? sprintf('Trượt Q&A/Cache · Điểm Scope=%.3f (%d file · %d Q&A) → chuyển F5/F6', $scopeScore, $fileCount, $qnaCount)
-                : 'Reranker fail-open / bỏ qua → chuyển thẳng F5/F6 (Model chính)';
+                : 'Reranker hết quota / fail-open → chuyển F5/F6 (BM25 + Fallback Luna none)';
 
             $context->addTrace('F4', 'Tầng 2', '1-Call Batch Reranker (Q&A · Semantic Cache · File)', $scopeDetermined ? 'executed' : 'skipped', $durationMs, 0, $neurons, $rerankerEngine, $summary, [
                 'max_scope_score' => round($scopeScore, 4),

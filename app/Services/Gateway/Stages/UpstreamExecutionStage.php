@@ -50,7 +50,7 @@ class UpstreamExecutionStage
 
         // F6 Decision FIRST so Out-of-Scope turns build Lite Context (F5b) and skip bge-m3 & heavy KB chunks!
         $routing = $this->resolveAdaptiveTier($context);
-        $isOutOfScope = ($routing['reason'] ?? null) === 'out-of-scope';
+        $isOutOfScope = str_starts_with((string) ($routing['reason'] ?? ''), 'out-of-scope');
         if ($isOutOfScope) {
             $context->satekCtx['is_out_of_scope'] = true;
         }
@@ -122,9 +122,11 @@ class UpstreamExecutionStage
             if ($isProdLuna) {
                 $lunaFastEffort = (string) config('cloudflare.luna_fast_reasoning_effort', 'none');
                 $lunaMainEffort = (string) config('cloudflare.luna_main_reasoning_effort', 'low');
-                $context->upstreamPayload['reasoning_effort'] = $routing['tier'] === 'system1'
-                    ? $lunaFastEffort
-                    : $lunaMainEffort;
+                $forcedEffort = is_string($routing['force_effort'] ?? null) && $routing['force_effort'] !== ''
+                    ? $routing['force_effort']
+                    : null;
+                $context->upstreamPayload['reasoning_effort'] = $forcedEffort
+                    ?? ($routing['tier'] === 'system1' ? $lunaFastEffort : $lunaMainEffort);
             } elseif ($routing['tier'] === 'system1') {
                 // Model nhẹ (System-1 / 20B) always runs at low reasoning effort
                 $context->upstreamPayload['reasoning_effort'] = 'low';
@@ -251,10 +253,13 @@ class UpstreamExecutionStage
                 $compTok = (int) ($usage['completion_tokens'] ?? 0);
                 $totalTok = (int) ($usage['total_tokens'] ?? ($promptTok + $compTok));
                 $usedEffort = (string) ($context->upstreamPayload['reasoning_effort'] ?? '');
+                $isRerankerFallback = str_contains((string) ($routing['reason'] ?? ''), 'reranker-fallback-none');
                 $tierTitle = $key->isLuna()
-                    ? ($routing['tier'] === 'system1'
-                        ? "GPT-6 Luna ({$usedEffort} · Ngoài Scope)"
-                        : "GPT-6 Luna ({$usedEffort} · Trong Scope)")
+                    ? ($isRerankerFallback
+                        ? "GPT-6 Luna ({$usedEffort} · Reranker Fallback)"
+                        : ($routing['tier'] === 'system1'
+                            ? "GPT-6 Luna ({$usedEffort} · Ngoài Scope)"
+                            : "GPT-6 Luna ({$usedEffort} · Trong Scope)"))
                     : ($routing['tier'] === 'system1'
                         ? 'Model nhẹ (20B / Luna fast · Ngoài Scope)'
                         : ($routing['tier'] === 'system2' ? 'Model chính (120B / Luna medium · Trong Scope)' : 'Custom Model'));
@@ -389,29 +394,54 @@ class UpstreamExecutionStage
 
         $system2Model = (string) config('cloudflare.default_model', '@cf/openai/gpt-oss-120b');
         $system1Model = (string) config('cloudflare.system1_model', '@cf/openai/gpt-oss-20b');
+        $isProdLuna = $this->pool->isProdLunaMode();
+        $scopeDetermined = ! empty($context->gatekeeperHints['scope_determined']);
+        $rerankerUnavailableInProd = $isProdLuna && ! $scopeDetermined;
+        $fallbackEffort = $rerankerUnavailableInProd
+            ? (string) config('cloudflare.luna_fast_reasoning_effort', 'none')
+            : null;
 
         $latest = trim((string) ($context->satekCtx['normalized_user_message'] ?? $context->satekCtx['latest_user_message'] ?? ''));
         if (! empty($context->satekCtx['is_prompt_injection'])) {
-            return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'security'];
+            return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'security', ...($fallbackEffort !== null ? ['force_effort' => $fallbackEffort] : [])];
         }
 
         if (! empty($context->satekCtx['suspected_typo']) && empty($context->satekCtx['typo_repaired'])) {
-            return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'typo-ambiguous'];
+            return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'typo-ambiguous', ...($fallbackEffort !== null ? ['force_effort' => $fallbackEffort] : [])];
         }
 
         if ($latest !== '' && $this->isMemoryRecallQuery($latest)) {
-            return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'memory-recall'];
+            return ['tier' => 'system2', 'model' => $system2Model, 'reason' => 'memory-recall', ...($fallbackEffort !== null ? ['force_effort' => $fallbackEffort] : [])];
         }
 
         // Scope-Based Routing (F6): 3-Signal Safe Out-of-Scope Gate:
-        // Only downgrade to Out-of-Scope Lite (20B) when Reranker score < 0.35 AND zero KB vocabulary overlap
+        // Only downgrade to Out-of-Scope Lite (20B / Luna none) when Reranker score < 0.35 AND zero KB vocabulary overlap
         // AND zero universal business/catalog inquiry cues (protects broad "shop bán gì?" & UUID-filename KBs!).
+        // In Prod Luna mode, if ALL CF Reranker keys are exhausted (! $scopeDetermined), NEVER burn `low` reasoning tokens:
+        // fall back directly to `gpt-6-luna` at `none` (keeping Full BM25 RAG if KB/business cues match, or Lite Context otherwise).
         if (config('cloudflare.scope_routing_enabled', true)) {
-            $scopeDetermined = ! empty($context->gatekeeperHints['scope_determined']);
             $maxScopeScore = (float) ($context->gatekeeperHints['max_scope_score'] ?? 0.0);
             $hasKbOverlap = ! empty($context->gatekeeperHints['has_kb_overlap']);
             $hasBusinessCue = ! empty($context->gatekeeperHints['has_business_cue']);
             $minScopeScore = max(0.05, min(0.95, (float) config('cloudflare.scope_routing_min_score', 0.35)));
+
+            if ($rerankerUnavailableInProd) {
+                if (! $hasKbOverlap && ! $hasBusinessCue) {
+                    return [
+                        'tier' => 'system1',
+                        'model' => $system1Model,
+                        'reason' => 'out-of-scope:reranker-fallback-none',
+                        'force_effort' => $fallbackEffort,
+                    ];
+                }
+
+                return [
+                    'tier' => 'system2',
+                    'model' => $system2Model,
+                    'reason' => 'in-scope:reranker-fallback-none',
+                    'force_effort' => $fallbackEffort,
+                ];
+            }
 
             if ($scopeDetermined && $maxScopeScore < $minScopeScore && ! $hasKbOverlap && ! $hasBusinessCue) {
                 return ['tier' => 'system1', 'model' => $system1Model, 'reason' => 'out-of-scope'];

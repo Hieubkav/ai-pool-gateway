@@ -84,20 +84,38 @@ class CloudflareRerankerService
             // Ignore cache read failures and proceed live
         }
 
-        $key = $this->pickCloudflareKey();
-        if ($key === null || trim($key->accountId) === '' || trim($key->apiToken) === '') {
+        $candidates = $this->pickCloudflareKeys(3);
+        if ($candidates === []) {
             return $empty;
         }
 
         $baseUrl = rtrim((string) config('cloudflare.base_url', 'https://api.cloudflare.com/client/v4'), '/');
-        $url = "{$baseUrl}/accounts/{$key->accountId}/ai/run/{$model}";
         $timeout = max((int) config('cloudflare.reranker_timeout', 2), 1);
+        $scored = [];
+        $usedKey = null;
 
-        $scored = count($cleanContexts) <= self::MAX_BATCH_CONTEXTS
-            ? $this->requestSingleBatch($url, $key->apiToken, $timeout, $cleanQuery, $cleanContexts, $effectiveTopK)
-            : $this->requestParallelBatches($url, $key->apiToken, $timeout, $cleanQuery, $cleanContexts);
+        foreach ($candidates as $key) {
+            if (trim($key->accountId) === '' || trim($key->apiToken) === '') {
+                continue;
+            }
 
-        if ($scored === []) {
+            $url = "{$baseUrl}/accounts/{$key->accountId}/ai/run/{$model}";
+            $attempt = count($cleanContexts) <= self::MAX_BATCH_CONTEXTS
+                ? $this->requestSingleBatch($key, $url, $timeout, $cleanQuery, $cleanContexts, $effectiveTopK)
+                : $this->requestParallelBatches($key, $url, $timeout, $cleanQuery, $cleanContexts);
+
+            if ($attempt['results'] !== []) {
+                $scored = $attempt['results'];
+                $usedKey = $key;
+                break;
+            }
+
+            if (! $attempt['retryable']) {
+                break;
+            }
+        }
+
+        if ($scored === [] || ! $usedKey instanceof PoolKey) {
             return $empty;
         }
 
@@ -114,7 +132,7 @@ class CloudflareRerankerService
         $neurons = $this->estimateNeurons($cleanQuery, $cleanContexts);
         if ($neurons > 0.0) {
             try {
-                $this->pool->recordNeuronsUsed($key, $neurons);
+                $this->pool->recordNeuronsUsed($usedKey, $neurons);
             } catch (Throwable) {
                 // Non-fatal telemetry failure
             }
@@ -123,7 +141,7 @@ class CloudflareRerankerService
         try {
             Cache::put($cacheKey, [
                 'results' => $scored,
-                'key_name' => $key->name,
+                'key_name' => $usedKey->name,
             ], self::CACHE_TTL_SECONDS);
         } catch (Throwable) {
             // Ignore cache write failures
@@ -132,17 +150,17 @@ class CloudflareRerankerService
         return [
             'results' => $scored,
             'neurons' => $neurons,
-            'key_name' => $key->name,
+            'key_name' => $usedKey->name,
         ];
     }
 
     /**
      * @param  list<string>  $contexts
-     * @return list<array{id: int, score: float}>
+     * @return array{results: list<array{id: int, score: float}>, retryable: bool}
      */
     private function requestSingleBatch(
+        PoolKey $key,
         string $url,
-        string $apiToken,
         int $timeout,
         string $query,
         array $contexts,
@@ -157,15 +175,25 @@ class CloudflareRerankerService
         }
 
         try {
-            $response = Http::withToken($apiToken)
+            $response = Http::withToken($key->apiToken)
                 ->acceptJson()
                 ->asJson()
                 ->timeout($timeout)
                 ->post($url, $payload);
 
-            return $this->parseRerankerResponse($response, count($contexts), 0);
+            if (! $response->successful()) {
+                return [
+                    'results' => [],
+                    'retryable' => $this->handleHttpFailure($key, $response),
+                ];
+            }
+
+            return [
+                'results' => $this->parseRerankerResponse($response, count($contexts), 0),
+                'retryable' => false,
+            ];
         } catch (Throwable) {
-            return [];
+            return ['results' => [], 'retryable' => true];
         }
     }
 
@@ -173,11 +201,11 @@ class CloudflareRerankerService
      * Split oversized context lists (> 48) into parallel HTTP pool requests.
      *
      * @param  list<string>  $contexts
-     * @return list<array{id: int, score: float}>
+     * @return array{results: list<array{id: int, score: float}>, retryable: bool}
      */
     private function requestParallelBatches(
+        PoolKey $key,
         string $url,
-        string $apiToken,
         int $timeout,
         string $query,
         array $contexts,
@@ -185,11 +213,11 @@ class CloudflareRerankerService
         $chunks = array_chunk($contexts, self::MAX_BATCH_CONTEXTS);
 
         try {
-            $responses = Http::pool(function (Pool $pool) use ($chunks, $url, $apiToken, $timeout, $query): array {
+            $responses = Http::pool(function (Pool $pool) use ($chunks, $url, $key, $timeout, $query): array {
                 $requests = [];
                 foreach ($chunks as $batchIdx => $batchContexts) {
                     $requests[] = $pool->as((string) $batchIdx)
-                        ->withToken($apiToken)
+                        ->withToken($key->apiToken)
                         ->acceptJson()
                         ->asJson()
                         ->timeout($timeout)
@@ -203,9 +231,17 @@ class CloudflareRerankerService
             });
 
             $merged = [];
+            $shouldRetry = false;
             foreach ($chunks as $batchIdx => $batchContexts) {
                 $resp = $responses[(string) $batchIdx] ?? null;
                 if (! $resp instanceof Response) {
+                    $shouldRetry = true;
+                    continue;
+                }
+                if (! $resp->successful()) {
+                    if ($this->handleHttpFailure($key, $resp)) {
+                        $shouldRetry = true;
+                    }
                     continue;
                 }
                 $offset = $batchIdx * self::MAX_BATCH_CONTEXTS;
@@ -214,10 +250,60 @@ class CloudflareRerankerService
                 }
             }
 
-            return $merged;
+            if ($merged === [] && $shouldRetry) {
+                return ['results' => [], 'retryable' => true];
+            }
+
+            return ['results' => $merged, 'retryable' => false];
         } catch (Throwable) {
-            return [];
+            return ['results' => [], 'retryable' => true];
         }
+    }
+
+    /**
+     * Classify Cloudflare HTTP failures so exhausted/rate-limited keys are marked in the pool
+     * and the reranker immediately fails over to the next healthy Cloudflare key.
+     */
+    private function handleHttpFailure(PoolKey $key, Response $response): bool
+    {
+        $status = $response->status();
+        $rawBody = strtolower((string) $response->body());
+        $json = $response->json();
+        $firstErr = is_array($json['errors'][0] ?? null) ? $json['errors'][0] : [];
+        $errCode = (string) ($firstErr['code'] ?? $status);
+        $errMsg = (string) ($firstErr['message'] ?? ('CF Reranker HTTP '.$status));
+        $haystack = strtolower($errCode.' '.$errMsg.' '.$rawBody);
+
+        if ($errCode === '4006'
+            || str_contains($haystack, 'daily free allocation')
+            || str_contains($haystack, 'free tier')
+            || str_contains($haystack, 'exceeded your daily')) {
+            $this->pool->markExhausted($key, '4006', $errMsg);
+
+            return true;
+        }
+
+        if ($status === 429 || str_contains($haystack, 'rate limit') || str_contains($haystack, 'too many requests')) {
+            $retryHeader = $response->header('Retry-After');
+            $retrySec = is_numeric($retryHeader) ? max(5, (int) $retryHeader) : null;
+            $this->pool->markRateLimited($key, $errMsg, $retrySec);
+
+            return true;
+        }
+
+        if ($status === 401 || $status === 403) {
+            $this->pool->markUnauthorized($key, $errCode, $errMsg);
+
+            return true;
+        }
+
+        if ($status >= 500 || $status === 408) {
+            $this->pool->markTransientFailure($key, $errCode, $errMsg);
+
+            return true;
+        }
+
+        return false;
     }
 
     /**
@@ -265,22 +351,20 @@ class CloudflareRerankerService
         return $parsed;
     }
 
-    private function pickCloudflareKey(): ?PoolKey
+    /**
+     * @return list<PoolKey>
+     */
+    private function pickCloudflareKeys(int $limit = 3): array
     {
         try {
-            $cfKeys = $this->pool->allKeys()
+            return $this->pool->allKeys()
                 ->filter(fn (PoolKey $key): bool => $key->isCloudflare() && $this->pool->isAvailable($key))
-                ->values();
-
-            if ($cfKeys->isEmpty()) {
-                return null;
-            }
-
-            $best = $cfKeys->sortBy(fn (PoolKey $key): float => $this->pool->usageOf($key)['percent'])->first();
-
-            return $best instanceof PoolKey ? $best : null;
+                ->sortBy(fn (PoolKey $key): float => $this->pool->usageOf($key)['percent'])
+                ->take(max(1, $limit))
+                ->values()
+                ->all();
         } catch (Throwable) {
-            return null;
+            return [];
         }
     }
 
