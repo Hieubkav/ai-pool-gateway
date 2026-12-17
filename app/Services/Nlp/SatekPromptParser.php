@@ -91,7 +91,8 @@ class SatekPromptParser
         $fallbackRaw = $this->extractSection($systemPrompt, 'HÀNH VI KHI KHÔNG TÌM THẤY DỮ LIỆU');
         $fallbackMode = $this->detectFallbackMode($fallbackRaw);
 
-        $instructions = $this->matchBulletValue($systemPrompt, 'Hướng dẫn cụ thể');
+        $instructions = $this->matchBulletValue($systemPrompt, 'Hướng dẫn cụ thể')
+            ?: $this->matchLineValue($systemPrompt, 'Hướng dẫn cụ thể');
         $compactInstructions = $this->extractCompactInstructions($systemPrompt, $instructions);
         $knownSection = $this->extractSection($systemPrompt, 'THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT');
         $knownName = $this->matchBulletValue($knownSection, 'Tên khách hàng') ?: null;

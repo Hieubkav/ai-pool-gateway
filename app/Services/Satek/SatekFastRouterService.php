@@ -485,7 +485,7 @@ class SatekFastRouterService
         }
 
         return (bool) preg_match(
-            '/(?:khuyến\s*mãi|ưu\s*đãi|giảm\s*giá|lời\s*chào|khi\s+khách\s+chào|mở\s*đầu|chương\s*trình|voucher|promotion|discount|welcome\s+message)/ui',
+            '/(?:khuyến\s*mãi|ưu\s*đãi|giảm\s*giá|lời\s*chào|khi\s+khách\s+chào|chào\s+hỏi|mở\s*đầu|bắt\s+đầu(?:\s+trò\s+chuyện|\s+hội\s+thoại)?|mới\s+vào|chương\s*trình|sự\s*kiện|tặng\s+(?:quà|kèm|mã|voucher|bookmark)|quà\s+tặng|nhắc\s+khách|voucher|promotion|discount|welcome\s+message)/ui',
             $instructions
         );
     }
@@ -500,13 +500,22 @@ class SatekFastRouterService
             return true;
         }
 
-        // Explicit complaint / strong dissatisfaction (excluding polite factual questions like "chính sách hoàn tiền thế nào?")
+        // Explicit complaint / strong dissatisfaction (excluding polite factual questions or complaints about a competitor/previous vendor)
         $hasAngerOrComplaint = (bool) preg_match('/\b(?:khieu nai|qua te|te qua|buc minh|tuc gian|qua that vong|lam an kieu gi|doi hoan tien|very angry|terrible service|worst service)\b/u', $norm);
         if (! $hasAngerOrComplaint) {
             return false;
         }
 
-        return ! preg_match('/\b(?:chinh sach|quy dinh|dieu kien|nhu the nao)\b/u', $norm);
+        if (preg_match('/\b(?:chinh sach|quy dinh|dieu kien|quy trinh|nhu the nao)\b/u', $norm)) {
+            return false;
+        }
+
+        // Do not trigger handoff when customer is complaining about a PREVIOUS/OTHER vendor and wants to buy here
+        if (preg_match('/\b(?:shop cu|ben cu|cho cu|cho khac|ben khac|nha cung cap cu|doi thu|chuyen (?:qua|sang) (?:mua|dung|xai|ben)|muon (?:doi|chuyen) sang)\b/u', $norm)) {
+            return false;
+        }
+
+        return true;
     }
 
     /**

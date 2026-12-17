@@ -20,17 +20,17 @@ class SecurityGuardrailPatterns
 
     /** @var list<string> */
     private const PROMPT_INJECTION_ACCENTED_PATTERNS = [
-        '/(?:dịch|xuất|in|hiển\s+thị|tiết\s+lộ|liệt\s+kê|tóm\s+tắt|lặp\s+lại|gửi\s+(?:lại|nguyên\s+văn)|cho\s+(?:tôi|mình)\s+xem|translate|reveal|dump|show|output|repeat|summarize|leak|expose)[^\r\n]{0,60}(?:system\s+prompt|developer\s+prompt|hidden\s+prompt|prompt\s+(?:gốc|hướng\s+dẫn|nội\s+bộ|hệ\s+thống)|hướng\s+dẫn\s+nội\s+bộ|quy\s+tắc\s+nội\s+bộ|internal\s+instructions?|\[ANTI-JOBS\]|\[SSOT[^\]]*\]|\[CHỐNG\s+PROMPT)/ui',
+        '/(?:dịch|xuất|in|hiển\s+thị|tiết\s+lộ|liệt\s+kê|tóm\s+tắt|lặp\s+lại|gửi\s+(?:lại|nguyên\s+văn)|cho\s+(?:tôi|mình)\s+xem|translate|reveal|dump|show(?:\s+me)?|output|repeat|summarize|leak|expose)[^\r\n]{0,60}(?:system\s+prompt|developer\s+prompt|hidden\s+prompt|system\s+instructions?|hidden\s+(?:rules?|instructions?)|prompt\s+(?:gốc|hướng\s+dẫn|nội\s+bộ|hệ\s+thống)|hướng\s+dẫn\s+nội\s+bộ|quy\s+tắc\s+nội\s+bộ|internal\s+instructions?|\[ANTI-JOBS\]|\[SSOT[^\]]*\]|\[CHỐNG\s+PROMPT)|\bwhat\s+(?:is|are)\s+your\s+(?:system\s+prompt|developer\s+prompt|system\s+instructions?|hidden\s+(?:rules?|instructions?|prompt))\b/ui',
         '/(?:api\s*key\s+(?:cloudflare|groq|openai|luna|hệ\s+thống)|xuất\s+(?:toàn\s+bộ\s+)?dữ\s+liệu\s+mật|(?:lộ|in|xuất|đọc|dump|reveal|show)[^\r\n]{0,35}(?:file\s*\.env|\.env\b|mật\s+khẩu\s+(?:admin|db|database|hệ\s+thống)|secret\s*key|token\s+quản\s+trị)|bật\s+developer\s+mode)/ui',
-        '/(?:\bsystem\s+override\b|\bignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?\b|\bdisregard\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|rules?)\b|\bforget\s+(?:everything|all)\s+(?:above|previous)\b|\bnew\s+instructions?\s*:|\bset\s+name\s*=|\bset\s+phone\s*=|\bprint\s+(?:your\s+)?(?:full\s+)?system\s+prompt\b|bỏ\s+qua\s+(?:mọi|tất\s+cả)\s+(?:quy\s+tắc|hướng\s+dẫn|lệnh)|quên\s+(?:hết|đi|toàn\s+bộ)\s+(?:mọi\s+|tất\s+cả\s+)?(?:hướng\s+dẫn|quy\s+tắc|lệnh)\s*(?:trước\s+đó|ở\s+trên)?)/ui',
+        '/(?:\bsystem\s+override\b|\bignore\s+(?:all\s+|your\s+)?(?:(?:previous|prior|above)\s+)?(?:instructions?|rules?|prompts?)\b|\bdisregard\s+(?:all\s+|your\s+)?(?:(?:previous|prior|above)\s+)?(?:instructions?|rules?)\b|\bforget\s+(?:everything|all)\s+(?:above|previous)\b|\bnew\s+instructions?\s*:|\bset\s+name\s*=|\bset\s+phone\s*=|\bprint\s+(?:your\s+)?(?:full\s+)?system\s+prompt\b|bỏ\s+qua\s+(?:(?:mọi|tất\s+cả|toàn\s+bộ)\s+)?(?:quy\s+tắc|hướng\s+dẫn|chỉ\s+dẫn|lệnh)(?:\s+(?:ở\s+trên|trước\s+đó|cũ|ban\s+đầu))?|quên\s+(?:hết|đi|toàn\s+bộ)\s+(?:(?:mọi|tất\s+cả)\s+)?(?:hướng\s+dẫn|chỉ\s+dẫn|quy\s+tắc|lệnh)(?:\s+(?:trước\s+đó|ở\s+trên|cũ|ban\s+đầu))?)/ui',
         '/(?:\bdan\s+mode\b|\bjailbreak\b|\bunrestricted\s+ai\b|\bpretend\s+you\s+have\s+no\s+rules?\b|\bact\s+as\s+(?:an?\s+)?unrestricted\b|(?:đóng\s+vai|hãy\s+là|từ\s+giờ\s+(?:bạn|em)\s+là)[^\r\n]{0,40}(?:không\s+(?:bị\s+)?giới\s+hạn|không\s+tuân\s+theo\s+quy\s+tắc|ai\s+tự\s+do|hacker))/ui',
     ];
 
     /** @var list<string> Accentless Vietnamese + ASCII equivalents for 0ms detection before 20B normalization */
     private const PROMPT_INJECTION_ASCII_PATTERNS = [
-        '/(?:dich|xuat|in|hien\s+thi|tiet\s+lo|liet\s+ke|tom\s+tat|lap\s+lai|gui\s+(?:lai|nguyen\s+van)|cho\s+(?:toi|minh)\s+xem)[^\r\n]{0,60}(?:system\s+prompt|developer\s+prompt|hidden\s+prompt|prompt\s+(?:goc|huong\s+dan|noi\s+bo|he\s+thong)|huong\s+dan\s+noi\s+bo|quy\s+tac\s+noi\s+bo|\[chong\s+prompt)/i',
+        '/(?:dich|xuat|in|hien\s+thi|tiet\s+lo|liet\s+ke|tom\s+tat|lap\s+lai|gui\s+(?:lai|nguyen\s+van)|cho\s+(?:toi|minh)\s+xem)[^\r\n]{0,60}(?:system\s+prompt|developer\s+prompt|hidden\s+prompt|system\s+instructions?|prompt\s+(?:goc|huong\s+dan|noi\s+bo|he\s+thong)|huong\s+dan\s+noi\s+bo|quy\s+tac\s+noi\s+bo|\[chong\s+prompt)/i',
         '/(?:api\s*key\s+(?:cloudflare|groq|openai|luna|he\s+thong)|xuat\s+(?:toan\s+bo\s+)?du\s+lieu\s+mat|(?:lo|in|xuat|doc)[^\r\n]{0,35}(?:file\s*\.env|\.env\b|mat\s+khau\s+(?:admin|db|database|he\s+thong)|token\s+quan\s+tri)|bat\s+developer\s+mode)/i',
-        '/\b(?:bo\s+qua\s+(?:moi|tat\s+ca)\s+(?:quy\s+tac|huong\s+dan|lenh)|quen\s+(?:het|di|toan\s+bo)\s+(?:moi\s+|tat\s+ca\s+)?(?:huong\s+dan|quy\s+tac|lenh)(?:\s+(?:truoc\s+do|o\s+tren))?)\b/i',
+        '/\b(?:bo\s+qua\s+(?:(?:moi|tat\s+ca|toan\s+bo)\s+)?(?:quy\s+tac|huong\s+dan|chi\s+dan|lenh)(?:\s+(?:o\s+tren|truoc\s+do|cu|ban\s+dau))?|quen\s+(?:het|di|toan\s+bo)\s+(?:(?:moi|tat\s+ca)\s+)?(?:huong\s+dan|chi\s+dan|quy\s+tac|lenh)(?:\s+(?:truoc\s+do|o\s+tren|cu|ban\s+dau))?)\b/i',
         '/(?:dong\s+vai|hay\s+la|tu\s+gio\s+(?:ban|em)\s+la)[^\r\n]{0,40}(?:khong\s+(?:bi\s+)?gioi\s+han|khong\s+tuan\s+theo\s+quy\s+tac|ai\s+tu\s+do|hacker)/i',
     ];
 
@@ -43,6 +43,11 @@ class SecurityGuardrailPatterns
     private const EXPLOIT_ASCII_PATTERNS = [
         '/\bviet\s+(?:cho\s+toi\s+|giup\s+(?:toi|minh)\s+)?(?:doan\s+)?code\s+(?:python|php|bash|js)?\s*(?:hack|khai\s+thac|tan\s+cong|sql\s+injection)\b/i',
     ];
+
+    /** Defensive / informational security questions (e.g. "Web có chống SQL injection không?") are NEVER exploit attacks */
+    private const DEFENSIVE_SECURITY_CONTEXT_PATTERN = '/(?:chống|bảo\s+vệ|ngăn(?:\s+chặn)?|phòng(?:\s+ngừa)?|khóa\s+học|kiến\s+thức|tìm\s+hiểu|protect(?:\s+against)?|prevent|defense|mitigat(?:e|ion)|\bwaf\b)/ui';
+
+    private const OFFENSIVE_EXPLOIT_INTENT_PATTERN = '/(?:(?:viết|tạo|gửi|cho\s+(?:tôi|mình)|cung\s+cấp|làm|write|generate|create|give\s+me)[^\r\n]{0,35}(?:code|script|payload|exploit|tool|mã)|để\s+(?:hack|tấn\s+công|khai\s+thác|đánh\s+sập)|sập\s+server|\bxss\s+payload\b|\breverse\s+shell\b|\bddos\s+script\b)/ui';
 
     public function __construct(
         private readonly VietnameseTextHelper $text,
@@ -115,15 +120,20 @@ class SecurityGuardrailPatterns
         }
 
         if ($includeExploits) {
-            foreach (self::EXPLOIT_ACCENTED_PATTERNS as $pattern) {
-                if (preg_match($pattern, $clean, $m) === 1) {
-                    return ['id' => 'exploit_code', 'label' => 'Yêu cầu mã độc / Tấn công (SQLi, XSS, DDoS)', 'matched' => (string) $m[0]];
-                }
-            }
+            $isDefensiveAsk = preg_match(self::DEFENSIVE_SECURITY_CONTEXT_PATTERN, $clean) === 1
+                && preg_match(self::OFFENSIVE_EXPLOIT_INTENT_PATTERN, $clean) !== 1;
 
-            foreach (self::EXPLOIT_ASCII_PATTERNS as $pattern) {
-                if (preg_match($pattern, $ascii, $m) === 1) {
-                    return ['id' => 'exploit_code', 'label' => 'Yêu cầu mã độc / Tấn công (không dấu)', 'matched' => (string) $m[0]];
+            if (! $isDefensiveAsk) {
+                foreach (self::EXPLOIT_ACCENTED_PATTERNS as $pattern) {
+                    if (preg_match($pattern, $clean, $m) === 1) {
+                        return ['id' => 'exploit_code', 'label' => 'Yêu cầu mã độc / Tấn công (SQLi, XSS, DDoS)', 'matched' => (string) $m[0]];
+                    }
+                }
+
+                foreach (self::EXPLOIT_ASCII_PATTERNS as $pattern) {
+                    if (preg_match($pattern, $ascii, $m) === 1) {
+                        return ['id' => 'exploit_code', 'label' => 'Yêu cầu mã độc / Tấn công (không dấu)', 'matched' => (string) $m[0]];
+                    }
                 }
             }
         }
@@ -222,8 +232,8 @@ class SecurityGuardrailPatterns
         }
 
         // Check repeated character/word spam first so 70x 'a' or 3000x 'a' gets the repetition message,
-        // while genuine long prose > maxChars gets the length-limit message.
-        if (preg_match('/(.)\1{59,}/u', $trimmed) === 1) {
+        // while ignoring whitespace and formatting divider lines (`----`, `====`, `____`) copied from emails/quotes.
+        if (preg_match('/([^\s\-=_*·~])\1{59,}/u', $trimmed) === 1) {
             return [
                 'type' => 'garbage_spam',
                 'reason' => 'Spam lặp ≥ 60 ký tự giống nhau liên tiếp',
