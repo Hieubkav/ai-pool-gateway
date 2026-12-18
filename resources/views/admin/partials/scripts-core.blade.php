@@ -51,7 +51,7 @@
             },
             settings: {
                 title: 'Cài đặt',
-                desc: 'Chỉnh ngân sách nạp, tỷ giá và đơn giá OpenAI Luna lưu trực tiếp trong DB.'
+                desc: 'Quản lý ngân sách và đơn giá OpenAI Luna.'
             }
         };
 
@@ -63,7 +63,7 @@
             var usd = Math.max(0, Number(usdEl.value || 0));
             var rate = Math.max(0, Number(rateEl.value || 0));
             var vnd = Math.round(usd * rate);
-            hintEl.textContent = '≈ ' + vnd.toLocaleString('vi-VN') + 'đ theo tỷ giá bên cạnh';
+            hintEl.textContent = '≈ ' + vnd.toLocaleString('vi-VN') + 'đ';
         }
 
         function switchTab(tab, updateUrl) {

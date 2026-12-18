@@ -1219,16 +1219,82 @@
             border-radius: var(--radius-md);
             white-space: nowrap;
         }
-        .settings-live-banner {
+        .settings-card {
+            max-width: 640px;
+        }
+        .settings-stat-strip {
             display: flex;
             flex-wrap: wrap;
             align-items: center;
             justify-content: space-between;
-            gap: 12px;
-            padding: 14px 16px;
+            gap: 8px;
+            padding: 10px 14px;
             border-radius: var(--radius-md);
             background: var(--well);
             border: 1px solid var(--grey-200);
+            font-size: 13px;
+            color: var(--grey-700);
+        }
+        .settings-stat-strip strong {
+            color: var(--grey-900);
+            font-weight: 700;
+        }
+        .settings-muted {
+            font-size: 11.5px;
+            color: var(--grey-500);
+            font-weight: 500;
+        }
+        .settings-grid-3 {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 12px;
+        }
+        @media (max-width: 640px) {
+            .settings-grid-3 { grid-template-columns: 1fr; }
+        }
+        .settings-label-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+        }
+        .settings-input {
+            padding: 7px 10px !important;
+            font-size: 13.5px !important;
+        }
+        .settings-mini-act {
+            border: 0;
+            background: transparent;
+            padding: 0;
+            font-family: inherit;
+            font-size: 11.5px;
+            font-weight: 600;
+            color: var(--primary-600);
+            cursor: pointer;
+        }
+        .settings-mini-act:hover { text-decoration: underline; }
+        .settings-mini-act.is-muted { color: var(--grey-500); font-weight: 500; }
+        .settings-price-block {
+            padding-top: 12px;
+            border-top: 1px solid var(--grey-100);
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .settings-section-lbl {
+            font-size: 11.5px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: var(--grey-500);
+        }
+        .settings-foot {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding-top: 10px;
+            border-top: 1px solid var(--grey-100);
         }
         .log-preview {
             width: 100%;
