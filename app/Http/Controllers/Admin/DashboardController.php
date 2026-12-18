@@ -72,6 +72,18 @@ class DashboardController extends Controller
         $logSearch = trim((string) $request->query('q', ''));
         $logStatus = (string) $request->query('status', 'all');
         $logPerPage = (string) $request->query('per_page', '25');
+        $allowedRanges = ['1h', '1d', '7d', '30d', '1y', 'all'];
+        $rawRange = (string) $request->query('range', 'all');
+        $logRange = in_array($rawRange, $allowedRanges, true) ? $rawRange : 'all';
+
+        $rawDateFrom = trim((string) $request->query('date_from', ''));
+        $rawDateTo = trim((string) $request->query('date_to', ''));
+        $logDateFrom = preg_match('/^\d{4}-\d{2}-\d{2}$/', $rawDateFrom) === 1 ? $rawDateFrom : '';
+        $logDateTo = preg_match('/^\d{4}-\d{2}-\d{2}$/', $rawDateTo) === 1 ? $rawDateTo : '';
+
+        if ($logDateFrom !== '' && $logDateTo !== '' && $logDateFrom > $logDateTo) {
+            [$logDateFrom, $logDateTo] = [$logDateTo, $logDateFrom];
+        }
 
         $logsQuery = CfRequestLog::query()
             ->with('widgetClient')
@@ -81,6 +93,38 @@ class DashboardController extends Controller
             $logsQuery->where('status_code', 200);
         } elseif ($logStatus === 'error') {
             $logsQuery->where('status_code', '!=', 200);
+        }
+
+        $appTz = (string) config('app.timezone', 'UTC');
+        $vnTz = 'Asia/Ho_Chi_Minh';
+
+        if ($logDateFrom !== '' || $logDateTo !== '') {
+            $logRange = 'custom';
+            if ($logDateFrom !== '') {
+                $fromBound = CarbonImmutable::createFromFormat('Y-m-d', $logDateFrom, $vnTz)
+                    ->startOfDay()
+                    ->setTimezone($appTz);
+                $logsQuery->where('created_at', '>=', $fromBound);
+            }
+            if ($logDateTo !== '') {
+                $toBound = CarbonImmutable::createFromFormat('Y-m-d', $logDateTo, $vnTz)
+                    ->endOfDay()
+                    ->setTimezone($appTz);
+                $logsQuery->where('created_at', '<=', $toBound);
+            }
+        } elseif ($logRange !== 'all') {
+            $now = CarbonImmutable::now($appTz);
+            $since = match ($logRange) {
+                '1h' => $now->subHour(),
+                '1d' => $now->subDay(),
+                '7d' => $now->subWeek(),
+                '30d' => $now->subMonth(),
+                '1y' => $now->subYear(),
+                default => null,
+            };
+            if ($since !== null) {
+                $logsQuery->where('created_at', '>=', $since);
+            }
         }
 
         if ($logSearch !== '') {
@@ -107,7 +151,7 @@ class DashboardController extends Controller
         $allowedTabs = ['pool', 'logs', 'widgets', 'tokens', 'simulator', 'rules', 'rag'];
         $requestedTab = (string) ($request->query('tab') ?: session('active_tab', ''));
         if (! in_array($requestedTab, $allowedTabs, true)) {
-            $hasLogQuery = $request->hasAny(['q', 'status', 'per_page', 'page']);
+            $hasLogQuery = $request->hasAny(['q', 'status', 'per_page', 'page', 'range', 'date_from', 'date_to']);
             $requestedTab = $hasLogQuery ? 'logs' : 'pool';
         }
 
@@ -134,6 +178,9 @@ class DashboardController extends Controller
             'logSearch' => $logSearch,
             'logStatus' => $logStatus,
             'logPerPage' => in_array($logPerPage, ['25', '50', '100', 'all'], true) ? $logPerPage : '25',
+            'logRange' => $logRange,
+            'logDateFrom' => $logDateFrom,
+            'logDateTo' => $logDateTo,
             'baseUrl' => rtrim($request->getSchemeAndHttpHost(), '/'),
             'defaultModel' => config('cloudflare.default_model'),
             'poolStrategy' => $pool->activeStrategy(),

@@ -1002,6 +1002,44 @@
             align-items: center;
             gap: 6px;
         }
+        .log-range-pills {
+            flex-wrap: wrap;
+        }
+        .log-toolbar-strip {
+            padding: 10px 18px;
+            background: hsl(214, 32%, 98.5%);
+            border-bottom: 1px solid var(--grey-200);
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+        }
+        .log-filter-search {
+            flex: 1 1 200px;
+            min-width: 170px;
+            max-width: 280px;
+            padding: 6px 10px !important;
+            font-size: 13px !important;
+        }
+        .log-filter-select {
+            width: auto !important;
+            padding: 6px 10px !important;
+            font-size: 12.5px !important;
+        }
+        .log-date-group {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+        .log-date-input {
+            width: 132px !important;
+            padding: 5px 8px !important;
+            font-size: 12px !important;
+        }
+        .log-date-sep {
+            color: var(--grey-400);
+            font-size: 12px;
+        }
         .log-preview {
             width: 100%;
             min-width: 0;

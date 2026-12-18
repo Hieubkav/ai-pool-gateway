@@ -1,5 +1,26 @@
 @php
-    $hasActiveFilter = $logSearch !== '' || $logStatus !== 'all';
+    $logRange = $logRange ?? 'all';
+    $logDateFrom = $logDateFrom ?? '';
+    $logDateTo = $logDateTo ?? '';
+    $hasActiveFilter = $logSearch !== ''
+        || $logStatus !== 'all'
+        || $logRange !== 'all'
+        || $logDateFrom !== ''
+        || $logDateTo !== '';
+    $quickRanges = [
+        '1h' => '1 giờ',
+        '1d' => '1 ngày',
+        '7d' => '1 tuần',
+        '30d' => '1 tháng',
+        '1y' => '1 năm',
+        'all' => 'Tất cả',
+    ];
+    $baseFilterQuery = array_filter([
+        'tab' => 'logs',
+        'q' => $logSearch !== '' ? $logSearch : null,
+        'status' => $logStatus !== 'all' ? $logStatus : null,
+        'per_page' => $logPerPage !== '25' ? $logPerPage : null,
+    ], static fn ($v) => $v !== null);
 @endphp
 
 <section class="card" id="logs-section">
@@ -10,34 +31,80 @@
         </div>
 
         @if ($recentLogs->total() > 0 || $hasActiveFilter)
-            <form method="GET" action="{{ route('admin.dashboard') }}" class="log-filter-bar">
-                <input type="hidden" name="tab" value="logs">
-                <input
-                    type="text"
-                    name="q"
-                    value="{{ $logSearch }}"
-                    class="input-well"
-                    placeholder="Tìm hỏi/đáp, key, nguồn..."
-                    style="width:210px;padding:6px 10px;font-size:13px;"
-                >
-                <select name="status" class="input-well" style="width:auto;padding:6px 10px;font-size:13px;" aria-label="Lọc trạng thái">
-                    <option value="all" @selected($logStatus === 'all')>Tất cả</option>
-                    <option value="200" @selected($logStatus === '200')>200 OK</option>
-                    <option value="error" @selected($logStatus === 'error')>Lỗi (!= 200)</option>
-                </select>
-                <select name="per_page" class="input-well" style="width:auto;padding:6px 10px;font-size:13px;" aria-label="Số dòng mỗi trang">
-                    <option value="25" @selected($logPerPage === '25')>25 / trang</option>
-                    <option value="50" @selected($logPerPage === '50')>50 / trang</option>
-                    <option value="100" @selected($logPerPage === '100')>100 / trang</option>
-                    <option value="all" @selected($logPerPage === 'all')>Tất cả (max 500)</option>
-                </select>
-                <button type="submit" class="btn btn-secondary btn-sm">Lọc</button>
-                @if ($hasActiveFilter)
-                    <a href="{{ route('admin.dashboard', ['tab' => 'logs']) }}" class="btn btn-ghost btn-sm">Xóa lọc</a>
-                @endif
-            </form>
+            <div class="seg-group log-range-pills" role="group" aria-label="Lọc nhanh theo khoảng thời gian">
+                @foreach ($quickRanges as $rangeKey => $rangeLabel)
+                    @php
+                        $pillParams = $baseFilterQuery;
+                        if ($rangeKey !== 'all') {
+                            $pillParams['range'] = $rangeKey;
+                        }
+                        $isSelectedRange = $logRange === $rangeKey;
+                    @endphp
+                    <a
+                        href="{{ route('admin.dashboard', $pillParams) }}"
+                        class="seg-btn"
+                        aria-pressed="{{ $isSelectedRange ? 'true' : 'false' }}"
+                        style="text-decoration:none;"
+                    >{{ $rangeLabel }}</a>
+                @endforeach
+            </div>
         @endif
     </div>
+
+    @if ($recentLogs->total() > 0 || $hasActiveFilter)
+        <form method="GET" action="{{ route('admin.dashboard') }}" class="log-toolbar-strip" id="log-filter-form">
+            <input type="hidden" name="tab" value="logs">
+            <input type="hidden" name="range" id="log-range-input" value="{{ $logRange === 'custom' ? 'all' : $logRange }}">
+
+            <input
+                type="text"
+                name="q"
+                value="{{ $logSearch }}"
+                class="input-well log-filter-search"
+                placeholder="Tìm hỏi/đáp, key, nguồn..."
+            >
+
+            <div class="log-date-group" aria-label="Lọc theo ngày (GMT+7)">
+                <input
+                    type="date"
+                    name="date_from"
+                    value="{{ $logDateFrom }}"
+                    class="input-well log-date-input num"
+                    aria-label="Từ ngày"
+                    title="Từ ngày (giờ VN GMT+7)"
+                    onchange="document.getElementById('log-range-input').value='all';"
+                >
+                <span class="log-date-sep" aria-hidden="true">→</span>
+                <input
+                    type="date"
+                    name="date_to"
+                    value="{{ $logDateTo }}"
+                    class="input-well log-date-input num"
+                    aria-label="Đến ngày"
+                    title="Đến ngày (giờ VN GMT+7)"
+                    onchange="document.getElementById('log-range-input').value='all';"
+                >
+            </div>
+
+            <select name="status" class="input-well log-filter-select" aria-label="Lọc trạng thái">
+                <option value="all" @selected($logStatus === 'all')>Mọi trạng thái</option>
+                <option value="200" @selected($logStatus === '200')>200 OK</option>
+                <option value="error" @selected($logStatus === 'error')>Lỗi (!= 200)</option>
+            </select>
+
+            <select name="per_page" class="input-well log-filter-select" aria-label="Số dòng mỗi trang">
+                <option value="25" @selected($logPerPage === '25')>25 / trang</option>
+                <option value="50" @selected($logPerPage === '50')>50 / trang</option>
+                <option value="100" @selected($logPerPage === '100')>100 / trang</option>
+                <option value="all" @selected($logPerPage === 'all')>Tất cả (max 500)</option>
+            </select>
+
+            <button type="submit" class="btn btn-secondary btn-sm">Lọc</button>
+            @if ($hasActiveFilter)
+                <a href="{{ route('admin.dashboard', ['tab' => 'logs']) }}" class="btn btn-ghost btn-sm">Xóa lọc</a>
+            @endif
+        </form>
+    @endif
 
     @if ($recentLogs->isEmpty())
         <div class="empty">

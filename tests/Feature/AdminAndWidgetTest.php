@@ -854,4 +854,86 @@ class AdminAndWidgetTest extends TestCase
             ->assertSee('Lead: Hiếu')
             ->assertSee('Summary:');
     }
+
+    public function test_logs_filter_by_quick_ranges_and_custom_date_range(): void
+    {
+        config([
+            'admin.accounts' => [
+                'admin@example.com' => [
+                    'email' => 'admin@example.com',
+                    'password' => 'secret123',
+                ],
+            ],
+        ]);
+        $this->post('/admin/login', [
+            'email' => 'admin@example.com',
+            'password' => 'secret123',
+        ])->assertRedirect('/admin');
+
+        $now = now();
+        $samples = [
+            ['msg' => 'LOG_30MIN_AGO', 'at' => $now->copy()->subMinutes(30)],
+            ['msg' => 'LOG_12H_AGO', 'at' => $now->copy()->subHours(12)],
+            ['msg' => 'LOG_3DAYS_AGO', 'at' => $now->copy()->subDays(3)],
+            ['msg' => 'LOG_15DAYS_AGO', 'at' => $now->copy()->subDays(15)],
+            ['msg' => 'LOG_90DAYS_AGO', 'at' => $now->copy()->subDays(90)],
+            ['msg' => 'LOG_400DAYS_AGO', 'at' => $now->copy()->subDays(400)],
+        ];
+
+        foreach ($samples as $row) {
+            $log = CfRequestLog::query()->create([
+                'cf_key_label' => 'LUNA1',
+                'model' => 'gpt-6-luna',
+                'status_code' => 200,
+                'duration_ms' => 120,
+                'request_messages' => [['role' => 'user', 'content' => $row['msg']]],
+                'response_text' => 'OK '.$row['msg'],
+            ]);
+            CfRequestLog::query()->whereKey($log->id)->update(['created_at' => $row['at']]);
+        }
+
+        // 1 giờ gần nhất
+        $this->get('/admin?tab=logs&range=1h')
+            ->assertOk()
+            ->assertSee('LOG_30MIN_AGO')
+            ->assertDontSee('LOG_12H_AGO');
+
+        // 1 ngày gần nhất
+        $this->get('/admin?tab=logs&range=1d')
+            ->assertOk()
+            ->assertSee('LOG_30MIN_AGO')
+            ->assertSee('LOG_12H_AGO')
+            ->assertDontSee('LOG_3DAYS_AGO');
+
+        // 1 tuần gần nhất
+        $this->get('/admin?tab=logs&range=7d')
+            ->assertOk()
+            ->assertSee('LOG_3DAYS_AGO')
+            ->assertDontSee('LOG_15DAYS_AGO');
+
+        // 1 tháng gần nhất
+        $this->get('/admin?tab=logs&range=30d')
+            ->assertOk()
+            ->assertSee('LOG_15DAYS_AGO')
+            ->assertDontSee('LOG_90DAYS_AGO');
+
+        // 1 năm gần nhất
+        $this->get('/admin?tab=logs&range=1y')
+            ->assertOk()
+            ->assertSee('LOG_90DAYS_AGO')
+            ->assertDontSee('LOG_400DAYS_AGO');
+
+        // Tất cả
+        $this->get('/admin?tab=logs&range=all')
+            ->assertOk()
+            ->assertSee('LOG_400DAYS_AGO');
+
+        // Lọc theo ngày tùy chọn (VN GMT+7)
+        $targetDay = $now->copy()->subDays(15)->timezone('Asia/Ho_Chi_Minh')->format('Y-m-d');
+        $this->get("/admin?tab=logs&date_from={$targetDay}&date_to={$targetDay}")
+            ->assertOk()
+            ->assertSee('LOG_15DAYS_AGO')
+            ->assertDontSee('LOG_30MIN_AGO')
+            ->assertDontSee('LOG_90DAYS_AGO');
+    }
 }
