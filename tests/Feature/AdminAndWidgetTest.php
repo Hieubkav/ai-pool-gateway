@@ -892,18 +892,27 @@ class AdminAndWidgetTest extends TestCase
             CfRequestLog::query()->whereKey($log->id)->update(['created_at' => $row['at']]);
         }
 
+        // Mặc định để Tất cả trong dropdown khoảng thời gian
+        $this->get('/admin?tab=logs')
+            ->assertOk()
+            ->assertSee('id="log-range-select"', false)
+            ->assertSee('<option value="all" selected>Tất cả</option>', false)
+            ->assertSee('LOG_400DAYS_AGO');
+
         // 1 giờ gần nhất
         $this->get('/admin?tab=logs&range=1h')
             ->assertOk()
             ->assertSee('LOG_30MIN_AGO')
             ->assertDontSee('LOG_12H_AGO');
 
-        // 1 ngày gần nhất
+        // 1 ngày gần nhất -> KPI Card 4 vẫn giữ tổng 6 lượt chat và hiện badge Lọc 2
         $this->get('/admin?tab=logs&range=1d')
             ->assertOk()
             ->assertSee('LOG_30MIN_AGO')
             ->assertSee('LOG_12H_AGO')
-            ->assertDontSee('LOG_3DAYS_AGO');
+            ->assertDontSee('LOG_3DAYS_AGO')
+            ->assertSee('Lọc 2')
+            ->assertSee('Đang lọc 2 dòng');
 
         // 1 tuần gần nhất
         $this->get('/admin?tab=logs&range=7d')

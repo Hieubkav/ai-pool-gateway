@@ -19,6 +19,8 @@
         $activePool = $poolKeys->where('status', 'active')->count();
         $activeWidgets = $widgets->where('is_active', true)->count();
         $todayWidgetReq = $widgets->sum('today_requests');
+        $totalLogsAll = (int) ($totalLogsCount ?? $recentLogs->total());
+        $isLogsFiltered = $recentLogs->total() !== $totalLogsAll;
         $currentTab = $activeTab ?? 'pool';
         $lunaBudgetUsdTop = (float) ($poolUsage['luna_budget_usd'] ?? ($lunaSettings['budget_usd'] ?? 5.0));
         $lunaBudgetUsdFmt = rtrim(rtrim(number_format($lunaBudgetUsdTop, 2, '.', ''), '0'), '.');
@@ -44,7 +46,7 @@
         </div>
         <nav class="mobile-tabs" role="tablist" aria-label="Điều hướng quản trị">
             <button type="button" class="mobile-tab" role="tab" data-tab-btn="pool" aria-selected="{{ $currentTab === 'pool' ? 'true' : 'false' }}">Nguồn AI ({{ $activePool }}/{{ $totalPool }})</button>
-            <button type="button" class="mobile-tab" role="tab" data-tab-btn="logs" aria-selected="{{ $currentTab === 'logs' ? 'true' : 'false' }}">Hội thoại ({{ number_format($recentLogs->total()) }})</button>
+            <button type="button" class="mobile-tab" role="tab" data-tab-btn="logs" aria-selected="{{ $currentTab === 'logs' ? 'true' : 'false' }}">Hội thoại ({{ number_format($totalLogsAll) }})</button>
             <button type="button" class="mobile-tab" role="tab" data-tab-btn="widgets" aria-selected="{{ $currentTab === 'widgets' ? 'true' : 'false' }}">Khung chat ({{ $widgets->count() }})</button>
             <button type="button" class="mobile-tab" role="tab" data-tab-btn="tokens" aria-selected="{{ $currentTab === 'tokens' ? 'true' : 'false' }}">Mã API ({{ $apiTokens->count() }})</button>
             <button type="button" class="mobile-tab" role="tab" data-tab-btn="simulator" aria-selected="{{ $currentTab === 'simulator' ? 'true' : 'false' }}">Thử Bot</button>
@@ -91,7 +93,7 @@
                         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
                         <span>Lịch sử hội thoại</span>
                     </span>
-                    <span class="nav-count num">{{ number_format($recentLogs->total()) }}</span>
+                    <span class="nav-count num">{{ number_format($totalLogsAll) }}</span>
                 </button>
 
                 <button type="button" class="nav-item" role="tab" data-tab-btn="widgets" aria-selected="{{ $currentTab === 'widgets' ? 'true' : 'false' }}">
@@ -309,34 +311,49 @@
                 {{-- 4 Balanced KPI Cards (ẩn trên FE Simulator / Rules / RAG / Settings để ưu tiên tối đa không gian workbench) --}}
                 <section class="kpi-grid" id="global-kpi-strip" aria-label="Thống kê nhanh" @if (in_array($currentTab, ['simulator', 'rules', 'rag', 'settings'], true)) hidden @endif>
                     <button type="button" class="kpi-card is-clickable" onclick="switchTab('pool')">
-                        <span class="kpi-label">Keys đang hoạt động</span>
-                        <span class="kpi-value num">{{ $activePool }} <span class="kpi-unit">/ {{ $totalPool }}</span></span>
-                        <span class="kpi-sub num">CF: {{ $poolUsage['cloudflare_keys'] }} · Groq: {{ $poolUsage['groq_keys'] }} · Luna: {{ $lunaKeysCount }}</span>
+                        <div class="kpi-head">
+                            <span class="kpi-label">Nguồn AI hoạt động</span>
+                            <span class="kpi-pill {{ $activePool === $totalPool && $totalPool > 0 ? 'kpi-pill-ok' : 'kpi-pill-warn' }}">
+                                {{ $activePool === $totalPool && $totalPool > 0 ? 'Sẵn sàng' : ($activePool.'/'.$totalPool) }}
+                            </span>
+                        </div>
+                        <div class="kpi-body">
+                            <span class="kpi-value num">{{ $activePool }} <span class="kpi-unit">/ {{ $totalPool }} key</span></span>
+                        </div>
+                        <span class="kpi-sub num">CF {{ $poolUsage['cloudflare_keys'] }} · Groq {{ $poolUsage['groq_keys'] }} · Luna {{ $lunaKeysCount }}</span>
                     </button>
 
-                    <button type="button" class="kpi-card is-clickable" onclick="switchTab('pool')">
+                    <button type="button" class="kpi-card is-clickable" onclick="switchTab('{{ ($lunaKeysCount > 0 && $isProdMode) ? 'settings' : 'pool' }}')">
                         @if ($lunaKeysCount > 0 && $isProdMode)
-                            <span class="kpi-label">Chi phí Luna (Ngân sách ${{ $lunaBudgetUsdFmt }})</span>
-                            <span class="kpi-value num" id="kpi-pool-pct">~{{ number_format($lunaCostVnd, 0, ',', '.') }}đ <span class="kpi-unit">({{ $lunaPctVal }}%)</span></span>
-                            <div class="prog-track" aria-hidden="true">
-                                <div
-                                    id="kpi-pool-bar"
-                                    class="prog-fill {{ $lunaPctVal >= 100 ? 'is-full' : ($lunaPctVal >= 75 ? 'is-warn' : '') }}"
-                                    style="width: {{ $lunaPctVal > 0 ? max(1.5, min(100, $lunaPctVal)) : 0 }}%"
-                                ></div>
+                            <div class="kpi-head">
+                                <span class="kpi-label">Chi phí Luna (${{ $lunaBudgetUsdFmt }})</span>
+                                <span class="kpi-pill kpi-pill-luna num" id="kpi-pool-pill">{{ $lunaPctVal }}%</span>
                             </div>
-                            <span class="kpi-sub num" id="kpi-pool-sub">
-                                Còn ~{{ number_format($lunaRemainVnd, 0, ',', '.') }}đ · Free: CF {{ $cfPctVal }}% · Groq {{ $groqPctVal }}%
-                            </span>
+                            <div class="kpi-body">
+                                <span class="kpi-value num" id="kpi-pool-pct">~{{ number_format($lunaCostVnd, 0, ',', '.') }}đ</span>
+                                <div class="prog-track kpi-prog" aria-hidden="true">
+                                    <div
+                                        id="kpi-pool-bar"
+                                        class="prog-fill {{ $lunaPctVal >= 100 ? 'is-full' : ($lunaPctVal >= 75 ? 'is-warn' : '') }}"
+                                        style="width: {{ $lunaPctVal > 0 ? max(1.5, min(100, $lunaPctVal)) : 0 }}%"
+                                    ></div>
+                                </div>
+                            </div>
+                            <span class="kpi-sub num" id="kpi-pool-sub">Còn ~{{ number_format($lunaRemainVnd, 0, ',', '.') }}đ · Chỉnh ngân sách ›</span>
                         @else
-                            <span class="kpi-label">Hạn mức Miễn phí (UTC)</span>
-                            <span class="kpi-value num" id="kpi-pool-pct">{{ $freePctVal }}%</span>
-                            <div class="prog-track" aria-hidden="true">
-                                <div
-                                    id="kpi-pool-bar"
-                                    class="prog-fill {{ $freePctVal >= 100 ? 'is-full' : ($freePctVal >= 75 ? 'is-warn' : '') }}"
-                                    style="width: {{ max(0, min(100, $freePctVal)) }}%"
-                                ></div>
+                            <div class="kpi-head">
+                                <span class="kpi-label">Hạn mức Miễn phí (UTC)</span>
+                                <span class="kpi-pill kpi-pill-cf num" id="kpi-pool-pill">{{ $freePctVal }}%</span>
+                            </div>
+                            <div class="kpi-body">
+                                <span class="kpi-value num" id="kpi-pool-pct">{{ $freePctVal }}%</span>
+                                <div class="prog-track kpi-prog" aria-hidden="true">
+                                    <div
+                                        id="kpi-pool-bar"
+                                        class="prog-fill {{ $freePctVal >= 100 ? 'is-full' : ($freePctVal >= 75 ? 'is-warn' : '') }}"
+                                        style="width: {{ max(0, min(100, $freePctVal)) }}%"
+                                    ></div>
+                                </div>
                             </div>
                             @php
                                 $kpiPctParts = [];
@@ -351,15 +368,39 @@
                     </button>
 
                     <button type="button" class="kpi-card is-clickable" onclick="switchTab('widgets')">
-                        <span class="kpi-label">Website nhúng CDN</span>
-                        <span class="kpi-value num">{{ $activeWidgets }} <span class="kpi-unit">/ {{ $widgets->count() }} bật</span></span>
-                        <span class="kpi-sub num">{{ number_format($todayWidgetReq) }} lượt hôm nay</span>
+                        <div class="kpi-head">
+                            <span class="kpi-label">Khung chat Web</span>
+                            <span class="kpi-icon-box" aria-hidden="true">
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                            </span>
+                        </div>
+                        <div class="kpi-body">
+                            <span class="kpi-value num">{{ $activeWidgets }} <span class="kpi-unit">/ {{ $widgets->count() }} đang bật</span></span>
+                        </div>
+                        <span class="kpi-sub num">{{ number_format($todayWidgetReq) }} lượt hỏi hôm nay</span>
                     </button>
 
                     <button type="button" class="kpi-card is-clickable" onclick="switchTab('logs')">
-                        <span class="kpi-label">Lịch sử hội thoại</span>
-                        <span class="kpi-value num">{{ number_format($recentLogs->total()) }}</span>
-                        <span class="kpi-sub">Mở bộ lọc &amp; chi tiết →</span>
+                        <div class="kpi-head">
+                            <span class="kpi-label">Lịch sử hội thoại</span>
+                            @if ($isLogsFiltered)
+                                <span class="kpi-pill kpi-pill-cf num">Lọc {{ number_format($recentLogs->total()) }}</span>
+                            @else
+                                <span class="kpi-icon-box" aria-hidden="true">
+                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                                </span>
+                            @endif
+                        </div>
+                        <div class="kpi-body">
+                            <span class="kpi-value num">{{ number_format($totalLogsAll) }} <span class="kpi-unit">lượt chat</span></span>
+                        </div>
+                        <span class="kpi-sub">
+                            @if ($isLogsFiltered)
+                                Đang lọc {{ number_format($recentLogs->total()) }} dòng · Xem chi tiết ›
+                            @else
+                                Mở bộ lọc &amp; chi tiết ›
+                            @endif
+                        </span>
                     </button>
                 </section>
 

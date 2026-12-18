@@ -152,6 +152,7 @@ class DashboardController extends Controller
             default => 25,
         };
 
+        $totalLogsCount = CfRequestLog::query()->count();
         $recentLogs = $logsQuery->paginate($pageSize)->withQueryString();
 
         $allowedTabs = ['pool', 'logs', 'widgets', 'tokens', 'simulator', 'rules', 'rag', 'settings'];
@@ -179,6 +180,7 @@ class DashboardController extends Controller
             'widgets' => $widgets,
             'apiTokens' => $apiTokens,
             'recentLogs' => $recentLogs,
+            'totalLogsCount' => $totalLogsCount,
             'simulatorProfiles' => $simulatorProfiles,
             'activeSimulatorProfile' => $activeSimulatorProfile,
             'logSearch' => $logSearch,

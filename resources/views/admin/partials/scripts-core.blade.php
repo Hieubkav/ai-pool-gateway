@@ -754,18 +754,21 @@
             }
 
             var kpiPct = document.getElementById('kpi-pool-pct');
+            var kpiPill = document.getElementById('kpi-pool-pill');
             var kpiBar = document.getElementById('kpi-pool-bar');
             var kpiSub = document.getElementById('kpi-pool-sub');
             var mobilePill = document.getElementById('mobile-pool-pill');
 
             if (hasLuna && isProd) {
                 var lunaBarW = lunaPct > 0 ? Math.max(1.5, Math.min(100, lunaPct)) : 0;
-                if (kpiPct) kpiPct.innerHTML = '~' + fmtVnd(lunaCostVnd) + ' <span class="kpi-unit">(' + lunaPct + '%)</span>';
+                if (kpiPct) kpiPct.textContent = '~' + fmtVnd(lunaCostVnd);
+                if (kpiPill) kpiPill.textContent = lunaPct + '%';
                 if (kpiBar) { kpiBar.style.width = lunaBarW + '%'; kpiBar.className = 'prog-fill' + (lunaPct >= 100 ? ' is-full' : (lunaPct >= 75 ? ' is-warn' : '')); }
-                if (kpiSub) kpiSub.textContent = 'Còn ~' + fmtVnd(lunaRemainVnd) + ' · Free: CF ' + cfPct + '% · Groq ' + groqPct + '%';
+                if (kpiSub) kpiSub.textContent = 'Còn ~' + fmtVnd(lunaRemainVnd) + ' · Chỉnh ngân sách ›';
                 if (mobilePill) mobilePill.textContent = 'Luna ~' + fmtVnd(lunaCostVnd);
             } else {
                 if (kpiPct) kpiPct.textContent = freePct + '%';
+                if (kpiPill) kpiPill.textContent = freePct + '%';
                 if (kpiBar) { kpiBar.style.width = clampedFree + '%'; kpiBar.className = freeBarClass; }
                 var parts = [];
                 if (Number(usage.cloudflare_keys || 0) > 0) parts.push('CF ' + cfPct + '%');
