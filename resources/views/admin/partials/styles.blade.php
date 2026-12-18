@@ -456,14 +456,18 @@
         /* Main Workspace */
         .main-wrap {
             min-width: 0;
-            padding: 28px 32px 64px;
+            padding: 18px 24px 48px;
         }
         .main-inner {
-            max-width: 1080px;
+            max-width: 1320px;
             margin: 0 auto;
             display: flex;
             flex-direction: column;
-            gap: 24px;
+            gap: 16px;
+            transition: max-width 180ms ease;
+        }
+        body.sidebar-collapsed .main-inner {
+            max-width: 1600px;
         }
 
         /* Mobile Topbar + Tabs (< 960px, RUI-037, RUI-110) */
@@ -625,13 +629,13 @@
             gap: 12px;
         }
 
-        /* KPI Strip (4 balanced cards, RUI-035, RUI-060) */
+        /* KPI Strip (4 balanced cards, stays 1-row down to 820px) */
         .kpi-grid {
             display: grid;
             grid-template-columns: repeat(4, minmax(0, 1fr));
-            gap: 16px;
+            gap: 12px;
         }
-        @media (max-width: 1080px) {
+        @media (max-width: 820px) {
             .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         }
         @media (max-width: 520px) {
@@ -640,11 +644,11 @@
         .kpi-card {
             background: var(--surface);
             border-radius: var(--radius-lg);
-            padding: 16px 20px;
+            padding: 12px 16px;
             box-shadow: var(--shadow-card);
             display: flex;
             flex-direction: column;
-            gap: 6px;
+            gap: 3px;
             text-align: left;
             border: 0;
             font-family: inherit;
@@ -658,24 +662,24 @@
             box-shadow: 0 2px 4px hsla(215, 25%, 15%, 0.06), 0 8px 20px hsla(215, 25%, 15%, 0.06);
         }
         .kpi-label {
-            font-size: 12px;
+            font-size: 11.5px;
             font-weight: 600;
             color: var(--grey-500);
         }
         .kpi-value {
-            font-size: 24px;
+            font-size: 20px;
             font-weight: 700;
             letter-spacing: -0.025em;
             color: var(--grey-900);
             line-height: 1.15;
         }
         .kpi-unit {
-            font-size: 14px;
+            font-size: 13px;
             font-weight: 500;
             color: var(--grey-500);
         }
         .kpi-sub {
-            font-size: 12px;
+            font-size: 11.5px;
             color: var(--grey-500);
         }
 
@@ -690,13 +694,13 @@
             max-width: 760px;
         }
         .card-head {
-            padding: 18px 24px;
+            padding: 14px 18px;
             border-bottom: 1px solid var(--grey-200);
             display: flex;
             flex-wrap: wrap;
             align-items: center;
             justify-content: space-between;
-            gap: 12px;
+            gap: 10px;
         }
         .card-head h2 {
             margin: 0;
@@ -744,17 +748,17 @@
             box-shadow: 0 1px 2px hsla(215, 25%, 15%, 0.08);
         }
 
-        /* Tables (De-emphasized borders, merged columns, tabular-nums, RUI-060, RUI-124, RUI-126) */
+        /* Tables (Compact, high-density, full-width fluid columns) */
         .table-wrap { overflow-x: auto; }
         table {
             width: 100%;
             border-collapse: collapse;
             text-align: left;
-            font-size: 14px;
+            font-size: 13.5px;
         }
         th {
-            padding: 9px 16px;
-            font-size: 12px;
+            padding: 7px 12px;
+            font-size: 11.5px;
             font-weight: 600;
             color: var(--grey-500);
             background: var(--canvas);
@@ -767,10 +771,31 @@
             white-space: nowrap;
         }
         td {
-            padding: 11px 16px;
+            padding: 7px 12px;
             vertical-align: middle;
             border-bottom: 1px solid var(--grey-100);
             color: var(--grey-800);
+        }
+        table.logs-table {
+            table-layout: fixed;
+        }
+        table.logs-table td {
+            padding: 6px 12px;
+        }
+        .log-col-meta { width: 188px; }
+        .log-col-status { width: 66px; }
+        .log-col-perf { width: 118px; }
+        .log-col-act { width: 32px; padding-left: 4px !important; padding-right: 10px !important; }
+        .log-row-chevron {
+            color: var(--grey-400);
+            font-size: 15px;
+            line-height: 1;
+            transition: color 120ms ease, transform 120ms ease;
+            display: inline-block;
+        }
+        tr.is-row-clickable:hover .log-row-chevron {
+            color: var(--primary-600);
+            transform: translateX(2px);
         }
         tbody tr:last-child td { border-bottom: 0; }
         tbody tr:hover { background: hsl(214, 40%, 99%); }
@@ -906,32 +931,55 @@
             display: flex;
             flex-wrap: wrap;
             align-items: center;
-            gap: 8px;
+            gap: 6px;
         }
         .log-preview {
-            max-width: 500px;
+            width: 100%;
+            min-width: 0;
             display: flex;
             flex-direction: column;
-            gap: 3px;
+            gap: 2px;
+        }
+        .log-line-top,
+        .log-line-sub {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            min-width: 0;
         }
         .log-q {
-            font-size: 14px;
-            font-weight: 500;
+            flex: 1 1 auto;
+            min-width: 0;
+            font-size: 13px;
+            font-weight: 600;
             color: var(--grey-900);
-            display: -webkit-box;
-            -webkit-line-clamp: 1;
-            -webkit-box-orient: vertical;
+            white-space: nowrap;
             overflow: hidden;
-            word-break: break-word;
+            text-overflow: ellipsis;
         }
         .log-a {
-            font-size: 13px;
+            flex: 1 1 auto;
+            min-width: 0;
+            font-size: 12px;
             color: var(--grey-500);
-            display: -webkit-box;
-            -webkit-line-clamp: 1;
-            -webkit-box-orient: vertical;
+            white-space: nowrap;
             overflow: hidden;
-            word-break: break-word;
+            text-overflow: ellipsis;
+        }
+        .log-inline-summary {
+            flex: 0 1 240px;
+            min-width: 0;
+            font-size: 11px;
+            color: var(--grey-500);
+            background: var(--grey-100);
+            padding: 1px 7px;
+            border-radius: 999px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        @media (max-width: 1120px) {
+            .log-inline-summary { display: none; }
         }
         .log-err-line {
             font-size: 13px;
