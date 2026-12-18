@@ -320,6 +320,8 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         $page->assertSee('4. Lưu trữ DB');
         $page->assertSee('5. Bộ nhớ đệm');
         $page->assertSee('6. Kiểm thử 0đ');
+        $page->assertSee('Xem chat');
+        $page->assertSee('id="rule-demo-modal"', false);
         $page->assertSee('ai_faq_caches');
         $page->assertSee('ai_chunk_embeddings');
         $page->assertSee('cf_request_logs');

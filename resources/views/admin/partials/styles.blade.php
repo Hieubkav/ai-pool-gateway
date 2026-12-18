@@ -2266,6 +2266,117 @@
             color: var(--grey-700);
         }
 
+        /* Rule Chat-Example Popup Modal */
+        dialog.modal.rule-demo-modal {
+            width: min(560px, calc(100vw - 24px));
+        }
+        .rule-demo-shell {
+            background: var(--surface);
+            display: flex;
+            flex-direction: column;
+            max-height: 86vh;
+        }
+        .rule-demo-head {
+            padding: 14px 18px;
+            border-bottom: 1px solid var(--grey-200);
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 12px;
+        }
+        .rule-demo-head h3 {
+            margin: 0;
+            font-size: 15.5px;
+            font-weight: 700;
+            color: var(--grey-900);
+            line-height: 1.3;
+        }
+        .rule-demo-body {
+            padding: 16px 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            overflow-y: auto;
+        }
+        .rule-chat-stage {
+            background: var(--canvas);
+            border: 1px solid var(--grey-200);
+            border-radius: var(--radius-lg);
+            padding: 14px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .rule-chat-row {
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            max-width: 88%;
+        }
+        .rule-chat-row.is-user {
+            align-self: flex-end;
+            align-items: flex-end;
+        }
+        .rule-chat-row.is-bot {
+            align-self: flex-start;
+            align-items: flex-start;
+        }
+        .rule-chat-meta {
+            font-size: 11px;
+            font-weight: 600;
+            color: var(--grey-500);
+            padding: 0 4px;
+        }
+        .rule-chat-bubble {
+            padding: 9px 12px;
+            font-size: 13px;
+            line-height: 1.45;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+        .rule-chat-row.is-user .rule-chat-bubble {
+            background: var(--primary-500);
+            color: #ffffff;
+            border-radius: 14px 14px 4px 14px;
+        }
+        .rule-chat-row.is-bot .rule-chat-bubble {
+            background: var(--surface);
+            color: var(--grey-900);
+            border: 1px solid var(--grey-200);
+            border-radius: 14px 14px 14px 4px;
+            box-shadow: 0 1px 2px hsla(215, 25%, 15%, 0.04);
+        }
+        .rule-chat-sys {
+            align-self: center;
+            padding: 4px 11px;
+            border-radius: 999px;
+            font-size: 11.5px;
+            font-weight: 600;
+            text-align: center;
+            max-width: 96%;
+        }
+        .rule-chat-sys.tone-err { background: var(--err-bg); color: var(--err-fg); }
+        .rule-chat-sys.tone-ok { background: var(--ok-bg); color: var(--ok-fg); }
+        .rule-chat-sys.tone-warn { background: var(--warn-bg); color: var(--warn-fg); }
+        .rule-chat-sys.tone-cf { background: var(--cf-bg); color: var(--cf-fg); }
+        .rule-chat-sys.tone-luna { background: var(--luna-bg); color: var(--luna-fg); }
+        .rule-demo-note {
+            padding: 10px 12px;
+            border-radius: var(--radius-md);
+            background: var(--well);
+            font-size: 12.5px;
+            color: var(--grey-700);
+            line-height: 1.45;
+        }
+        .rule-demo-foot {
+            padding: 12px 18px;
+            border-top: 1px solid var(--grey-200);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+        }
+
         /* 4 Clean F1 KPI Cards */
         .rules-kpi-grid {
             display: grid;

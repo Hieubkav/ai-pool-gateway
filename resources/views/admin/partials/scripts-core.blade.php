@@ -784,7 +784,78 @@
             }
         }
 
-        // === Tab: Quy chuẩn & Lưu trữ — 3 Sub-Tabs + 0ms Live Rule Tester ===
+        // === Tab: Quy chuẩn & Lưu trữ — Single-Table Sub-Tabs + Chat Example Popup + 0ms Live Rule Tester ===
+        var activeRuleDemoPayload = null;
+
+        function openRuleDemoModal(demo) {
+            var dlg = document.getElementById('rule-demo-modal');
+            if (!dlg || !demo) return;
+            activeRuleDemoPayload = demo;
+
+            var toneMap = { err: 'pill-err', ok: 'pill-ok', warn: 'pill-warn', cf: 'pill-cf', luna: 'pill-luna' };
+            var badgeEl = document.getElementById('rule-demo-badge');
+            var titleEl = document.getElementById('rule-demo-title');
+            var chatEl = document.getElementById('rule-demo-chat');
+            var noteEl = document.getElementById('rule-demo-note');
+            var tryBtn = document.getElementById('rule-demo-try-btn');
+
+            if (badgeEl) {
+                badgeEl.className = 'pill ' + (toneMap[demo.tone] || 'pill-neutral');
+                badgeEl.textContent = demo.badge || 'Ví dụ';
+            }
+            if (titleEl) titleEl.textContent = demo.title || 'Ví dụ đoạn chat';
+
+            var esc = function (s) {
+                return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            };
+
+            if (chatEl) {
+                var msgs = Array.isArray(demo.messages) ? demo.messages : [];
+                chatEl.innerHTML = msgs.map(function (m) {
+                    if (m.role === 'system') {
+                        return '<div class="rule-chat-sys tone-' + esc(m.tone || demo.tone || 'cf') + '">' + esc(m.text) + '</div>';
+                    }
+                    var cls = m.role === 'user' ? 'is-user' : 'is-bot';
+                    var metaHtml = m.meta ? '<div class="rule-chat-meta">' + esc(m.meta) + '</div>' : '';
+                    return '<div class="rule-chat-row ' + cls + '">'
+                        + metaHtml
+                        + '<div class="rule-chat-bubble">' + esc(m.text) + '</div>'
+                        + '</div>';
+                }).join('');
+            }
+
+            if (noteEl) {
+                noteEl.textContent = demo.note || '';
+                noteEl.hidden = !demo.note;
+            }
+            if (tryBtn) {
+                tryBtn.hidden = !demo.test_input;
+            }
+
+            if (typeof dlg.showModal === 'function') {
+                dlg.showModal();
+            }
+        }
+
+        function runRuleDemoInTester() {
+            var dlg = document.getElementById('rule-demo-modal');
+            if (dlg && dlg.open) dlg.close();
+            if (!activeRuleDemoPayload || !activeRuleDemoPayload.test_input) return;
+            switchRulesSubTab('tester');
+            if (typeof window.fillRulesPreset === 'function') {
+                window.fillRulesPreset(activeRuleDemoPayload.test_input, !!activeRuleDemoPayload.test_media);
+            }
+        }
+
+        (function initRuleDemoBackdrop() {
+            var dlg = document.getElementById('rule-demo-modal');
+            if (dlg) {
+                dlg.addEventListener('click', function (e) {
+                    if (e.target === dlg) dlg.close();
+                });
+            }
+        })();
+
         function switchRulesSubTab(sub) {
             document.querySelectorAll('[data-rules-sub]').forEach(function (btn) {
                 var active = btn.getAttribute('data-rules-sub') === sub;
