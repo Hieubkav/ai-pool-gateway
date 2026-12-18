@@ -8,7 +8,6 @@
         'price_output_per_1m' => 0.50,
         'has_db_overrides' => false,
     ];
-    $todayVn = \Carbon\CarbonImmutable::now('Asia/Ho_Chi_Minh')->format('Y-m-d');
     $currentBudgetVnd = (int) round(((float) $ls['budget_usd']) * ((int) $ls['usd_to_vnd']));
     $spentVnd = (int) ($poolUsage['luna_cost_vnd'] ?? 0);
     $remainVnd = (int) ($poolUsage['luna_remaining_vnd'] ?? max(0, $currentBudgetVnd - $spentVnd));
@@ -32,7 +31,7 @@
         <form method="POST" action="{{ route('admin.settings.luna') }}" style="display:flex;flex-direction:column;gap:14px;">
             @csrf
 
-            <div class="settings-grid-3">
+            <div class="form-grid">
                 <div class="f-group">
                     <div class="settings-label-row">
                         <label for="set-luna-budget-usd">Ngân sách ($)</label>
@@ -67,31 +66,6 @@
                         class="input-well settings-input num"
                         oninput="syncLunaBudgetPreview()"
                         required
-                    >
-                </div>
-
-                <div class="f-group">
-                    <div class="settings-label-row">
-                        <label for="set-luna-budget-since">Tính từ ngày</label>
-                        <span style="display:inline-flex;gap:6px;">
-                            <button
-                                type="button"
-                                class="settings-mini-act"
-                                onclick="document.getElementById('set-luna-budget-since').value='{{ $todayVn }}';"
-                            >Hôm nay</button>
-                            <button
-                                type="button"
-                                class="settings-mini-act is-muted"
-                                onclick="document.getElementById('set-luna-budget-since').value='';"
-                            >Xóa</button>
-                        </span>
-                    </div>
-                    <input
-                        id="set-luna-budget-since"
-                        type="date"
-                        name="budget_since"
-                        value="{{ old('budget_since', $ls['budget_since']) }}"
-                        class="input-well settings-input num"
                     >
                 </div>
             </div>
