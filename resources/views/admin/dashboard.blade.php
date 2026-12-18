@@ -426,6 +426,53 @@
         </main>
     </div>
 
+    {{-- Popup xem chi tiết từng Hằng số / Bộ lọc (Read-only CRUD Inspector) --}}
+    <dialog class="modal const-detail-modal" id="const-detail-modal" aria-labelledby="const-detail-title">
+        <div class="rule-demo-shell">
+            <div class="rule-demo-head">
+                <div style="min-width:0;">
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px;">
+                        <span id="const-detail-key" class="mono const-key-badge"></span>
+                        <span id="const-detail-status" class="pill pill-ok" style="font-size:11px;">Đang bật</span>
+                        <span id="const-detail-source" class="f-hint mono" style="font-size:11px;"></span>
+                    </div>
+                    <h3 id="const-detail-title">Chi tiết hằng số</h3>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('const-detail-modal').close()">Đóng</button>
+            </div>
+
+            <div class="rule-demo-body" style="gap:14px;">
+                <div class="const-why-box">
+                    <div class="const-sec-lbl">Lý do áp dụng</div>
+                    <p id="const-detail-why" style="margin:4px 0 0;font-size:13px;color:var(--grey-800);line-height:1.5;"></p>
+                </div>
+
+                <div id="const-detail-items-wrap" hidden>
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+                        <span class="const-sec-lbl" id="const-detail-items-lbl">Giá trị đang áp dụng</span>
+                        <span class="log-count-pill num" id="const-detail-items-count"></span>
+                    </div>
+                    <div id="const-detail-items-body"></div>
+                </div>
+
+                <div id="const-detail-demo-wrap" hidden>
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+                        <span class="const-sec-lbl">Ví dụ đoạn chat minh họa</span>
+                        <span id="const-detail-demo-badge" class="pill pill-ok" style="font-size:10.5px;"></span>
+                    </div>
+                    <div class="rule-chat-stage" id="const-detail-demo-chat"></div>
+                </div>
+            </div>
+
+            <div class="rule-demo-foot">
+                <span class="f-hint" style="font-size:11.5px;">Chế độ chỉ xem · Đọc trực tiếp từ code (SSOT)</span>
+                <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('const-detail-modal').close()" style="padding:6px 14px;">
+                    Đóng
+                </button>
+            </div>
+        </div>
+    </dialog>
+
     {{-- Popup xem ví dụ đoạn chat minh họa cho từng quy tắc / hằng số --}}
     <dialog class="modal rule-demo-modal" id="rule-demo-modal" aria-labelledby="rule-demo-title">
         <div class="rule-demo-shell">

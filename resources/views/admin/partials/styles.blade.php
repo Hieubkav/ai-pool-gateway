@@ -2307,9 +2307,100 @@
             color: var(--grey-700);
         }
 
-        /* Rule Chat-Example Popup Modal */
+        /* Rule Chat-Example & Constant Inspector Modals */
         dialog.modal.rule-demo-modal {
             width: min(560px, calc(100vw - 24px));
+        }
+        dialog.modal.const-detail-modal {
+            width: min(680px, calc(100vw - 24px));
+        }
+        .const-key-badge {
+            display: inline-flex;
+            align-items: center;
+            padding: 2px 8px;
+            border-radius: 6px;
+            background: var(--primary-100);
+            color: var(--primary-700);
+            font-size: 11px;
+            font-weight: 700;
+        }
+        .const-sec-lbl {
+            font-size: 11px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: var(--grey-500);
+        }
+        .const-why-box {
+            padding: 11px 14px;
+            border-radius: var(--radius-md);
+            background: var(--well);
+            border-left: 3px solid var(--primary-500);
+        }
+        .const-chips-grid {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            padding: 10px 12px;
+            border-radius: var(--radius-md);
+            background: var(--canvas);
+            border: 1px solid var(--grey-200);
+            max-height: 200px;
+            overflow-y: auto;
+        }
+        .const-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 3px 8px;
+            border-radius: 6px;
+            background: var(--surface);
+            border: 1px solid var(--grey-200);
+            font-size: 12px;
+            color: var(--grey-900);
+        }
+        .const-chip-idx {
+            font-size: 10.5px;
+            color: var(--grey-400);
+            font-weight: 600;
+        }
+        .const-pairs-wrap {
+            border: 1px solid var(--grey-200);
+            border-radius: var(--radius-md);
+            overflow: hidden;
+            max-height: 220px;
+            overflow-y: auto;
+        }
+        .const-pairs-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 12.5px;
+        }
+        .const-pairs-table th {
+            padding: 6px 10px;
+            font-size: 11px;
+            background: var(--canvas);
+            color: var(--grey-500);
+            border-bottom: 1px solid var(--grey-200);
+            position: sticky;
+            top: 0;
+        }
+        .const-pairs-table td {
+            padding: 6px 10px;
+            border-bottom: 1px solid var(--grey-100);
+        }
+        .const-bullets-box {
+            margin: 0;
+            padding: 10px 14px 10px 28px;
+            border-radius: var(--radius-md);
+            background: var(--canvas);
+            border: 1px solid var(--grey-200);
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+            font-size: 12.5px;
+            color: var(--grey-800);
+            line-height: 1.5;
         }
         .rule-demo-shell {
             background: var(--surface);

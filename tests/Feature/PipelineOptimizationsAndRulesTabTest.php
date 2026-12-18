@@ -338,6 +338,10 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         $constPage->assertSee('ChatboxFormattingProcessor');
         $constPage->assertSee('EPHEMERAL_REALTIME_GUARD');
         $constPage->assertSee('luu tru website');
+        $constPage->assertSee('Thao tác');
+        $constPage->assertSee('Chi tiết');
+        $constPage->assertSee('id="const-detail-modal"', false);
+        $constPage->assertDontSee('Xem chi tiết toàn bộ danh sách hằng số gốc trong LeadAndSummaryExtractor');
         $page->assertSee('ai_faq_caches');
         $page->assertSee('ai_chunk_embeddings');
         $page->assertSee('cf_request_logs');

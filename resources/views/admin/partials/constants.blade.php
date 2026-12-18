@@ -7,11 +7,10 @@
     $f7aRules = $cs['f7a_rules'] ?? [];
     $f7bRules = $cs['f7b_rules'] ?? [];
     $cacheExclusions = $cs['cache_exclusion_rules'] ?? [];
-    $rawLead = $cs['raw_lead_constants'] ?? [];
 @endphp
 
 <div class="rules-shell">
-    {{-- Top Bar: 6 Single-Table Sub-Tabs (1 hàng gọn, không rớt badge mồ côi) --}}
+    {{-- Top Bar: 6 Single-Table Sub-Tabs --}}
     <div class="rules-topbar">
         <div class="seg-group rules-subtabs" role="tablist" aria-label="Nhóm hằng số và bộ lọc">
             <button type="button" class="seg-btn" role="tab" data-const-sub="lead" aria-pressed="true" aria-selected="true" onclick="switchConstantsSubTab('lead')">
@@ -49,13 +48,12 @@
                             <th class="rules-col-idx">#</th>
                             <th class="rules-col-key">Hằng số &amp; Quy mô</th>
                             <th>Mô tả</th>
-                            <th class="th-num rules-col-act">Ví dụ</th>
+                            <th class="th-num rules-col-act">Thao tác</th>
                         </tr>
                     </thead>
                     <tbody>
                         @foreach ($leadRules as $idx => $rule)
-                            @php $hasDemo = ! empty($rule['demo']); @endphp
-                            <tr @if ($hasDemo) class="is-row-clickable" onclick="openRuleDemoModal(@js($rule['demo']))" @endif>
+                            <tr class="is-row-clickable" onclick="openConstDetailModal(@js($rule))">
                                 <td class="rules-col-idx num">{{ $idx + 1 }}</td>
                                 <td class="rules-col-key">
                                     <div class="rules-cell-name">{{ $rule['title'] }}</div>
@@ -69,59 +67,13 @@
                                 </td>
                                 <td class="rules-cell-desc">{{ $rule['desc'] }}</td>
                                 <td class="td-num rules-col-act">
-                                    @if ($hasDemo)
-                                        <button type="button" class="log-read-btn" onclick="event.stopPropagation(); openRuleDemoModal(@js($rule['demo']))">Xem chat</button>
-                                    @else
-                                        <span class="rules-status-txt is-on">● Bật</span>
-                                    @endif
+                                    <button type="button" class="log-read-btn" onclick="event.stopPropagation(); openConstDetailModal(@js($rule))">Chi tiết</button>
                                 </td>
                             </tr>
                         @endforeach
                     </tbody>
                 </table>
             </div>
-
-            <details class="rules-dev-drawer">
-                <summary>Xem chi tiết toàn bộ danh sách hằng số gốc trong LeadAndSummaryExtractor</summary>
-                <div class="rules-dev-regex-wrap">
-                    @if (! empty($rawLead['legacy_mobile_prefix_map']))
-                        <div class="rules-dev-regex-group">
-                            <strong>LEGACY_MOBILE_PREFIX_MAP ({{ count($rawLead['legacy_mobile_prefix_map']) }} đầu số 11 → 10)</strong>
-                            <code class="rules-regex-code mono">{{ collect($rawLead['legacy_mobile_prefix_map'])->map(fn ($new, $old) => $old.'→'.$new)->implode(' · ') }}</code>
-                        </div>
-                    @endif
-                    @if (! empty($rawLead['fake_test_phones']))
-                        <div class="rules-dev-regex-group">
-                            <strong>FAKE_TEST_PHONES ({{ count($rawLead['fake_test_phones']) }} số ảo)</strong>
-                            <code class="rules-regex-code mono">{{ implode(' · ', $rawLead['fake_test_phones']) }}</code>
-                        </div>
-                    @endif
-                    @if (! empty($rawLead['invalid_name_keywords']))
-                        <div class="rules-dev-regex-group">
-                            <strong>INVALID_NAME_KEYWORDS ({{ count($rawLead['invalid_name_keywords']) }} từ ASCII)</strong>
-                            <code class="rules-regex-code mono">{{ implode(', ', $rawLead['invalid_name_keywords']) }}</code>
-                        </div>
-                    @endif
-                    @if (! empty($rawLead['exact_diacritic_invalid_phrases']))
-                        <div class="rules-dev-regex-group">
-                            <strong>EXACT_DIACRITIC_INVALID_PHRASES ({{ count($rawLead['exact_diacritic_invalid_phrases']) }} cụm có dấu)</strong>
-                            <code class="rules-regex-code mono">{{ implode(', ', $rawLead['exact_diacritic_invalid_phrases']) }}</code>
-                        </div>
-                    @endif
-                    @if (! empty($rawLead['standalone_exact_invalid_words']))
-                        <div class="rules-dev-regex-group">
-                            <strong>STANDALONE_EXACT_INVALID_WORDS ({{ count($rawLead['standalone_exact_invalid_words']) }} từ đơn)</strong>
-                            <code class="rules-regex-code mono">{{ implode(', ', $rawLead['standalone_exact_invalid_words']) }}</code>
-                        </div>
-                    @endif
-                    @if (! empty($rawLead['exact_diacritic_invalid_words']))
-                        <div class="rules-dev-regex-group">
-                            <strong>EXACT_DIACRITIC_INVALID_WORDS ({{ count($rawLead['exact_diacritic_invalid_words']) }} từ cấm trong cụm)</strong>
-                            <code class="rules-regex-code mono">{{ implode(', ', $rawLead['exact_diacritic_invalid_words']) }}</code>
-                        </div>
-                    @endif
-                </div>
-            </details>
         </section>
     </div>
 
@@ -139,13 +91,12 @@
                             <th class="rules-col-idx">#</th>
                             <th class="rules-col-key">Hằng số &amp; Quy tắc</th>
                             <th>Mô tả</th>
-                            <th class="th-num rules-col-act">Ví dụ</th>
+                            <th class="th-num rules-col-act">Thao tác</th>
                         </tr>
                     </thead>
                     <tbody>
                         @foreach ($memoryRules as $idx => $rule)
-                            @php $hasDemo = ! empty($rule['demo']); @endphp
-                            <tr @if ($hasDemo) class="is-row-clickable" onclick="openRuleDemoModal(@js($rule['demo']))" @endif>
+                            <tr class="is-row-clickable" onclick="openConstDetailModal(@js($rule))">
                                 <td class="rules-col-idx num">{{ $idx + 1 }}</td>
                                 <td class="rules-col-key">
                                     <div class="rules-cell-name">{{ $rule['title'] }}</div>
@@ -156,11 +107,7 @@
                                 </td>
                                 <td class="rules-cell-desc">{{ $rule['desc'] }}</td>
                                 <td class="td-num rules-col-act">
-                                    @if ($hasDemo)
-                                        <button type="button" class="log-read-btn" onclick="event.stopPropagation(); openRuleDemoModal(@js($rule['demo']))">Xem chat</button>
-                                    @else
-                                        <span class="rules-status-txt is-on">● Bật</span>
-                                    @endif
+                                    <button type="button" class="log-read-btn" onclick="event.stopPropagation(); openConstDetailModal(@js($rule))">Chi tiết</button>
                                 </td>
                             </tr>
                         @endforeach
@@ -192,18 +139,38 @@
                     <thead>
                         <tr>
                             <th class="rules-col-idx">#</th>
-                            <th style="width:150px;">Từ gốc</th>
+                            <th style="width:165px;">Từ gốc</th>
                             <th>Cụm từ đồng nghĩa cùng nhóm</th>
-                            <th class="th-num" style="width:68px;">Số từ</th>
+                            <th class="th-num rules-col-act">Thao tác</th>
                         </tr>
                     </thead>
                     <tbody id="const-syn-tbody">
                         @foreach ($synonymRows as $idx => $row)
-                            <tr data-syn-row="{{ strtolower(implode(' ', $row['terms'])) }}">
+                            @php
+                                $synDetail = [
+                                    'key' => 'SYNONYM_GROUP_#'.($idx + 1),
+                                    'source' => 'Nlp/Data/vietnamese_synonym_groups.php',
+                                    'title' => 'Nhóm đồng nghĩa: '.$row['head'],
+                                    'value' => $row['count'].' cụm từ',
+                                    'desc' => 'Khi khách gõ bất kỳ cụm nào trong nhóm này, PHP RAG & BGE-M3 tự mở rộng tìm kiếm sang toàn bộ các từ đồng nghĩa Việt–Anh tương đương.',
+                                    'why' => 'Khách hàng thường gọi cùng 1 dịch vụ theo nhiều cách khác nhau (tiếng Việt, viết tắt, tiếng Anh). Nhóm đồng nghĩa giúp tìm đúng tài liệu dù câu hỏi không trùng nguyên văn tiêu đề, đồng thời ưu tiên khớp cụm dài trước để không loãng nghĩa.',
+                                    'items_type' => 'chips',
+                                    'items' => $row['terms'],
+                                    'enabled' => true,
+                                ];
+                            @endphp
+                            <tr class="is-row-clickable" data-syn-row="{{ strtolower(implode(' ', $row['terms'])) }}" onclick="openConstDetailModal(@js($synDetail))">
                                 <td class="rules-col-idx num">{{ $idx + 1 }}</td>
-                                <td class="rules-cell-name">{{ $row['head'] }}</td>
+                                <td>
+                                    <div class="rules-cell-name">{{ $row['head'] }}</div>
+                                    <div class="rules-cell-meta-row">
+                                        <span class="rules-metric-pill num">{{ $row['count'] }} từ</span>
+                                    </div>
+                                </td>
                                 <td class="rules-cell-desc mono" style="font-size:12px;">{{ implode(' · ', $row['terms']) }}</td>
-                                <td class="td-num num" style="font-weight:600;color:var(--grey-700);">{{ $row['count'] }}</td>
+                                <td class="td-num rules-col-act">
+                                    <button type="button" class="log-read-btn" onclick="event.stopPropagation(); openConstDetailModal(@js($synDetail))">Chi tiết</button>
+                                </td>
                             </tr>
                         @endforeach
                     </tbody>
@@ -226,13 +193,12 @@
                             <th class="rules-col-idx">#</th>
                             <th class="rules-col-key">Mã lỗi &amp; Nhóm</th>
                             <th>Mô tả</th>
-                            <th class="th-num rules-col-act">Ví dụ</th>
+                            <th class="th-num rules-col-act">Thao tác</th>
                         </tr>
                     </thead>
                     <tbody>
                         @foreach ($f7aRules as $idx => $rule)
-                            @php $hasDemo = ! empty($rule['demo']); @endphp
-                            <tr @if ($hasDemo) class="is-row-clickable" onclick="openRuleDemoModal(@js($rule['demo']))" @endif>
+                            <tr class="is-row-clickable" onclick="openConstDetailModal(@js($rule))">
                                 <td class="rules-col-idx num">{{ $idx + 1 }}</td>
                                 <td class="rules-col-key">
                                     <div class="rules-cell-name">{{ $rule['title'] }}</div>
@@ -243,13 +209,7 @@
                                 </td>
                                 <td class="rules-cell-desc">{{ $rule['desc'] }}</td>
                                 <td class="td-num rules-col-act">
-                                    @if ($hasDemo)
-                                        <button type="button" class="log-read-btn" onclick="event.stopPropagation(); openRuleDemoModal(@js($rule['demo']))">Xem chat</button>
-                                    @else
-                                        <span class="rules-status-txt {{ ! empty($rule['enabled']) ? 'is-on' : 'is-off' }}">
-                                            ● {{ ! empty($rule['enabled']) ? 'Bật' : 'Tắt' }}
-                                        </span>
-                                    @endif
+                                    <button type="button" class="log-read-btn" onclick="event.stopPropagation(); openConstDetailModal(@js($rule))">Chi tiết</button>
                                 </td>
                             </tr>
                         @endforeach
@@ -273,13 +233,12 @@
                             <th class="rules-col-idx">#</th>
                             <th class="rules-col-key">Bộ xử lý (Class)</th>
                             <th>Mô tả</th>
-                            <th class="th-num rules-col-act">Ví dụ</th>
+                            <th class="th-num rules-col-act">Thao tác</th>
                         </tr>
                     </thead>
                     <tbody>
                         @foreach ($f7bRules as $idx => $rule)
-                            @php $hasDemo = ! empty($rule['demo']); @endphp
-                            <tr @if ($hasDemo) class="is-row-clickable" onclick="openRuleDemoModal(@js($rule['demo']))" @endif>
+                            <tr class="is-row-clickable" onclick="openConstDetailModal(@js($rule))">
                                 <td class="rules-col-idx num">{{ $idx + 1 }}</td>
                                 <td class="rules-col-key">
                                     <div class="rules-cell-name">{{ $rule['title'] }}</div>
@@ -290,11 +249,7 @@
                                 </td>
                                 <td class="rules-cell-desc">{{ $rule['desc'] }}</td>
                                 <td class="td-num rules-col-act">
-                                    @if ($hasDemo)
-                                        <button type="button" class="log-read-btn" onclick="event.stopPropagation(); openRuleDemoModal(@js($rule['demo']))">Xem chat</button>
-                                    @else
-                                        <span class="rules-status-txt is-on">● Bật</span>
-                                    @endif
+                                    <button type="button" class="log-read-btn" onclick="event.stopPropagation(); openConstDetailModal(@js($rule))">Chi tiết</button>
                                 </td>
                             </tr>
                         @endforeach
@@ -318,13 +273,12 @@
                             <th class="rules-col-idx">#</th>
                             <th class="rules-col-key">Hằng số &amp; Điều kiện</th>
                             <th>Mô tả</th>
-                            <th class="th-num rules-col-act">Ví dụ</th>
+                            <th class="th-num rules-col-act">Thao tác</th>
                         </tr>
                     </thead>
                     <tbody>
                         @foreach ($cacheExclusions as $idx => $rule)
-                            @php $hasDemo = ! empty($rule['demo']); @endphp
-                            <tr @if ($hasDemo) class="is-row-clickable" onclick="openRuleDemoModal(@js($rule['demo']))" @endif>
+                            <tr class="is-row-clickable" onclick="openConstDetailModal(@js($rule))">
                                 <td class="rules-col-idx num">{{ $idx + 1 }}</td>
                                 <td class="rules-col-key">
                                     <div class="rules-cell-name">{{ $rule['title'] }}</div>
@@ -335,13 +289,7 @@
                                 </td>
                                 <td class="rules-cell-desc">{{ $rule['desc'] }}</td>
                                 <td class="td-num rules-col-act">
-                                    @if ($hasDemo)
-                                        <button type="button" class="log-read-btn" onclick="event.stopPropagation(); openRuleDemoModal(@js($rule['demo']))">Xem chat</button>
-                                    @else
-                                        <span class="rules-status-txt {{ ! empty($rule['enabled']) ? 'is-on' : 'is-off' }}">
-                                            ● {{ ! empty($rule['enabled']) ? 'Bật' : 'Tắt' }}
-                                        </span>
-                                    @endif
+                                    <button type="button" class="log-read-btn" onclick="event.stopPropagation(); openConstDetailModal(@js($rule))">Chi tiết</button>
                                 </td>
                             </tr>
                         @endforeach

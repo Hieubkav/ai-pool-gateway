@@ -919,7 +919,114 @@
                     if (e.target === dlg) dlg.close();
                 });
             }
+            var cDlg = document.getElementById('const-detail-modal');
+            if (cDlg) {
+                cDlg.addEventListener('click', function (e) {
+                    if (e.target === cDlg) cDlg.close();
+                });
+            }
         })();
+
+        function openConstDetailModal(item) {
+            var dlg = document.getElementById('const-detail-modal');
+            if (!dlg || !item) return;
+
+            var esc = function (s) {
+                return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            };
+
+            var keyEl = document.getElementById('const-detail-key');
+            var statusEl = document.getElementById('const-detail-status');
+            var sourceEl = document.getElementById('const-detail-source');
+            var titleEl = document.getElementById('const-detail-title');
+            var whyEl = document.getElementById('const-detail-why');
+            var itemsWrap = document.getElementById('const-detail-items-wrap');
+            var itemsCount = document.getElementById('const-detail-items-count');
+            var itemsBody = document.getElementById('const-detail-items-body');
+            var demoWrap = document.getElementById('const-detail-demo-wrap');
+            var demoBadge = document.getElementById('const-detail-demo-badge');
+            var demoChat = document.getElementById('const-detail-demo-chat');
+
+            if (keyEl) keyEl.textContent = item.key || '';
+            if (statusEl) {
+                var on = item.enabled !== false;
+                statusEl.className = 'pill ' + (on ? 'pill-ok' : 'pill-neutral');
+                statusEl.textContent = on ? '● Đang bật' : '● Đang tắt';
+            }
+            if (sourceEl) sourceEl.textContent = item.source ? ('Nguồn: ' + item.source) : '';
+            if (titleEl) titleEl.textContent = item.title || 'Chi tiết hằng số';
+            if (whyEl) whyEl.textContent = item.why || item.desc || '';
+
+            var items = Array.isArray(item.items) ? item.items : [];
+            if (itemsWrap && itemsBody) {
+                if (items.length > 0) {
+                    itemsWrap.hidden = false;
+                    if (itemsCount) itemsCount.textContent = items.length + ' mục';
+
+                    if (item.items_type === 'pairs') {
+                        var hdrs = Array.isArray(item.items_headers) ? item.items_headers : ['Giá trị gốc', 'Giá trị sau chuẩn hóa'];
+                        itemsBody.innerHTML = '<div class="const-pairs-wrap"><table class="const-pairs-table"><thead><tr>'
+                            + '<th style="width:42px;text-align:center;">#</th>'
+                            + '<th>' + esc(hdrs[0]) + '</th>'
+                            + '<th style="width:28px;text-align:center;">→</th>'
+                            + '<th>' + esc(hdrs[1]) + '</th>'
+                            + '</tr></thead><tbody>'
+                            + items.map(function (p, i) {
+                                return '<tr>'
+                                    + '<td class="num" style="text-align:center;color:var(--grey-400);font-weight:600;">' + (i + 1) + '</td>'
+                                    + '<td class="mono" style="font-weight:600;color:var(--grey-800);">' + esc(p.left) + '</td>'
+                                    + '<td style="text-align:center;color:var(--grey-400);">→</td>'
+                                    + '<td class="mono" style="font-weight:700;color:var(--primary-700);">' + esc(p.right) + '</td>'
+                                    + '</tr>';
+                            }).join('')
+                            + '</tbody></table></div>';
+                    } else if (item.items_type === 'chips') {
+                        itemsBody.innerHTML = '<div class="const-chips-grid">'
+                            + items.map(function (v, i) {
+                                return '<span class="const-chip"><span class="const-chip-idx num">' + (i + 1) + '.</span><span class="mono">' + esc(v) + '</span></span>';
+                            }).join('')
+                            + '</div>';
+                    } else {
+                        itemsBody.innerHTML = '<ul class="const-bullets-box">'
+                            + items.map(function (v) { return '<li>' + esc(v) + '</li>'; }).join('')
+                            + '</ul>';
+                    }
+                } else {
+                    itemsWrap.hidden = true;
+                    itemsBody.innerHTML = '';
+                }
+            }
+
+            if (demoWrap && demoChat) {
+                var demo = item.demo && Array.isArray(item.demo.messages) && item.demo.messages.length ? item.demo : null;
+                if (demo) {
+                    var toneMap = { err: 'pill-err', ok: 'pill-ok', warn: 'pill-warn', cf: 'pill-cf', luna: 'pill-luna' };
+                    if (demoBadge) {
+                        demoBadge.className = 'pill ' + (toneMap[demo.tone] || 'pill-neutral');
+                        demoBadge.textContent = demo.badge || 'Ví dụ';
+                    }
+                    demoChat.innerHTML = demo.messages.map(function (m) {
+                        if (m.role === 'system') {
+                            return '<div class="rule-chat-sys tone-' + esc(m.tone || demo.tone || 'cf') + '">' + esc(m.text) + '</div>';
+                        }
+                        var cls = m.role === 'user' ? 'is-user' : 'is-bot';
+                        var metaHtml = m.meta ? '<div class="rule-chat-meta">' + esc(m.meta) + '</div>' : '';
+                        return '<div class="rule-chat-row ' + cls + '">'
+                            + metaHtml
+                            + '<div class="rule-chat-bubble">' + esc(m.text) + '</div>'
+                            + '</div>';
+                    }).join('');
+                    demoWrap.hidden = false;
+                } else {
+                    demoWrap.hidden = true;
+                    demoChat.innerHTML = '';
+                }
+            }
+
+            if (typeof dlg.showModal === 'function') {
+                dlg.showModal();
+            }
+        }
 
         function switchRulesSubTab(sub) {
             document.querySelectorAll('[data-rules-sub]').forEach(function (btn) {
