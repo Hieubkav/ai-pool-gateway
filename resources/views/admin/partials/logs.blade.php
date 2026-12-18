@@ -57,11 +57,9 @@
             <table class="logs-table">
                 <thead>
                     <tr>
-                        <th class="log-col-meta">Thời gian &amp; Nguồn</th>
+                        <th class="log-col-meta">Thời gian · Nhánh</th>
                         <th>Hội thoại (Hỏi → Đáp)</th>
-                        <th class="log-col-status">TT</th>
-                        <th class="th-num log-col-perf">Độ trễ / Tokens</th>
-                        <th class="th-num log-col-act"></th>
+                        <th class="th-num log-col-perf">Độ trễ · Tok</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -84,6 +82,14 @@
                                 : ($isLunaLog
                                     ? 'LUNA'
                                     : ($log->model && ! str_starts_with($log->model, '@cf/') ? 'GROQ' : ($keyLabel !== '' ? 'CF' : '')));
+                            $shortBranch = $isFastPath
+                                ? \Illuminate\Support\Str::after($keyLabel, ':')
+                                : ($keyLabel !== '' ? $keyLabel : '—');
+                            $isErrorRow = (int) $log->status_code !== 200;
+                            $durationMs = (int) $log->duration_ms;
+                            $msClass = $isErrorRow
+                                ? 'log-ms-err'
+                                : ($durationMs < 100 ? 'log-ms-fast' : ($durationMs >= 5000 ? 'log-ms-slow' : ''));
                             $logPayload = [
                                 'id' => $log->id,
                                 'time_vn' => $log->created_at?->timezone('Asia/Ho_Chi_Minh')->format('Y-m-d H:i:s'),
@@ -104,14 +110,25 @@
                                 'error_message' => $log->error_message,
                             ];
                         @endphp
-                        <tr class="is-row-clickable" onclick="openLogModal(@js($logPayload))">
-                            <td class="log-col-meta" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-                                <div class="num" style="font-size:12.5px;font-weight:600;color:var(--grey-900);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="{{ $sourceLabel }}">
+                        <tr class="is-row-clickable {{ $isErrorRow ? 'is-row-err' : '' }}" onclick="openLogModal(@js($logPayload))">
+                            <td class="log-col-meta">
+                                <div class="log-meta-top num" title="{{ $log->created_at?->timezone('Asia/Ho_Chi_Minh')->format('d/m/Y H:i:s') }} · {{ $sourceLabel }}">
                                     <span>{{ $log->created_at?->timezone('Asia/Ho_Chi_Minh')->format('d/m H:i') }}</span>
-                                    <span style="font-weight:500;color:var(--grey-500)">· {{ $sourceLabel }}</span>
+                                    <span class="log-meta-src">· {{ $sourceLabel }}</span>
                                 </div>
-                                <div class="mono" style="font-size:11px;color:var(--grey-500);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-                                    {{ $log->cf_key_label ?? '—' }}@if ($providerTag !== '') · {{ $providerTag }}@endif
+                                <div class="log-meta-sub">
+                                    @if ($isErrorRow)
+                                        <span class="log-badge log-badge-err num">✕ {{ $log->status_code }}</span>
+                                    @elseif ($isFastPath)
+                                        <span class="log-badge log-badge-ok">⚡ 0đ</span>
+                                    @elseif ($providerTag === 'LUNA')
+                                        <span class="log-badge log-badge-luna">◆ Luna</span>
+                                    @elseif ($providerTag === 'GROQ')
+                                        <span class="log-badge log-badge-groq">● Groq</span>
+                                    @elseif ($providerTag === 'CF')
+                                        <span class="log-badge log-badge-cf">☁ CF</span>
+                                    @endif
+                                    <span class="log-meta-key mono" title="{{ $keyLabel }}">{{ $shortBranch }}</span>
                                 </div>
                             </td>
                             <td style="min-width:0;">
@@ -123,43 +140,35 @@
                                             <div class="log-q" style="color:var(--grey-400);font-weight:400;">(Không có câu hỏi)</div>
                                         @endif
                                         @if ($satek !== null && (($satek['name'] ?? null) || ($satek['phone'] ?? null)))
-                                            <span class="pill pill-warn" style="font-size:10.5px;padding:1px 6px;flex-shrink:0;">Lead: {{ collect([$satek['name'], $satek['phone']])->filter()->implode(' · ') }}</span>
+                                            <span class="log-badge log-badge-lead" title="Khách để lại thông tin">Lead: {{ collect([$satek['name'], $satek['phone']])->filter()->implode(' · ') }}</span>
                                         @endif
                                     </div>
                                     <div class="log-line-sub">
                                         @if ($replyPreview !== '')
-                                            <div class="log-a" title="{{ $replyPreview }}">{{ $replyPreview }}</div>
+                                            <div class="log-a" title="{{ $replyPreview }}"><span class="log-reply-arrow" aria-hidden="true">↳</span>{{ $replyPreview }}</div>
                                         @elseif ($log->error_message)
-                                            <div class="log-err-line" style="font-size:12px;">Lỗi: {{ $log->error_message }}</div>
+                                            <div class="log-err-line"><span class="log-reply-arrow" aria-hidden="true">↳</span>Lỗi: {{ $log->error_message }}</div>
                                         @else
-                                            <div class="log-a">(Log cũ chưa lưu nội dung)</div>
+                                            <div class="log-a"><span class="log-reply-arrow" aria-hidden="true">↳</span>(Log cũ chưa lưu nội dung)</div>
                                         @endif
                                         @if ($satek !== null && ($satek['summary'] ?? null))
-                                            <span class="log-inline-summary" title="{{ $satek['summary'] }}">Summary: {{ \Illuminate\Support\Str::limit($satek['summary'], 52) }}</span>
+                                            <span class="log-inline-summary" title="{{ $satek['summary'] }}">· Summary: {{ \Illuminate\Support\Str::limit($satek['summary'], 56) }}</span>
                                         @endif
                                     </div>
                                 </div>
                             </td>
-                            <td class="log-col-status">
-                                @if ($log->status_code === 200)
-                                    <span class="status-ok-quiet num" style="font-size:12px;"><span class="status-dot" aria-hidden="true"></span>200</span>
-                                @else
-                                    <span class="pill pill-err num" style="font-size:11px;padding:1px 6px;">✕ {{ $log->status_code }}</span>
-                                @endif
-                            </td>
                             <td class="td-num log-col-perf">
-                                <div style="font-size:12.5px;font-weight:600;color:var(--grey-900);line-height:1.25;">{{ number_format($log->duration_ms) }} ms</div>
-                                <div style="font-size:11px;color:var(--grey-500);margin-top:1px;">
+                                <div class="log-ms {{ $msClass }}">{{ number_format($durationMs) }} ms</div>
+                                <div class="log-tok-sub">
                                     @if ($log->total_tokens)
                                         {{ number_format($log->total_tokens) }} tok
+                                    @else
+                                        0 tok
                                     @endif
-                                    @if ($log->neurons !== null)
-                                        {{ $log->total_tokens ? ' · ' : '' }}{{ number_format($log->neurons, 2) }} n
+                                    @if ($log->neurons !== null && (float) $log->neurons > 0)
+                                        · {{ number_format($log->neurons, 2) }} n
                                     @endif
                                 </div>
-                            </td>
-                            <td class="td-num log-col-act" aria-hidden="true">
-                                <span class="log-row-chevron">›</span>
                             </td>
                         </tr>
                     @endforeach

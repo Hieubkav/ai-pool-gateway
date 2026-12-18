@@ -779,23 +779,92 @@
         table.logs-table {
             table-layout: fixed;
         }
+        table.logs-table thead th {
+            font-size: 11px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--grey-500);
+            padding: 8px 14px;
+            background: hsl(214, 30%, 97%);
+        }
         table.logs-table td {
-            padding: 6px 12px;
+            padding: 8px 14px;
         }
-        .log-col-meta { width: 188px; }
-        .log-col-status { width: 66px; }
+        table.logs-table tbody tr:hover {
+            background: hsl(224, 60%, 98%);
+        }
+        table.logs-table tbody tr.is-row-err {
+            box-shadow: inset 3px 0 0 var(--err-accent);
+        }
+        table.logs-table tbody tr.is-row-err:hover {
+            background: hsl(356, 80%, 98%);
+        }
+        .log-col-meta { width: 184px; }
         .log-col-perf { width: 118px; }
-        .log-col-act { width: 32px; padding-left: 4px !important; padding-right: 10px !important; }
-        .log-row-chevron {
-            color: var(--grey-400);
-            font-size: 15px;
-            line-height: 1;
-            transition: color 120ms ease, transform 120ms ease;
-            display: inline-block;
+        .log-meta-top {
+            font-size: 12.5px;
+            font-weight: 600;
+            color: var(--grey-900);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            line-height: 1.3;
         }
-        tr.is-row-clickable:hover .log-row-chevron {
-            color: var(--primary-600);
-            transform: translateX(2px);
+        .log-meta-src {
+            font-weight: 400;
+            color: var(--grey-500);
+        }
+        .log-meta-sub {
+            margin-top: 3px;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            min-width: 0;
+        }
+        .log-meta-key {
+            font-size: 11px;
+            color: var(--grey-500);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .log-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+            padding: 2px 7px;
+            border-radius: 999px;
+            font-size: 11px;
+            font-weight: 600;
+            line-height: 1.15;
+            white-space: nowrap;
+            flex-shrink: 0;
+        }
+        .log-badge-ok { background: var(--ok-bg); color: var(--ok-fg); }
+        .log-badge-luna { background: var(--luna-bg); color: var(--luna-fg); }
+        .log-badge-groq { background: var(--groq-bg); color: var(--groq-fg); }
+        .log-badge-cf { background: var(--cf-bg); color: var(--cf-fg); }
+        .log-badge-err { background: var(--err-bg); color: var(--err-fg); }
+        .log-badge-lead { background: var(--warn-bg); color: var(--warn-fg); }
+        .log-ms {
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--grey-900);
+            line-height: 1.3;
+        }
+        .log-ms-fast { color: var(--ok-fg); }
+        .log-ms-slow { color: var(--warn-fg); }
+        .log-ms-err { color: var(--err-fg); }
+        .log-tok-sub {
+            font-size: 11.5px;
+            color: var(--grey-500);
+            margin-top: 2px;
+        }
+        .log-reply-arrow {
+            color: var(--grey-400);
+            margin-right: 4px;
+            font-weight: 500;
         }
         tbody tr:last-child td { border-bottom: 0; }
         tbody tr:hover { background: hsl(214, 40%, 99%); }
@@ -950,30 +1019,39 @@
         .log-q {
             flex: 1 1 auto;
             min-width: 0;
-            font-size: 13px;
+            font-size: 13.5px;
             font-weight: 600;
             color: var(--grey-900);
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
+            line-height: 1.35;
         }
         .log-a {
             flex: 1 1 auto;
             min-width: 0;
-            font-size: 12px;
+            font-size: 12.5px;
             color: var(--grey-500);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            line-height: 1.35;
+        }
+        .log-err-line {
+            flex: 1 1 auto;
+            min-width: 0;
+            font-size: 12.5px;
+            font-weight: 500;
+            color: var(--err-fg);
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
         }
         .log-inline-summary {
-            flex: 0 1 240px;
+            flex: 0 1 260px;
             min-width: 0;
-            font-size: 11px;
-            color: var(--grey-500);
-            background: var(--grey-100);
-            padding: 1px 7px;
-            border-radius: 999px;
+            font-size: 11.5px;
+            color: var(--grey-400);
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
