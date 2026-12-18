@@ -20,6 +20,8 @@
         $activeWidgets = $widgets->where('is_active', true)->count();
         $todayWidgetReq = $widgets->sum('today_requests');
         $currentTab = $activeTab ?? 'pool';
+        $lunaBudgetUsdTop = (float) ($poolUsage['luna_budget_usd'] ?? ($lunaSettings['budget_usd'] ?? 5.0));
+        $lunaBudgetUsdFmt = rtrim(rtrim(number_format($lunaBudgetUsdTop, 2, '.', ''), '0'), '.');
     @endphp
 
     <div class="accent-bar" aria-hidden="true"></div>
@@ -41,13 +43,14 @@
             </div>
         </div>
         <nav class="mobile-tabs" role="tablist" aria-label="Điều hướng quản trị">
-            <button type="button" class="mobile-tab" role="tab" data-tab-btn="pool" aria-selected="{{ $currentTab === 'pool' ? 'true' : 'false' }}">AI Key Pool ({{ $activePool }}/{{ $totalPool }})</button>
-            <button type="button" class="mobile-tab" role="tab" data-tab-btn="logs" aria-selected="{{ $currentTab === 'logs' ? 'true' : 'false' }}">Nhật ký ({{ number_format($recentLogs->total()) }})</button>
-            <button type="button" class="mobile-tab" role="tab" data-tab-btn="widgets" aria-selected="{{ $currentTab === 'widgets' ? 'true' : 'false' }}">CDN Widgets ({{ $widgets->count() }})</button>
-            <button type="button" class="mobile-tab" role="tab" data-tab-btn="tokens" aria-selected="{{ $currentTab === 'tokens' ? 'true' : 'false' }}">API Tokens ({{ $apiTokens->count() }})</button>
-            <button type="button" class="mobile-tab" role="tab" data-tab-btn="simulator" aria-selected="{{ $currentTab === 'simulator' ? 'true' : 'false' }}">FE Simulator</button>
-            <button type="button" class="mobile-tab" role="tab" data-tab-btn="rules" aria-selected="{{ $currentTab === 'rules' ? 'true' : 'false' }}">Quy chuẩn &amp; Lưu trữ</button>
-            <button type="button" class="mobile-tab" role="tab" data-tab-btn="rag" aria-selected="{{ $currentTab === 'rag' ? 'true' : 'false' }}">Test RAG PHP</button>
+            <button type="button" class="mobile-tab" role="tab" data-tab-btn="pool" aria-selected="{{ $currentTab === 'pool' ? 'true' : 'false' }}">Nguồn AI ({{ $activePool }}/{{ $totalPool }})</button>
+            <button type="button" class="mobile-tab" role="tab" data-tab-btn="logs" aria-selected="{{ $currentTab === 'logs' ? 'true' : 'false' }}">Hội thoại ({{ number_format($recentLogs->total()) }})</button>
+            <button type="button" class="mobile-tab" role="tab" data-tab-btn="widgets" aria-selected="{{ $currentTab === 'widgets' ? 'true' : 'false' }}">Khung chat ({{ $widgets->count() }})</button>
+            <button type="button" class="mobile-tab" role="tab" data-tab-btn="tokens" aria-selected="{{ $currentTab === 'tokens' ? 'true' : 'false' }}">Mã API ({{ $apiTokens->count() }})</button>
+            <button type="button" class="mobile-tab" role="tab" data-tab-btn="simulator" aria-selected="{{ $currentTab === 'simulator' ? 'true' : 'false' }}">Thử Bot</button>
+            <button type="button" class="mobile-tab" role="tab" data-tab-btn="rules" aria-selected="{{ $currentTab === 'rules' ? 'true' : 'false' }}">An ninh &amp; Quy tắc</button>
+            <button type="button" class="mobile-tab" role="tab" data-tab-btn="rag" aria-selected="{{ $currentTab === 'rag' ? 'true' : 'false' }}">Tra cứu kiến thức</button>
+            <button type="button" class="mobile-tab" role="tab" data-tab-btn="settings" aria-selected="{{ $currentTab === 'settings' ? 'true' : 'false' }}">Cài đặt</button>
         </nav>
     </header>
 
@@ -78,7 +81,7 @@
                 <button type="button" class="nav-item" role="tab" data-tab-btn="pool" aria-selected="{{ $currentTab === 'pool' ? 'true' : 'false' }}">
                     <span class="nav-item-left">
                         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
-                        <span>AI Key Pool</span>
+                        <span>Nguồn AI &amp; Key</span>
                     </span>
                     <span class="nav-count num">{{ $activePool }}/{{ $totalPool }}</span>
                 </button>
@@ -86,7 +89,7 @@
                 <button type="button" class="nav-item" role="tab" data-tab-btn="logs" aria-selected="{{ $currentTab === 'logs' ? 'true' : 'false' }}">
                     <span class="nav-item-left">
                         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-                        <span>Nhật ký Request</span>
+                        <span>Lịch sử hội thoại</span>
                     </span>
                     <span class="nav-count num">{{ number_format($recentLogs->total()) }}</span>
                 </button>
@@ -94,7 +97,7 @@
                 <button type="button" class="nav-item" role="tab" data-tab-btn="widgets" aria-selected="{{ $currentTab === 'widgets' ? 'true' : 'false' }}">
                     <span class="nav-item-left">
                         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-                        <span>CDN Widgets</span>
+                        <span>Khung chat Web</span>
                     </span>
                     <span class="nav-count num">{{ $widgets->count() }}</span>
                 </button>
@@ -102,7 +105,7 @@
                 <button type="button" class="nav-item" role="tab" data-tab-btn="tokens" aria-selected="{{ $currentTab === 'tokens' ? 'true' : 'false' }}">
                     <span class="nav-item-left">
                         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-                        <span>API Tokens</span>
+                        <span>Mã kết nối API</span>
                     </span>
                     <span class="nav-count num">{{ $apiTokens->count() }}</span>
                 </button>
@@ -110,7 +113,7 @@
                 <button type="button" class="nav-item" role="tab" data-tab-btn="simulator" aria-selected="{{ $currentTab === 'simulator' ? 'true' : 'false' }}">
                     <span class="nav-item-left">
                         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                        <span>FE Simulator</span>
+                        <span>Thử nghiệm Bot</span>
                     </span>
                     <span class="nav-count num">{{ $simulatorProfiles->count() }}</span>
                 </button>
@@ -118,7 +121,7 @@
                 <button type="button" class="nav-item" role="tab" data-tab-btn="rules" aria-selected="{{ $currentTab === 'rules' ? 'true' : 'false' }}">
                     <span class="nav-item-left">
                         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-                        <span>Quy chuẩn &amp; Lưu trữ</span>
+                        <span>An ninh &amp; Quy tắc</span>
                     </span>
                     <span class="nav-count num">F0–F8</span>
                 </button>
@@ -126,9 +129,17 @@
                 <button type="button" class="nav-item" role="tab" data-tab-btn="rag" aria-selected="{{ $currentTab === 'rag' ? 'true' : 'false' }}">
                     <span class="nav-item-left">
                         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                        <span>Test RAG PHP</span>
+                        <span>Tra cứu kiến thức</span>
                     </span>
                     <span class="nav-count num">0đ</span>
+                </button>
+
+                <button type="button" class="nav-item" role="tab" data-tab-btn="settings" aria-selected="{{ $currentTab === 'settings' ? 'true' : 'false' }}">
+                    <span class="nav-item-left">
+                        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                        <span>Cài đặt</span>
+                    </span>
+                    <span class="nav-count num">${{ $lunaBudgetUsdFmt }}</span>
                 </button>
             </nav>
 
@@ -269,7 +280,7 @@
                             <p id="page-desc">Theo dõi hạn mức Cloudflare, Groq &amp; Luna từ <code class="inline-code">.env</code>, cấp mã nhúng CDN và kiểm tra nhật ký.</p>
                         </div>
                     </div>
-                    <button type="button" id="page-primary-cta" class="btn btn-primary btn-md" onclick="openCreateModal()" @if (in_array($currentTab, ['simulator', 'rules'], true)) hidden @endif>
+                    <button type="button" id="page-primary-cta" class="btn btn-primary btn-md" onclick="openCreateModal()" @if (in_array($currentTab, ['simulator', 'rules', 'rag', 'settings'], true)) hidden @endif>
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
                         Tạo Key CDN
                     </button>
@@ -295,8 +306,8 @@
                     </div>
                 @endif
 
-                {{-- 4 Balanced KPI Cards (ẩn trên FE Simulator để ưu tiên tối đa không gian workbench) --}}
-                <section class="kpi-grid" id="global-kpi-strip" aria-label="Thống kê nhanh" @if (in_array($currentTab, ['simulator', 'rules'], true)) hidden @endif>
+                {{-- 4 Balanced KPI Cards (ẩn trên FE Simulator / Rules / RAG / Settings để ưu tiên tối đa không gian workbench) --}}
+                <section class="kpi-grid" id="global-kpi-strip" aria-label="Thống kê nhanh" @if (in_array($currentTab, ['simulator', 'rules', 'rag', 'settings'], true)) hidden @endif>
                     <button type="button" class="kpi-card is-clickable" onclick="switchTab('pool')">
                         <span class="kpi-label">Keys đang hoạt động</span>
                         <span class="kpi-value num">{{ $activePool }} <span class="kpi-unit">/ {{ $totalPool }}</span></span>
@@ -346,7 +357,7 @@
                     </button>
 
                     <button type="button" class="kpi-card is-clickable" onclick="switchTab('logs')">
-                        <span class="kpi-label">Nhật ký Request</span>
+                        <span class="kpi-label">Lịch sử hội thoại</span>
                         <span class="kpi-value num">{{ number_format($recentLogs->total()) }}</span>
                         <span class="kpi-sub">Mở bộ lọc &amp; chi tiết →</span>
                     </button>
@@ -379,6 +390,10 @@
 
                 <div data-tab-panel="rag" @if ($currentTab !== 'rag') hidden @endif>
                     @include('admin.partials.rag')
+                </div>
+
+                <div data-tab-panel="settings" @if ($currentTab !== 'settings') hidden @endif>
+                    @include('admin.partials.settings')
                 </div>
             </div>
         </main>
@@ -505,9 +520,10 @@
         </div>
 
         <div class="log-modal-tabs">
-            <div class="seg-group" role="tablist" aria-label="Chi tiết Request">
+            <div class="seg-group" role="tablist" aria-label="Chi tiết Hội thoại">
                 <button type="button" class="seg-btn" role="tab" data-log-tab="summary" aria-pressed="true" aria-selected="true" onclick="switchLogModalTab('summary')">Kết quả &amp; Summary</button>
                 <button type="button" class="seg-btn" role="tab" data-log-tab="flow" aria-pressed="false" aria-selected="false" onclick="switchLogModalTab('flow')">Sơ đồ F0 → F8</button>
+                <button type="button" class="seg-btn" role="tab" data-log-tab="context" aria-pressed="false" aria-selected="false" onclick="switchLogModalTab('context')">Ngữ cảnh AI</button>
                 <button type="button" class="seg-btn" role="tab" data-log-tab="messages" aria-pressed="false" aria-selected="false" onclick="switchLogModalTab('messages')">Messages gửi lên (<span id="log-tab-msg-count" class="num">0</span>)</button>
                 <button type="button" class="seg-btn" role="tab" data-log-tab="reasoning" aria-pressed="false" aria-selected="false" onclick="switchLogModalTab('reasoning')">Reasoning &amp; Raw <span id="log-tab-err-dot" class="pill pill-err" style="font-size:10px;padding:1px 6px;margin-left:4px;" hidden>Lỗi</span></button>
             </div>
@@ -582,7 +598,22 @@
                 </div>
             </div>
 
-            {{-- Tab 3: Messages gửi lên (User/Assistant trước, System Prompt thu gọn) --}}
+            {{-- Tab 3: Ngữ cảnh AI (3 tab con: PHP RAG · BGE-M3 · Luna / LLM + tô vàng từ đồng nghĩa) --}}
+            <div class="log-tab-panel" data-log-panel="context" hidden>
+                <div class="rag-dd-tabs" style="margin-bottom:12px;">
+                    <div class="seg-group" role="tablist" aria-label="3 tầng ngữ cảnh AI">
+                        <button type="button" class="seg-btn" role="tab" data-log-ctx-tab="php" aria-pressed="true" aria-selected="true" onclick="switchLogContextSubTab('php')" id="log-ctx-btn-php">PHP RAG</button>
+                        <button type="button" class="seg-btn" role="tab" data-log-ctx-tab="m3" aria-pressed="false" aria-selected="false" onclick="switchLogContextSubTab('m3')" id="log-ctx-btn-m3">BGE-M3</button>
+                        <button type="button" class="seg-btn" role="tab" data-log-ctx-tab="llm" aria-pressed="false" aria-selected="false" onclick="switchLogContextSubTab('llm')" id="log-ctx-btn-llm">Luna / LLM</button>
+                    </div>
+                    <span class="f-hint" id="log-ctx-hint">Soi riêng dữ liệu đầu vào từng tầng (có tô vàng từ đồng nghĩa)</span>
+                </div>
+                <div id="log-ctx-panel-php" data-log-ctx-panel="php"></div>
+                <div id="log-ctx-panel-m3" data-log-ctx-panel="m3" hidden></div>
+                <div id="log-ctx-panel-llm" data-log-ctx-panel="llm" hidden></div>
+            </div>
+
+            {{-- Tab 4: Messages gửi lên (User/Assistant trước, System Prompt thu gọn) --}}
             <div class="log-tab-panel" data-log-panel="messages" hidden>
                 <div id="log-input-memory-box" class="log-summary-card" style="background:var(--well);border-left-color:var(--grey-500);" hidden>
                     <span class="log-kv-label">Trí nhớ đầu vào trích từ System Prompt</span>

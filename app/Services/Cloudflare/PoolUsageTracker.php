@@ -19,6 +19,7 @@ class PoolUsageTracker
 
     public function __construct(
         private readonly PoolCacheKeys $keys = new PoolCacheKeys,
+        private readonly LunaBillingSettingsService $lunaBilling = new LunaBillingSettingsService,
     ) {}
 
     /**
@@ -150,10 +151,11 @@ class PoolUsageTracker
         $cfPercent = $cfKeys > 0 ? min(100.0, round($cfPercentSum / $cfKeys, 2)) : 0.0;
         $groqPercent = $groqKeys > 0 ? min(100.0, round($groqPercentSum / $groqKeys, 2)) : 0.0;
 
-        $usdToVnd = max((int) config('cloudflare.luna_usd_to_vnd', 25500), 1);
+        $lunaCfg = $this->lunaBilling->get();
+        $usdToVnd = $lunaCfg['usd_to_vnd'];
         $effectiveBudgetUsd = $totalLunaBudgetUsd > 0
             ? $totalLunaBudgetUsd
-            : max((float) config('cloudflare.luna_budget_usd', 5.0), 0.01);
+            : $lunaCfg['budget_usd'];
         $lunaCostUsd = round($totalLunaCostUsd, 6);
         $lunaCostVnd = (int) round($totalLunaCostUsd * $usdToVnd);
         $lunaBudgetVnd = (int) round($effectiveBudgetUsd * $usdToVnd);
@@ -455,9 +457,10 @@ class PoolUsageTracker
             $billablePrompt = max(0, (int) ($usage['total_tokens'] ?? 0));
         }
 
-        $inRate = max((float) config('cloudflare.luna_price_input_per_1m', 0.10), 0.0);
-        $cachedRate = max((float) config('cloudflare.luna_price_cached_input_per_1m', 0.01), 0.0);
-        $outRate = max((float) config('cloudflare.luna_price_output_per_1m', 0.50), 0.0);
+        $lunaCfg = $this->lunaBilling->get();
+        $inRate = $lunaCfg['price_input_per_1m'];
+        $cachedRate = $lunaCfg['price_cached_input_per_1m'];
+        $outRate = $lunaCfg['price_output_per_1m'];
 
         $microUsd = ($billablePrompt * $inRate) + ($cached * $cachedRate) + ($completion * $outRate);
 
@@ -470,10 +473,11 @@ class PoolUsageTracker
     private function lunaUsageOf(PoolKey $key, string $fp, string $status): array
     {
         $cache = $this->keys->store();
+        $lunaCfg = $this->lunaBilling->get();
         $reqLimit = max((int) config('cloudflare.luna_daily_requests_per_key', 5000), 1);
         $tokenLimit = max((int) config('cloudflare.luna_daily_tokens_per_key', 1000000), 1);
-        $budgetUsd = max((float) config('cloudflare.luna_budget_usd', 5.0), 0.01);
-        $usdToVnd = max((int) config('cloudflare.luna_usd_to_vnd', 25500), 1);
+        $budgetUsd = $lunaCfg['budget_usd'];
+        $usdToVnd = $lunaCfg['usd_to_vnd'];
         $budgetVnd = (int) round($budgetUsd * $usdToVnd);
 
         $reqUsed = (float) $cache->get($this->keys->lunaTotalUsed($fp), 0);
@@ -632,10 +636,15 @@ class PoolUsageTracker
             ->where('status_code', '>=', 200)
             ->where('status_code', '<', 300);
 
-        $budgetSince = trim((string) config('cloudflare.luna_budget_since', ''));
+        $budgetSince = $this->lunaBilling->get()['budget_since'];
         if ($budgetSince !== '') {
             try {
-                $lunaQuery->where('created_at', '>=', CarbonImmutable::parse($budgetSince));
+                $sinceBound = preg_match('/^\d{4}-\d{2}-\d{2}$/', $budgetSince) === 1
+                    ? CarbonImmutable::createFromFormat('Y-m-d', $budgetSince, 'Asia/Ho_Chi_Minh')
+                        ->startOfDay()
+                        ->setTimezone((string) config('app.timezone', 'UTC'))
+                    : CarbonImmutable::parse($budgetSince);
+                $lunaQuery->where('created_at', '>=', $sinceBound);
             } catch (Throwable) {
                 // Ignore malformed date
             }

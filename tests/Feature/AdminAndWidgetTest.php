@@ -936,4 +936,54 @@ class AdminAndWidgetTest extends TestCase
             ->assertDontSee('LOG_30MIN_AGO')
             ->assertDontSee('LOG_90DAYS_AGO');
     }
+
+    public function test_settings_tab_persists_luna_billing_to_db_and_updates_pool_summary(): void
+    {
+        config([
+            'admin.accounts' => [
+                'admin@example.com' => [
+                    'email' => 'admin@example.com',
+                    'password' => 'secret123',
+                ],
+            ],
+            'cloudflare.env_keys' => [
+                ['provider' => 'luna', 'name' => 'LUNA1', 'account_id' => 'openai', 'api_token' => 'sk-test-settings'],
+            ],
+            'cloudflare.luna_budget_usd' => 5.0,
+            'cloudflare.luna_usd_to_vnd' => 25500,
+        ]);
+
+        $this->post('/admin/login', [
+            'email' => 'admin@example.com',
+            'password' => 'secret123',
+        ])->assertRedirect('/admin');
+
+        $this->get('/admin?tab=settings')
+            ->assertOk()
+            ->assertSee('Ngân sách &amp; Đơn giá OpenAI Luna', false)
+            ->assertSee('data-log-tab="context"', false);
+
+        $this->post('/admin/settings/luna-billing', [
+            'budget_usd' => '20',
+            'usd_to_vnd' => '26000',
+            'budget_since' => '2026-12-01',
+            'price_input_per_1m' => '0.12',
+            'price_cached_input_per_1m' => '0.02',
+            'price_output_per_1m' => '0.60',
+        ])->assertRedirect(route('admin.dashboard', ['tab' => 'settings']));
+
+        $summary = app(\App\Services\Cloudflare\CfKeyPoolService::class)->poolUsageSummary();
+        $this->assertSame(20.0, (float) $summary['luna_budget_usd']);
+        $this->assertSame(520000, (int) $summary['luna_budget_vnd']);
+        $this->assertSame(26000, (int) $summary['luna_usd_to_vnd']);
+
+        // Reset back to .env defaults cleanly
+        $this->post('/admin/settings/luna-billing', [
+            'reset_defaults' => '1',
+        ])->assertRedirect(route('admin.dashboard', ['tab' => 'settings']));
+
+        $afterReset = app(\App\Services\Cloudflare\CfKeyPoolService::class)->poolUsageSummary();
+        $this->assertSame(5.0, (float) $afterReset['luna_budget_usd']);
+        $this->assertSame(127500, (int) $afterReset['luna_budget_vnd']);
+    }
 }

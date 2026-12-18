@@ -22,34 +22,49 @@
 
         var TAB_META = {
             pool: {
-                title: 'AI Key Pool',
-                desc: 'Xoay vòng tự động Cloudflare Workers AI & Groq từ file .env, theo dõi hạn mức theo ngày (UTC).'
+                title: 'Nguồn AI & Key',
+                desc: 'Quản lý khóa Cloudflare, Groq, Luna và theo dõi hạn mức sử dụng.'
             },
             logs: {
-                title: 'Nhật ký Request',
-                desc: 'Tra cứu hội thoại hỏi → đáp, tokens, Neurons và tốc độ xử lý theo giờ Việt Nam (GMT+7).'
+                title: 'Lịch sử hội thoại',
+                desc: 'Xem lại hỏi đáp khách hàng, ngữ cảnh AI và chi phí (giờ VN).'
             },
             widgets: {
-                title: 'CDN Chat Widgets',
-                desc: 'Cấp mã nhúng script cho từng website, khóa theo domain và đặt giới hạn câu hỏi mỗi ngày.'
+                title: 'Khung chat Web',
+                desc: 'Cấp mã nhúng khung chat cho từng website và đặt giới hạn theo ngày.'
             },
             tokens: {
-                title: 'Server API Tokens',
-                desc: 'Tạo Bearer Token chuẩn OpenAI để kết nối Satek CRM hoặc backend nội bộ vào Gateway.'
+                title: 'Mã kết nối API',
+                desc: 'Tạo mã xác thực để kết nối CRM hoặc hệ thống nội bộ vào Gateway.'
             },
             simulator: {
-                title: 'FE Config Simulator',
-                desc: 'Giả lập đầy đủ cấu hình BotConfig của Satek-Client-FE và test trực tiếp trên Pipeline thực tế (không lộ FE).'
+                title: 'Thử nghiệm Bot',
+                desc: 'Chạy thử cấu hình chatbot với kho kiến thức thật trước khi đưa lên web.'
             },
             rules: {
-                title: 'Quy chuẩn & Lưu trữ (F0 → F8)',
-                desc: 'Minh bạch toàn bộ ngưỡng chống spam, danh sách Guardrail an ninh, định tuyến AI và bản đồ lưu trữ DB/Cache đọc trực tiếp từ code.'
+                title: 'An ninh & Quy tắc',
+                desc: 'Xem và kiểm thử các lớp chống spam, lọc bảo mật và quy trình xử lý F0–F8.'
             },
             rag: {
-                title: 'Test RAG PHP',
-                desc: 'Chọn kho kiến thức, nhập câu hỏi khách hàng và xem ngay các đoạn tài liệu PHP RAG trích ra (0đ).'
+                title: 'Tra cứu kiến thức',
+                desc: 'Nhập thử câu hỏi để xem bộ lọc tìm đúng đoạn tài liệu nào trong kho.'
+            },
+            settings: {
+                title: 'Cài đặt',
+                desc: 'Chỉnh ngân sách nạp, tỷ giá và đơn giá OpenAI Luna lưu trực tiếp trong DB.'
             }
         };
+
+        function syncLunaBudgetPreview() {
+            var usdEl = document.getElementById('set-luna-budget-usd');
+            var rateEl = document.getElementById('set-luna-usd-vnd');
+            var hintEl = document.getElementById('set-luna-budget-vnd-hint');
+            if (!usdEl || !rateEl || !hintEl) return;
+            var usd = Math.max(0, Number(usdEl.value || 0));
+            var rate = Math.max(0, Number(rateEl.value || 0));
+            var vnd = Math.round(usd * rate);
+            hintEl.textContent = '≈ ' + vnd.toLocaleString('vi-VN') + 'đ theo tỷ giá bên cạnh';
+        }
 
         function switchTab(tab, updateUrl) {
             if (!TAB_META[tab]) tab = 'pool';
@@ -69,11 +84,11 @@
             var kpiStrip = document.getElementById('global-kpi-strip');
             var primaryCta = document.getElementById('page-primary-cta');
             if (kpiStrip) {
-                if (tab === 'simulator' || tab === 'rules' || tab === 'rag') kpiStrip.setAttribute('hidden', '');
+                if (tab === 'simulator' || tab === 'rules' || tab === 'rag' || tab === 'settings') kpiStrip.setAttribute('hidden', '');
                 else kpiStrip.removeAttribute('hidden');
             }
             if (primaryCta) {
-                if (tab === 'simulator' || tab === 'rules' || tab === 'rag') primaryCta.setAttribute('hidden', '');
+                if (tab === 'simulator' || tab === 'rules' || tab === 'rag' || tab === 'settings') primaryCta.setAttribute('hidden', '');
                 else primaryCta.removeAttribute('hidden');
             }
 
@@ -266,8 +281,191 @@
             }).join('\n');
         }
 
+        function switchLogContextSubTab(sub) {
+            document.querySelectorAll('[data-log-ctx-tab]').forEach(function (btn) {
+                var active = btn.getAttribute('data-log-ctx-tab') === sub;
+                btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+                btn.setAttribute('aria-selected', active ? 'true' : 'false');
+            });
+            document.querySelectorAll('[data-log-ctx-panel]').forEach(function (panel) {
+                if (panel.getAttribute('data-log-ctx-panel') === sub) {
+                    panel.removeAttribute('hidden');
+                } else {
+                    panel.setAttribute('hidden', '');
+                }
+            });
+        }
+
+        function renderLogSynonymSection(synGroups) {
+            if (!Array.isArray(synGroups) || !synGroups.length) return '';
+            return '<div class="rag-dd-section"><span class="rag-dd-title">Từ đồng nghĩa ngữ nghĩa được nhận diện &amp; tô vàng</span>'
+                + '<div class="rag-dd-item"><div class="rag-dd-item-body" style="display:flex;flex-direction:column;gap:6px;">'
+                + synGroups.map(function (g) {
+                    return '<div><strong>' + ragEsc(g.matched_phrase || '') + '</strong> → '
+                        + (g.terms || []).map(function (t) { return '<mark class="rag-hl-syn">' + ragEsc(t) + '</mark>'; }).join(' · ')
+                        + '</div>';
+                }).join('')
+                + '<div class="f-hint" style="font-size:11.5px;">Chú thích: <mark class="rag-hl">từ gốc câu hỏi</mark> · <mark class="rag-hl-syn">từ đồng nghĩa ngữ nghĩa</mark></div>'
+                + '</div></div></div>';
+        }
+
+        function renderLogContextTab(log, lastUserText, fullSystem) {
+            var phpEl = document.getElementById('log-ctx-panel-php');
+            var m3El = document.getElementById('log-ctx-panel-m3');
+            var llmEl = document.getElementById('log-ctx-panel-llm');
+            var phpBtn = document.getElementById('log-ctx-btn-php');
+            var m3Btn = document.getElementById('log-ctx-btn-m3');
+            var llmBtn = document.getElementById('log-ctx-btn-llm');
+            if (!phpEl || !m3El || !llmEl) return;
+
+            var trace = log.pipeline_trace && typeof log.pipeline_trace === 'object' ? log.pipeline_trace : null;
+            var steps = trace && Array.isArray(trace.steps) ? trace.steps : [];
+            var f5Step = steps.find(function (s) { return s && s.id === 'F5'; }) || null;
+            var f5Meta = (f5Step && f5Step.details && typeof f5Step.details === 'object')
+                ? f5Step.details
+                : ((f5Step && f5Step.meta && typeof f5Step.meta === 'object') ? f5Step.meta : {});
+            var ctxDbg = f5Meta.context_debug && typeof f5Meta.context_debug === 'object' ? f5Meta.context_debug : null;
+            var keyLabel = String(log.cf_key || '');
+            var isFastPath = /^(shield:|cache:|router:)/.test(keyLabel);
+
+            var query = (ctxDbg && ctxDbg.query) ? String(ctxDbg.query) : String(lastUserText || '');
+            var synGroups = (ctxDbg && Array.isArray(ctxDbg.synonym_groups)) ? ctxDbg.synonym_groups : [];
+            var synTerms = (ctxDbg && Array.isArray(ctxDbg.synonym_highlights)) ? ctxDbg.synonym_highlights : [];
+            var synHtml = renderLogSynonymSection(synGroups);
+
+            // 1. Sub-tab PHP RAG
+            var phpRag = ctxDbg && ctxDbg.php_rag ? ctxDbg.php_rag : null;
+            var pickedChunks = phpRag && Array.isArray(phpRag.picked_chunks) ? phpRag.picked_chunks : [];
+            var pickedQna = phpRag && Array.isArray(phpRag.picked_qna) ? phpRag.picked_qna : [];
+            if (phpBtn) phpBtn.textContent = 'PHP RAG' + (pickedChunks.length ? (' (' + pickedChunks.length + ' đoạn)') : '');
+
+            var phpParts = [];
+            if (isFastPath) {
+                phpParts.push('<div class="rag-dd-section"><div class="rag-dd-item"><div class="rag-dd-item-body"><strong>0 đoạn · Dừng sớm 0đ tại ' + ragEsc(keyLabel) + '.</strong> Không cần nạp kho kiến thức vào PHP RAG.</div></div></div>');
+            } else if (f5Meta.is_out_of_scope) {
+                phpParts.push('<div class="rag-dd-section"><div class="rag-dd-item"><div class="rag-dd-item-body"><strong>Chế độ Lite (Ngoài chủ đề):</strong> F5 chỉ gửi mục lục ngắn (&lt;catalog_index&gt;) cho AI Nhẹ, không gửi đoạn tài liệu nặng nào.</div></div></div>');
+            } else if (phpRag) {
+                phpParts.push('<div class="rag-dd-section"><span class="rag-dd-title">Truy vấn &amp; Nén PHP RAG (F5)</span>'
+                    + '<div class="rag-dd-item"><div class="rag-dd-item-body">'
+                    + '<strong>Câu truy vấn BM25:</strong> ' + ragEsc(ctxDbg.retrieval_query || query)
+                    + '\n<strong>Chế độ:</strong> ' + ragEsc(phpRag.mode || f5Meta.mode || 'hybrid')
+                    + (f5Meta.original_tokens ? (' · <strong>Nén:</strong> ' + Number(f5Meta.original_tokens).toLocaleString('vi-VN') + ' → ' + Number(f5Meta.compressed_tokens || 0).toLocaleString('vi-VN') + ' tok (-' + (f5Meta.saved_percent || 0) + '%)') : '')
+                    + (f5Meta.pruned_files ? (' · <strong>File prune:</strong> ' + ragEsc(f5Meta.pruned_files)) : '')
+                    + '</div></div></div>');
+                if (synHtml) phpParts.push(synHtml);
+
+                if (pickedChunks.length) {
+                    phpParts.push('<div class="rag-dd-section"><span class="rag-dd-title">Đoạn tài liệu PHP RAG đã chọn (' + pickedChunks.length + ' đoạn)</span>'
+                        + pickedChunks.map(function (c) {
+                            return '<div class="rag-dd-item">'
+                                + '<div class="rag-dd-item-head">'
+                                +   '<strong style="font-size:13px;color:var(--grey-900);">#' + c.rank + ' · ' + ragHighlightText(c.title || c.source, query, synTerms) + '</strong>'
+                                +   '<span class="f-hint mono" style="font-size:11.5px;">BM25 ' + Number(c.bm25_score || 0).toFixed(2) + (c.cosine != null ? (' · Cosine ' + Number(c.cosine).toFixed(3)) : '') + '</span>'
+                                + '</div>'
+                                + '<div class="rag-dd-item-body">' + ragHighlightText(c.content || '', query, synTerms) + '</div>'
+                                + '<div class="f-hint mono" style="font-size:11px;">Nguồn: ' + ragEsc(c.source || '') + ' (' + (c.chars || 0) + ' ký tự)</div>'
+                                + '</div>';
+                        }).join('') + '</div>');
+                }
+                if (pickedQna.length) {
+                    phpParts.push('<div class="rag-dd-section"><span class="rag-dd-title">Q&amp;A khớp đưa vào ngữ cảnh (' + pickedQna.length + ' câu)</span>'
+                        + pickedQna.map(function (qa, idx) {
+                            return '<div class="rag-dd-item">'
+                                + '<strong style="font-size:13px;color:var(--grey-900);">Q' + (idx + 1) + ': ' + ragHighlightText(qa.question || '', query, synTerms) + '</strong>'
+                                + '<div class="rag-dd-item-body">' + ragHighlightText(qa.answer || '', query, synTerms) + '</div>'
+                                + '</div>';
+                        }).join('') + '</div>');
+                }
+            } else {
+                phpParts.push('<div class="rag-dd-section"><div class="rag-dd-item"><div class="rag-dd-item-body">Lượt hội thoại cũ này chưa lưu bảng chi tiết PHP RAG (hoặc kho nhỏ nên gửi thẳng nguyên văn). Xem ngữ cảnh thực tế đã gửi ở tab con <strong>Luna / LLM</strong>.</div></div></div>');
+            }
+            phpEl.innerHTML = phpParts.join('');
+
+            // 2. Sub-tab BGE-M3
+            var bge = ctxDbg && ctxDbg.bge_m3 ? ctxDbg.bge_m3 : null;
+            var bgeTop = bge && Array.isArray(bge.top_chunks) ? bge.top_chunks : [];
+            var bgeNeu = bge ? Number(bge.neurons || 0) : 0;
+            var bgeNeuFmt = bgeNeu > 0 ? bgeNeu.toFixed(4).replace(/\.?0+$/, '') : '0';
+            if (m3Btn) m3Btn.textContent = 'BGE-M3' + (bgeTop.length ? (' (' + bgeNeuFmt + ' neu · ' + bgeTop.length + ')') : '');
+
+            var m3Parts = [];
+            if (isFastPath || f5Meta.is_out_of_scope) {
+                m3Parts.push('<div class="rag-dd-section"><div class="rag-dd-item"><div class="rag-dd-item-body"><strong>0 Neurons · Không gọi BGE-M3.</strong> ' + (isFastPath ? ('Dừng sớm tại ' + ragEsc(keyLabel) + '.') : 'Câu hỏi ngoài chủ đề (Lite Context) nên bỏ qua bước nhúng vector BGE-M3.') + '</div></div></div>');
+            } else if (bge) {
+                m3Parts.push('<div class="rag-dd-section"><span class="rag-dd-title">Chi phí &amp; Cache Cloudflare @cf/baai/bge-m3</span>'
+                    + '<div class="rag-dd-item"><div class="rag-dd-item-body">'
+                    + '<strong>Số Neurons tiêu tốn:</strong> ' + bgeNeuFmt + ' Neurons (' + (bge.api_calls || 0) + ' lần gọi CF · ' + (bge.input_tokens || 0) + ' input tok)'
+                    + '\n<strong>Trúng Cache:</strong> ' + (bge.chunk_cache_hits || 0) + ' đoạn trong MySQL (ai_chunk_embeddings) · ' + (bge.query_cache_hits || 0) + ' cache câu hỏi (10 phút)'
+                    + (bge.key_name ? ('\n<strong>Key CF đã dùng:</strong> ' + ragEsc(bge.key_name)) : '')
+                    + (bge.top_dense_sim != null ? ('\n<strong>Độ tương đồng ngữ nghĩa cao nhất (Top Cosine):</strong> ' + Number(bge.top_dense_sim).toFixed(3)) : '\n<strong>Trạng thái:</strong> Chưa có vector Cosine ở lượt này')
+                    + '</div></div></div>');
+                if (synHtml) m3Parts.push(synHtml);
+
+                if (bgeTop.length) {
+                    m3Parts.push('<div class="rag-dd-section"><span class="rag-dd-title">Xếp hạng riêng của BGE-M3 theo điểm ngữ nghĩa (Cosine)</span>'
+                        + bgeTop.map(function (c) {
+                            var badge = c.in_final
+                                ? '<span class="pill pill-ok" style="font-size:11px;">Vào Top cuối</span>'
+                                : '<span class="pill pill-neutral" style="font-size:11px;">Ngoài Top cuối</span>';
+                            return '<div class="rag-dd-item">'
+                                + '<div class="rag-dd-item-head">'
+                                +   '<strong style="font-size:13px;color:var(--grey-900);">#' + c.rank + ' · ' + ragHighlightText(c.title || c.source, query, synTerms) + '</strong>'
+                                +   '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">'
+                                +     '<span class="f-hint mono" style="font-size:11.5px;font-weight:700;color:var(--primary-700);">Cosine ' + Number(c.cosine || 0).toFixed(3) + '</span>'
+                                +     '<span class="f-hint mono" style="font-size:11px;">(BM25 ' + Number(c.bm25_score || 0).toFixed(2) + ')</span>'
+                                +     badge
+                                +   '</div>'
+                                + '</div>'
+                                + '<div class="rag-dd-item-body">' + ragHighlightText(c.content || '', query, synTerms) + '</div>'
+                                + '<div class="f-hint mono" style="font-size:11px;">Nguồn: ' + ragEsc(c.source || '') + ' (' + (c.chars || 0) + ' ký tự)</div>'
+                                + '</div>';
+                        }).join('') + '</div>');
+                }
+            } else {
+                m3Parts.push('<div class="rag-dd-section"><div class="rag-dd-item"><div class="rag-dd-item-body">Chưa có dữ liệu xếp hạng BGE-M3 (log cũ trước khi nâng cấp ghi chi tiết ngữ cảnh, hoặc kho nhỏ không chạy nén F5).</div></div></div>');
+            }
+            m3El.innerHTML = m3Parts.join('');
+
+            // 3. Sub-tab Luna / LLM Context
+            var isLuna = /^LUNA/i.test(keyLabel) || (log.model && String(log.model).toLowerCase().indexOf('luna') !== -1);
+            var llmShortLabel = isFastPath ? 'LLM (0đ)' : (isLuna ? 'Luna' : (log.model && !String(log.model).startsWith('@cf/') ? 'Groq' : 'Cloudflare'));
+            if (llmBtn) llmBtn.textContent = llmShortLabel + (log.total_tokens ? (' (' + Number(log.total_tokens).toLocaleString('en-US') + ' tok)') : '');
+
+            var llmParts = [];
+            if (isFastPath) {
+                llmParts.push('<div class="rag-dd-section"><div class="rag-dd-item"><div class="rag-dd-item-body"><strong>Không gọi Luna / LLM (0 token · 0đ).</strong> Hệ thống trả lời tức thì tại nhánh <code class="inline-code">' + ragEsc(keyLabel) + '</code>.</div></div></div>');
+            } else {
+                var effectiveSys = (f5Meta && typeof f5Meta.llm_system_prompt === 'string' && f5Meta.llm_system_prompt.trim() !== '')
+                    ? f5Meta.llm_system_prompt
+                    : String(fullSystem || '');
+                llmParts.push('<div class="rag-dd-section"><span class="rag-dd-title">Thông số ngữ cảnh gửi lên ' + ragEsc(llmShortLabel) + '</span>'
+                    + '<div class="rag-dd-item"><div class="rag-dd-item-body">'
+                    + '<strong>Model:</strong> ' + ragEsc(log.model || '—') + ' · <strong>Key:</strong> ' + ragEsc(keyLabel || '—')
+                    + (f5Meta.llm_tier ? (' · <strong>Tầng:</strong> ' + ragEsc(f5Meta.llm_tier)) : '')
+                    + (f5Meta.llm_routing_reason ? (' (' + ragEsc(f5Meta.llm_routing_reason) + ')') : '')
+                    + '\n<strong>Tokens:</strong> Input ' + Number(log.prompt_tokens || 0).toLocaleString('en-US') + ' · Output ' + Number(log.completion_tokens || 0).toLocaleString('en-US') + ' · Tổng ' + Number(log.total_tokens || 0).toLocaleString('en-US')
+                    + ' · <strong>Tốc độ:</strong> ' + Number(log.duration_ms || 0).toLocaleString('en-US') + ' ms'
+                    + '</div></div></div>');
+                if (synHtml) llmParts.push(synHtml);
+
+                if (effectiveSys) {
+                    var isCompressedPrompt = !!(f5Meta && f5Meta.llm_system_prompt);
+                    llmParts.push('<div class="rag-dd-section"><span class="rag-dd-title">'
+                        + (isCompressedPrompt ? 'System Prompt thực tế đã nén F5 gửi lên ' + ragEsc(llmShortLabel) : 'System Prompt gửi lên ' + ragEsc(llmShortLabel))
+                        + ' (' + effectiveSys.length.toLocaleString('vi-VN') + ' ký tự)</span>'
+                        + '<div class="rag-dd-item"><div class="rag-dd-item-body" style="max-height:360px;overflow-y:auto;">'
+                        + ragHighlightText(effectiveSys, query, synTerms)
+                        + '</div></div></div>');
+                }
+            }
+            llmEl.innerHTML = llmParts.join('');
+
+            // Auto-select most informative sub-tab
+            switchLogContextSubTab(pickedChunks.length ? 'php' : (bgeTop.length ? 'm3' : 'llm'));
+        }
+
         function openLogModal(log) {
-            document.getElementById('log-modal-title').textContent = 'Request #' + log.id + ' · ' + log.source;
+            document.getElementById('log-modal-title').textContent = 'Hội thoại #' + log.id + ' · ' + log.source;
             var metaParts = [
                 log.time_vn ? ('VN: ' + log.time_vn) : null,
                 'Key: ' + log.cf_key,
@@ -468,8 +666,9 @@
             var copyRawBtn = document.getElementById('log-copy-raw');
             copyRawBtn.onclick = function () { copyText(prettyRaw, copyRawBtn); };
 
-            // Tab Sơ đồ F0 -> F8: dùng pipeline_trace thật nếu có, hoặc tự dựng lại sạch từ log cũ
+            // Tab Sơ đồ F0 -> F8 + Tab Ngữ cảnh AI (PHP RAG / BGE-M3 / Luna)
             renderLogFlowTab(log, lastUserText);
+            renderLogContextTab(log, lastUserText, fullSystem);
 
             switchLogModalTab('summary');
             logModal.showModal();

@@ -26,8 +26,8 @@
 <section class="card" id="logs-section">
     <div class="card-head">
         <div>
-            <h2>Nhật ký Request ({{ number_format($recentLogs->total()) }})</h2>
-            <p class="card-sub">Bấm vào bất kỳ dòng nào để đọc đầy đủ prompt, câu trả lời và chẩn đoán RAG.</p>
+            <h2>Lịch sử hội thoại ({{ number_format($recentLogs->total()) }})</h2>
+            <p class="card-sub">Bấm <strong>Đọc</strong> để xem câu trả lời, ngữ cảnh PHP RAG / BGE-M3 / Luna và sơ đồ F0 → F8.</p>
         </div>
 
         @if ($recentLogs->total() > 0 || $hasActiveFilter)

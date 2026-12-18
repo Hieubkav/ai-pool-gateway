@@ -20,6 +20,9 @@ class SatekCloudRagService
     /** @var array<int, float> Cosine similarity map from the most recent bge-m3 dense fusion run */
     private array $lastDenseSimByIdx = [];
 
+    /** @var array<int, float> Raw BM25 score map from the most recent hybrid retrieval run */
+    private array $lastSparseScoresByIdx = [];
+
     /**
      * Single Source of Truth for universal non-domain Vietnamese/English boilerplate tokens
      * excluded from entity matching, title ownership, and rare-term anchors across all industries.
@@ -166,7 +169,8 @@ class SatekCloudRagService
             $fileScoreHints,
             $feWantsPromo
         );
-        $embedNeurons = (float) ($this->embeddings->getRunMetrics()['neurons'] ?? 0.0);
+        $embedMetrics = $this->embeddings->getRunMetrics();
+        $embedNeurons = (float) ($embedMetrics['neurons'] ?? 0.0);
         $f5Neurons = $rerankNeurons + $embedNeurons;
 
         $newSystemPrompt = $systemPrompt;
@@ -196,6 +200,16 @@ class SatekCloudRagService
 
         $compressedTotalTokens = $this->estimateVietnameseTokens(mb_strlen($newSystemPrompt, 'UTF-8'));
 
+        $contextDebug = $this->buildContextDebugSnapshot(
+            $latestUserOnly !== '' ? $latestUserOnly : $query,
+            $query,
+            $retrievalMode,
+            $index,
+            $selectedChunks,
+            $selectedQna,
+            $embedMetrics,
+        );
+
         return [
             'payload' => $payload,
             'compressed' => true,
@@ -206,6 +220,7 @@ class SatekCloudRagService
             'selected_qna' => count($selectedQna),
             'pruned_files' => $prunedFiles,
             'neurons' => round($f5Neurons, 4),
+            'context_debug' => $contextDebug,
         ];
     }
 
@@ -1354,6 +1369,7 @@ class SatekCloudRagService
             && config('cloudflare.rag_reranker_enabled', true)
             && $this->reranker->isEnabled();
 
+        $this->lastSparseScoresByIdx = $sparseRawScores;
         if ($skipRedundantDense) {
             $mode = 'sparse';
             $topDenseIdx = null;
@@ -2756,5 +2772,106 @@ class SatekCloudRagService
         usort($highlights, static fn (string $a, string $b): int => strlen($b) <=> strlen($a));
 
         return [$groups, array_slice($highlights, 0, 18)];
+    }
+
+    /**
+     * Build a compact, DB-safe debug snapshot of PHP RAG, BGE-M3, and SSOT synonyms for Log Detail inspection.
+     *
+     * @param  array<string, mixed>  $index
+     * @param  list<array{source: string, title: string, content: string}>  $selectedChunks
+     * @param  list<array{question: string, answer: string}>  $selectedQna
+     * @param  array<string, mixed>  $embedMetrics
+     * @return array<string, mixed>
+     */
+    private function buildContextDebugSnapshot(
+        string $primaryUserQuery,
+        string $retrievalQuery,
+        string $mode,
+        array $index,
+        array $selectedChunks,
+        array $selectedQna,
+        array $embedMetrics,
+    ): array {
+        [$synGroups, $synHighlights] = $this->extractDomainSynonymHighlights($primaryUserQuery);
+        $chunks = is_array($index['chunks'] ?? null) ? $index['chunks'] : [];
+        $cleanTitles = is_array($index['chunk_clean_titles'] ?? null) ? $index['chunk_clean_titles'] : [];
+
+        $pickedIdxSet = [];
+        $pickedRows = [];
+        foreach ($selectedChunks as $pos => $ch) {
+            $matchedIdx = null;
+            foreach ($chunks as $idx => $orig) {
+                if (($orig['source'] ?? '') === ($ch['source'] ?? '') && ($orig['content'] ?? '') === ($ch['content'] ?? '')) {
+                    $matchedIdx = $idx;
+                    $pickedIdxSet[$idx] = true;
+                    break;
+                }
+            }
+            $content = (string) ($ch['content'] ?? '');
+            $pickedRows[] = [
+                'rank' => $pos + 1,
+                'source' => (string) ($ch['source'] ?? ''),
+                'title' => (string) ($matchedIdx !== null ? ($cleanTitles[$matchedIdx] ?? $ch['title']) : ($ch['title'] ?? '')),
+                'bm25_score' => $matchedIdx !== null ? round((float) ($this->lastSparseScoresByIdx[$matchedIdx] ?? 0.0), 2) : 0.0,
+                'cosine' => ($matchedIdx !== null && isset($this->lastDenseSimByIdx[$matchedIdx])) ? round((float) $this->lastDenseSimByIdx[$matchedIdx], 4) : null,
+                'chars' => mb_strlen($content, 'UTF-8'),
+                'content' => mb_substr($content, 0, 1400, 'UTF-8'),
+            ];
+        }
+
+        $bgeRows = [];
+        $topDenseSim = null;
+        if ($this->lastDenseSimByIdx !== []) {
+            $sortedDense = $this->lastDenseSimByIdx;
+            arsort($sortedDense);
+            $topDenseSim = round((float) reset($sortedDense), 4);
+            $rank = 0;
+            foreach ($sortedDense as $idx => $sim) {
+                if (! isset($chunks[$idx])) {
+                    continue;
+                }
+                $rank++;
+                $content = (string) ($chunks[$idx]['content'] ?? '');
+                $bgeRows[] = [
+                    'rank' => $rank,
+                    'source' => (string) ($chunks[$idx]['source'] ?? ''),
+                    'title' => (string) ($cleanTitles[$idx] ?? ($chunks[$idx]['title'] ?? '')),
+                    'cosine' => round((float) $sim, 4),
+                    'bm25_score' => round((float) ($this->lastSparseScoresByIdx[$idx] ?? 0.0), 2),
+                    'in_final' => isset($pickedIdxSet[$idx]),
+                    'chars' => mb_strlen($content, 'UTF-8'),
+                    'content' => mb_substr($content, 0, 900, 'UTF-8'),
+                ];
+                if (count($bgeRows) >= 6) {
+                    break;
+                }
+            }
+        }
+
+        return [
+            'query' => $primaryUserQuery,
+            'retrieval_query' => $retrievalQuery,
+            'synonym_groups' => $synGroups,
+            'synonym_highlights' => $synHighlights,
+            'php_rag' => [
+                'mode' => $mode,
+                'picked_chunks' => $pickedRows,
+                'picked_qna' => array_map(static fn (array $q): array => [
+                    'question' => (string) ($q['question'] ?? ''),
+                    'answer' => mb_substr((string) ($q['answer'] ?? ''), 0, 900, 'UTF-8'),
+                ], $selectedQna),
+            ],
+            'bge_m3' => [
+                'enabled' => (bool) config('cloudflare.dense_rag_enabled', true),
+                'neurons' => round((float) ($embedMetrics['neurons'] ?? 0.0), 4),
+                'api_calls' => (int) ($embedMetrics['api_calls'] ?? 0),
+                'input_tokens' => (int) ($embedMetrics['input_tokens'] ?? 0),
+                'chunk_cache_hits' => (int) ($embedMetrics['chunk_cache_hits'] ?? 0),
+                'query_cache_hits' => (int) ($embedMetrics['query_cache_hits'] ?? 0),
+                'key_name' => $embedMetrics['key_name'] ?? null,
+                'top_dense_sim' => $topDenseSim,
+                'top_chunks' => $bgeRows,
+            ],
+        ];
     }
 }

@@ -1067,6 +1067,17 @@
             color: var(--grey-400);
             font-size: 12px;
         }
+        .settings-live-banner {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 14px 16px;
+            border-radius: var(--radius-md);
+            background: var(--well);
+            border: 1px solid var(--grey-200);
+        }
         .log-preview {
             width: 100%;
             max-width: 460px;

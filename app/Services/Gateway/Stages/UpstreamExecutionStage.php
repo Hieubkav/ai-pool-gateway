@@ -77,6 +77,13 @@ class UpstreamExecutionStage
                 : 'KB nhỏ gọn — nạp trực tiếp nguyên văn vào ngữ cảnh AI';
 
             $f5Neurons = (float) ($context->ragMeta['neurons'] ?? 0.0);
+            $llmSysPrompt = '';
+            foreach ((array) ($context->upstreamPayload['messages'] ?? []) as $uMsg) {
+                if (is_array($uMsg) && strtolower((string) ($uMsg['role'] ?? '')) === 'system' && is_string($uMsg['content'] ?? null)) {
+                    $llmSysPrompt = mb_substr($uMsg['content'], 0, 12000, 'UTF-8');
+                    break;
+                }
+            }
             $context->addTrace('F5', 'Tầng 2', 'Xây ngữ cảnh AI theo Scope (RAG + Q&A + Summary)', 'executed', GatewayContext::elapsedMs($f5Start), 0, $f5Neurons, $isOutOfScope ? 'Lite Context (0 embed)' : 'Hybrid RAG (BM25 + bge-m3)', $f5Summary, [
                 'mode' => (string) ($context->ragMeta['mode'] ?? 'none'),
                 'original_tokens' => $origTok,
@@ -86,6 +93,11 @@ class UpstreamExecutionStage
                 'selected_qna' => (int) ($context->ragMeta['selected_qna'] ?? 0),
                 'pruned_files' => $context->ragMeta['pruned_files'] ?? null,
                 'neurons' => $f5Neurons,
+                'is_out_of_scope' => $isOutOfScope,
+                'llm_tier' => (string) ($routing['tier'] ?? ''),
+                'llm_routing_reason' => (string) ($routing['reason'] ?? ''),
+                'llm_system_prompt' => $llmSysPrompt,
+                'context_debug' => $context->ragMeta['context_debug'] ?? null,
             ]);
         }
 

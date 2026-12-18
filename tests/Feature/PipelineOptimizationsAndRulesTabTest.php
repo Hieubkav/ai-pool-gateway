@@ -311,7 +311,7 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         // Authenticated admin sees SSOT Rules & Storage tab
         $session = ['admin_authenticated' => true, 'admin_email' => 'admin@admin.com'];
         $page = $this->withSession($session)->get('/admin?tab=rules')->assertOk();
-        $page->assertSee('Quy chuẩn &amp; Lưu trữ', false);
+        $page->assertSee('An ninh &amp; Quy tắc', false);
         $page->assertSee('Thử kiểm tra 1 câu hỏi ngay (0đ · không gọi AI)');
         $page->assertSee('6 tin / 10s');
         $page->assertSee('1. Bảo vệ &amp; Chống Spam', false);
@@ -506,7 +506,7 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         $page = $this->withSession($session)
             ->get('/admin?tab=rag')
             ->assertOk();
-        $page->assertSee('Test RAG PHP');
+        $page->assertSee('Tra cứu kiến thức');
         $page->assertSee('Thuần PHP RAG');
         $page->assertSee('PHP RAG + BGE-M3');
         $page->assertSee('Xin chào (F2)');
@@ -841,6 +841,12 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         $f5Step = collect($latestLog?->pipeline_trace['steps'] ?? [])->firstWhere('id', 'F5');
         $this->assertNotNull($f5Step);
         $this->assertGreaterThan(0.0, (float) ($f5Step['neurons'] ?? 0.0));
+        $ctxDebug = $f5Step['details']['context_debug'] ?? null;
+        $this->assertIsArray($ctxDebug);
+        $this->assertNotEmpty($ctxDebug['php_rag']['picked_chunks'] ?? []);
+        $this->assertNotEmpty($ctxDebug['bge_m3']['top_chunks'] ?? []);
+        $this->assertContains('hosting', (array) ($ctxDebug['synonym_highlights'] ?? []));
+        $this->assertStringContainsString('Shared Hosting Business 1', (string) ($f5Step['details']['llm_system_prompt'] ?? ''));
 
         // Verify F4 fail-open still populates SSOT has_kb_overlap for single-file Rust KB when Reranker is disabled
         $fastRouter = app(SatekFastRouterService::class);

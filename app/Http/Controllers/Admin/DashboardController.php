@@ -7,6 +7,7 @@ use App\Models\CfRequestLog;
 use App\Models\SimulatorProfile;
 use App\Models\WidgetClient;
 use App\Services\Cloudflare\CfKeyPoolService;
+use App\Services\Cloudflare\LunaBillingSettingsService;
 use App\Services\Cloudflare\PoolKey;
 use App\Services\Gateway\GatewayRulesInspectorService;
 use Carbon\CarbonImmutable;
@@ -18,7 +19,12 @@ use Laravel\Sanctum\PersonalAccessToken;
 
 class DashboardController extends Controller
 {
-    public function index(Request $request, CfKeyPoolService $pool, GatewayRulesInspectorService $rulesInspector): View
+    public function index(
+        Request $request,
+        CfKeyPoolService $pool,
+        GatewayRulesInspectorService $rulesInspector,
+        LunaBillingSettingsService $lunaBilling,
+    ): View
     {
         $poolKeys = $pool->allKeys()->map(function (PoolKey $key) use ($pool): array {
             $stats = $pool->statsOf($key);
@@ -148,7 +154,7 @@ class DashboardController extends Controller
 
         $recentLogs = $logsQuery->paginate($pageSize)->withQueryString();
 
-        $allowedTabs = ['pool', 'logs', 'widgets', 'tokens', 'simulator', 'rules', 'rag'];
+        $allowedTabs = ['pool', 'logs', 'widgets', 'tokens', 'simulator', 'rules', 'rag', 'settings'];
         $requestedTab = (string) ($request->query('tab') ?: session('active_tab', ''));
         if (! in_array($requestedTab, $allowedTabs, true)) {
             $hasLogQuery = $request->hasAny(['q', 'status', 'per_page', 'page', 'range', 'date_from', 'date_to']);
@@ -185,6 +191,7 @@ class DashboardController extends Controller
             'defaultModel' => config('cloudflare.default_model'),
             'poolStrategy' => $pool->activeStrategy(),
             'rulesSnapshot' => $rulesInspector->snapshot($pool),
+            'lunaSettings' => $lunaBilling->get(),
         ]);
     }
 }
