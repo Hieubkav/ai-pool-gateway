@@ -263,17 +263,12 @@
                 6. Kiểm thử 0đ
             </button>
         </div>
-
-        <div class="rules-topbar-meta">
-            <span class="rules-mode-dot {{ $isProd ? 'is-luna' : 'is-free' }}"></span>
-            <strong>{{ $isProd ? 'Prod (Luna + CF)' : ($rs['strategy'] ?? 'smart_balance') }}</strong>
-        </div>
     </div>
 
     {{-- ================= TAB 1: CHỐNG SPAM (1 BẢNG) ================= --}}
     <div class="rules-subpanel" data-rules-panel="spam">
         <section class="card">
-            <div class="card-head" style="padding:12px 18px;">
+            <div class="card-head" style="padding:12px 16px;">
                 <h2>1. Quy tắc chống Spam (F1)</h2>
                 <span class="pill pill-ok">Chặn 0ms · 0đ</span>
             </div>
@@ -282,26 +277,26 @@
                     <thead>
                         <tr>
                             <th class="rules-col-idx">#</th>
-                            <th style="width:185px;">Quy tắc</th>
-                            <th style="width:150px;">Ngưỡng</th>
+                            <th class="rules-col-key">Quy tắc &amp; Ngưỡng</th>
                             <th>Mô tả</th>
-                            <th class="th-num" style="width:82px;">Trạng thái</th>
-                            <th class="th-num" style="width:104px;">Ví dụ</th>
+                            <th class="th-num rules-col-act">Ví dụ</th>
                         </tr>
                     </thead>
                     <tbody>
                         @foreach ($spamRules as $idx => $rule)
                             <tr class="is-row-clickable" onclick="openRuleDemoModal(@js($rule['demo']))">
                                 <td class="rules-col-idx num">{{ $idx + 1 }}</td>
-                                <td class="rules-cell-name">{{ $rule['title'] }}</td>
-                                <td class="rules-cell-metric num">{{ $rule['metric'] }}</td>
-                                <td class="rules-cell-desc">{{ $rule['desc'] }}</td>
-                                <td class="td-num">
-                                    <span class="rules-status-txt {{ $rule['enabled'] ? 'is-on' : 'is-off' }}">
-                                        ● {{ $rule['enabled'] ? 'Bật' : 'Tắt' }}
-                                    </span>
+                                <td class="rules-col-key">
+                                    <div class="rules-cell-name">{{ $rule['title'] }}</div>
+                                    <div class="rules-cell-meta-row">
+                                        <span class="rules-metric-pill num">{{ $rule['metric'] }}</span>
+                                        <span class="rules-status-txt {{ $rule['enabled'] ? 'is-on' : 'is-off' }}">
+                                            ● {{ $rule['enabled'] ? 'Bật' : 'Tắt' }}
+                                        </span>
+                                    </div>
                                 </td>
-                                <td class="td-num">
+                                <td class="rules-cell-desc">{{ $rule['desc'] }}</td>
+                                <td class="td-num rules-col-act">
                                     <button
                                         type="button"
                                         class="log-read-btn"
@@ -319,7 +314,7 @@
     {{-- ================= TAB 2: CHẶN TẤN CÔNG / GUARDRAIL (1 BẢNG) ================= --}}
     <div class="rules-subpanel" data-rules-panel="guardrail" hidden>
         <section class="card">
-            <div class="card-head" style="padding:12px 18px;">
+            <div class="card-head" style="padding:12px 16px;">
                 <h2>2. Bộ lọc chặn tấn công ({{ count($guardrailRules) }} nhóm)</h2>
                 <span class="rules-status-txt {{ ! empty($rs['guardrail_enabled']) ? 'is-on' : 'is-off' }}">
                     ● {{ ! empty($rs['guardrail_enabled']) ? 'Đang bật · 0ms' : 'Đang tắt' }}
@@ -330,10 +325,9 @@
                     <thead>
                         <tr>
                             <th class="rules-col-idx">#</th>
-                            <th style="width:225px;">Quy tắc</th>
-                            <th>Mô tả</th>
-                            <th style="width:255px;">Ví dụ bị chặn</th>
-                            <th class="th-num" style="width:104px;">Ví dụ</th>
+                            <th class="rules-col-key">Nhóm nội dung</th>
+                            <th>Mô tả &amp; Ví dụ bị chặn</th>
+                            <th class="th-num rules-col-act">Ví dụ</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -357,10 +351,14 @@
                             @endphp
                             <tr class="is-row-clickable" onclick="openRuleDemoModal(@js($gDemo))">
                                 <td class="rules-col-idx num">{{ $idx + 1 }}</td>
-                                <td class="rules-cell-name">{{ $rule['title'] }}</td>
-                                <td class="rules-cell-desc">{{ $rule['summary'] }}</td>
-                                <td class="mono rules-cell-ex">{{ implode(' · ', array_slice($rule['examples'], 0, 3)) }}</td>
-                                <td class="td-num">
+                                <td class="rules-col-key">
+                                    <div class="rules-cell-name">{{ $rule['title'] }}</div>
+                                </td>
+                                <td class="rules-cell-desc">
+                                    <div>{{ $rule['summary'] }}</div>
+                                    <div class="mono rules-cell-ex">VD: {{ implode(' · ', array_slice($rule['examples'], 0, 3)) }}</div>
+                                </td>
+                                <td class="td-num rules-col-act">
                                     <button
                                         type="button"
                                         class="log-read-btn"
@@ -402,11 +400,9 @@
                     <thead>
                         <tr>
                             <th class="rules-col-idx">#</th>
-                            <th style="width:64px;">Tầng</th>
-                            <th style="width:195px;">Bước xử lý</th>
+                            <th class="rules-col-key">Tầng &amp; Bước xử lý</th>
                             <th>Ngưỡng &amp; Quy tắc áp dụng</th>
-                            <th class="th-num" style="width:82px;">Trạng thái</th>
-                            <th class="th-num" style="width:104px;">Ví dụ</th>
+                            <th class="th-num rules-col-act">Ví dụ</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -422,8 +418,15 @@
                             @endphp
                             <tr class="is-row-clickable" onclick="openRuleDemoModal(@js($sDemo))">
                                 <td class="rules-col-idx num">{{ $idx + 1 }}</td>
-                                <td><span class="rules-stage-pill mono">{{ $step['stage'] }}</span></td>
-                                <td class="rules-cell-name">{{ $step['title'] }}</td>
+                                <td class="rules-col-key">
+                                    <div class="rules-cell-name">{{ $step['title'] }}</div>
+                                    <div class="rules-cell-meta-row">
+                                        <span class="rules-stage-pill mono">{{ $step['stage'] }}</span>
+                                        <span class="rules-status-txt {{ ! empty($step['enabled']) ? 'is-on' : 'is-off' }}">
+                                            ● {{ ! empty($step['enabled']) ? 'Bật' : 'Tắt' }}
+                                        </span>
+                                    </div>
+                                </td>
                                 <td class="rules-cell-desc">
                                     <ul class="rules-compact-ul">
                                         @foreach ($step['thresholds'] as $line)
@@ -431,12 +434,7 @@
                                         @endforeach
                                     </ul>
                                 </td>
-                                <td class="td-num">
-                                    <span class="rules-status-txt {{ ! empty($step['enabled']) ? 'is-on' : 'is-off' }}">
-                                        ● {{ ! empty($step['enabled']) ? 'Bật' : 'Tắt' }}
-                                    </span>
-                                </td>
-                                <td class="td-num">
+                                <td class="td-num rules-col-act">
                                     <button
                                         type="button"
                                         class="log-read-btn"

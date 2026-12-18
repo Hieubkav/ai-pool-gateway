@@ -11,7 +11,7 @@
 @endphp
 
 <div class="rules-shell">
-    {{-- Top Bar + 6 Single-Table Sub-Tabs (mỗi dòng = 1 hằng số SSOT từ code) --}}
+    {{-- Top Bar: 6 Single-Table Sub-Tabs (1 hàng gọn, không rớt badge mồ côi) --}}
     <div class="rules-topbar">
         <div class="seg-group rules-subtabs" role="tablist" aria-label="Nhóm hằng số và bộ lọc">
             <button type="button" class="seg-btn" role="tab" data-const-sub="lead" aria-pressed="true" aria-selected="true" onclick="switchConstantsSubTab('lead')">
@@ -33,27 +33,23 @@
                 6. Cấm lưu Cache ({{ count($cacheExclusions) }})
             </button>
         </div>
-
-        <span class="pill pill-neutral num">Đọc trực tiếp từ code · SSOT</span>
     </div>
 
     {{-- ================= TAB 1: SĐT & HỌ TÊN ================= --}}
     <div class="rules-subpanel" data-const-panel="lead">
         <section class="card">
-            <div class="card-head" style="padding:12px 18px;">
+            <div class="card-head" style="padding:12px 16px;">
                 <h2>1. Hằng số lọc SĐT &amp; Họ tên khách</h2>
-                <span class="pill pill-ok">0ms · Đa ngành</span>
+                <span class="pill pill-ok">SSOT · 0ms</span>
             </div>
             <div class="table-wrap">
                 <table class="rules-table">
                     <thead>
                         <tr>
                             <th class="rules-col-idx">#</th>
-                            <th style="width:240px;">Hằng số</th>
-                            <th style="width:155px;">Quy mô</th>
+                            <th class="rules-col-key">Hằng số &amp; Quy mô</th>
                             <th>Mô tả</th>
-                            <th class="th-num" style="width:82px;">Trạng thái</th>
-                            <th class="th-num" style="width:104px;">Ví dụ</th>
+                            <th class="th-num rules-col-act">Ví dụ</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -61,22 +57,22 @@
                             @php $hasDemo = ! empty($rule['demo']); @endphp
                             <tr @if ($hasDemo) class="is-row-clickable" onclick="openRuleDemoModal(@js($rule['demo']))" @endif>
                                 <td class="rules-col-idx num">{{ $idx + 1 }}</td>
-                                <td>
+                                <td class="rules-col-key">
                                     <div class="rules-cell-name">{{ $rule['title'] }}</div>
-                                    <div class="mono rules-cell-sub">{{ $rule['key'] }}</div>
+                                    <div class="rules-cell-meta-row">
+                                        <span class="rules-metric-pill num">{{ $rule['value'] }}</span>
+                                        <span class="mono rules-cell-sub">{{ $rule['key'] }}</span>
+                                        @if (empty($rule['enabled']))
+                                            <span class="rules-status-txt is-off">● Tắt</span>
+                                        @endif
+                                    </div>
                                 </td>
-                                <td class="rules-cell-metric num">{{ $rule['value'] }}</td>
                                 <td class="rules-cell-desc">{{ $rule['desc'] }}</td>
-                                <td class="td-num">
-                                    <span class="rules-status-txt {{ ! empty($rule['enabled']) ? 'is-on' : 'is-off' }}">
-                                        ● {{ ! empty($rule['enabled']) ? 'Bật' : 'Tắt' }}
-                                    </span>
-                                </td>
-                                <td class="td-num">
+                                <td class="td-num rules-col-act">
                                     @if ($hasDemo)
                                         <button type="button" class="log-read-btn" onclick="event.stopPropagation(); openRuleDemoModal(@js($rule['demo']))">Xem chat</button>
                                     @else
-                                        <span class="rules-cell-sub">—</span>
+                                        <span class="rules-status-txt is-on">● Bật</span>
                                     @endif
                                 </td>
                             </tr>
@@ -132,7 +128,7 @@
     {{-- ================= TAB 2: TRÍ NHỚ 7 Ô ================= --}}
     <div class="rules-subpanel" data-const-panel="memory" hidden>
         <section class="card">
-            <div class="card-head" style="padding:12px 18px;">
+            <div class="card-head" style="padding:12px 16px;">
                 <h2>2. Khóa trí nhớ 7 thông số khách hàng</h2>
                 <span class="pill pill-cf">CustomerSpecState · 50+ lượt</span>
             </div>
@@ -141,11 +137,9 @@
                     <thead>
                         <tr>
                             <th class="rules-col-idx">#</th>
-                            <th style="width:240px;">Hằng số / Ô nhớ</th>
-                            <th style="width:155px;">Quy tắc</th>
+                            <th class="rules-col-key">Hằng số &amp; Quy tắc</th>
                             <th>Mô tả</th>
-                            <th class="th-num" style="width:82px;">Trạng thái</th>
-                            <th class="th-num" style="width:104px;">Ví dụ</th>
+                            <th class="th-num rules-col-act">Ví dụ</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -153,22 +147,19 @@
                             @php $hasDemo = ! empty($rule['demo']); @endphp
                             <tr @if ($hasDemo) class="is-row-clickable" onclick="openRuleDemoModal(@js($rule['demo']))" @endif>
                                 <td class="rules-col-idx num">{{ $idx + 1 }}</td>
-                                <td>
+                                <td class="rules-col-key">
                                     <div class="rules-cell-name">{{ $rule['title'] }}</div>
-                                    <div class="mono rules-cell-sub">{{ $rule['key'] }}</div>
+                                    <div class="rules-cell-meta-row">
+                                        <span class="rules-metric-pill num">{{ $rule['value'] }}</span>
+                                        <span class="mono rules-cell-sub">{{ $rule['key'] }}</span>
+                                    </div>
                                 </td>
-                                <td class="rules-cell-metric num">{{ $rule['value'] }}</td>
                                 <td class="rules-cell-desc">{{ $rule['desc'] }}</td>
-                                <td class="td-num">
-                                    <span class="rules-status-txt {{ ! empty($rule['enabled']) ? 'is-on' : 'is-off' }}">
-                                        ● {{ ! empty($rule['enabled']) ? 'Bật' : 'Tắt' }}
-                                    </span>
-                                </td>
-                                <td class="td-num">
+                                <td class="td-num rules-col-act">
                                     @if ($hasDemo)
                                         <button type="button" class="log-read-btn" onclick="event.stopPropagation(); openRuleDemoModal(@js($rule['demo']))">Xem chat</button>
                                     @else
-                                        <span class="rules-cell-sub">—</span>
+                                        <span class="rules-status-txt is-on">● Bật</span>
                                     @endif
                                 </td>
                             </tr>
@@ -182,7 +173,7 @@
     {{-- ================= TAB 3: TỪ ĐIỂN ĐỒNG NGHĨA ================= --}}
     <div class="rules-subpanel" data-const-panel="synonyms" hidden>
         <section class="card">
-            <div class="card-head" style="padding:11px 18px;">
+            <div class="card-head" style="padding:11px 16px;">
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                     <h2>3. Từ điển đồng nghĩa Việt–Anh</h2>
                     <span class="log-count-pill num" id="const-syn-count">{{ count($synonymRows) }} nhóm · {{ number_format((int) ($counts['synonym_terms'] ?? 0), 0, ',', '.') }} cụm</span>
@@ -191,8 +182,8 @@
                     type="text"
                     id="const-syn-search"
                     class="log-ctrl"
-                    style="width:240px;"
-                    placeholder="Tìm nhanh (vd: hosting, giá, ship...)"
+                    style="width:220px;"
+                    placeholder="Tìm nhanh (vd: hosting, giá...)"
                     oninput="filterSynonymTable(this.value)"
                 >
             </div>
@@ -201,9 +192,9 @@
                     <thead>
                         <tr>
                             <th class="rules-col-idx">#</th>
-                            <th style="width:170px;">Từ gốc</th>
+                            <th style="width:150px;">Từ gốc</th>
                             <th>Cụm từ đồng nghĩa cùng nhóm</th>
-                            <th class="th-num" style="width:76px;">Số từ</th>
+                            <th class="th-num" style="width:68px;">Số từ</th>
                         </tr>
                     </thead>
                     <tbody id="const-syn-tbody">
@@ -224,7 +215,7 @@
     {{-- ================= TAB 4: HẬU KIỂM F7A ================= --}}
     <div class="rules-subpanel" data-const-panel="f7a" hidden>
         <section class="card">
-            <div class="card-head" style="padding:12px 18px;">
+            <div class="card-head" style="padding:12px 16px;">
                 <h2>4. 11 chốt hậu kiểm chất lượng &amp; chống bịa (F7a)</h2>
                 <span class="pill pill-warn">Tự sửa tối đa 1 lần · SLA 24s</span>
             </div>
@@ -233,11 +224,9 @@
                     <thead>
                         <tr>
                             <th class="rules-col-idx">#</th>
-                            <th style="width:115px;">Nhóm</th>
-                            <th style="width:230px;">Mã lỗi / Quy tắc</th>
+                            <th class="rules-col-key">Mã lỗi &amp; Nhóm</th>
                             <th>Mô tả</th>
-                            <th class="th-num" style="width:82px;">Trạng thái</th>
-                            <th class="th-num" style="width:104px;">Ví dụ</th>
+                            <th class="th-num rules-col-act">Ví dụ</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -245,26 +234,21 @@
                             @php $hasDemo = ! empty($rule['demo']); @endphp
                             <tr @if ($hasDemo) class="is-row-clickable" onclick="openRuleDemoModal(@js($rule['demo']))" @endif>
                                 <td class="rules-col-idx num">{{ $idx + 1 }}</td>
-                                <td>
-                                    <span class="pill {{ $rule['group'] === 'Chống bịa' ? 'pill-err' : 'pill-cf' }}" style="font-size:11px;">
-                                        {{ $rule['group'] }}
-                                    </span>
-                                </td>
-                                <td>
+                                <td class="rules-col-key">
                                     <div class="rules-cell-name">{{ $rule['title'] }}</div>
-                                    <div class="mono rules-cell-sub">{{ $rule['key'] }}</div>
+                                    <div class="rules-cell-meta-row">
+                                        <span class="pill {{ $rule['group'] === 'Chống bịa' ? 'pill-err' : 'pill-cf' }}" style="font-size:10.5px;padding:1px 6px;">{{ $rule['group'] }}</span>
+                                        <span class="mono rules-cell-sub">{{ $rule['key'] }}</span>
+                                    </div>
                                 </td>
                                 <td class="rules-cell-desc">{{ $rule['desc'] }}</td>
-                                <td class="td-num">
-                                    <span class="rules-status-txt {{ ! empty($rule['enabled']) ? 'is-on' : 'is-off' }}">
-                                        ● {{ ! empty($rule['enabled']) ? 'Bật' : 'Tắt' }}
-                                    </span>
-                                </td>
-                                <td class="td-num">
+                                <td class="td-num rules-col-act">
                                     @if ($hasDemo)
                                         <button type="button" class="log-read-btn" onclick="event.stopPropagation(); openRuleDemoModal(@js($rule['demo']))">Xem chat</button>
                                     @else
-                                        <span class="rules-cell-sub">—</span>
+                                        <span class="rules-status-txt {{ ! empty($rule['enabled']) ? 'is-on' : 'is-off' }}">
+                                            ● {{ ! empty($rule['enabled']) ? 'Bật' : 'Tắt' }}
+                                        </span>
                                     @endif
                                 </td>
                             </tr>
@@ -278,20 +262,18 @@
     {{-- ================= TAB 5: LÀM SẠCH F7B ================= --}}
     <div class="rules-subpanel" data-const-panel="f7b" hidden>
         <section class="card">
-            <div class="card-head" style="padding:12px 18px;">
+            <div class="card-head" style="padding:12px 16px;">
                 <h2>5. 4 bộ làm sạch câu trả lời 0ms (F7b)</h2>
-                <span class="pill pill-ok">Chạy tuần tự 1 → 4 · 0đ</span>
+                <span class="pill pill-ok">Tuần tự 1 → 4 · 0đ</span>
             </div>
             <div class="table-wrap">
                 <table class="rules-table">
                     <thead>
                         <tr>
                             <th class="rules-col-idx">#</th>
-                            <th style="width:240px;">Bộ xử lý (Class)</th>
-                            <th style="width:155px;">Phạm vi</th>
+                            <th class="rules-col-key">Bộ xử lý (Class)</th>
                             <th>Mô tả</th>
-                            <th class="th-num" style="width:82px;">Trạng thái</th>
-                            <th class="th-num" style="width:104px;">Ví dụ</th>
+                            <th class="th-num rules-col-act">Ví dụ</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -299,22 +281,19 @@
                             @php $hasDemo = ! empty($rule['demo']); @endphp
                             <tr @if ($hasDemo) class="is-row-clickable" onclick="openRuleDemoModal(@js($rule['demo']))" @endif>
                                 <td class="rules-col-idx num">{{ $idx + 1 }}</td>
-                                <td>
+                                <td class="rules-col-key">
                                     <div class="rules-cell-name">{{ $rule['title'] }}</div>
-                                    <div class="mono rules-cell-sub">{{ $rule['key'] }}</div>
+                                    <div class="rules-cell-meta-row">
+                                        <span class="rules-metric-pill num">{{ $rule['value'] }}</span>
+                                        <span class="mono rules-cell-sub">{{ $rule['key'] }}</span>
+                                    </div>
                                 </td>
-                                <td class="rules-cell-metric num">{{ $rule['value'] }}</td>
                                 <td class="rules-cell-desc">{{ $rule['desc'] }}</td>
-                                <td class="td-num">
-                                    <span class="rules-status-txt {{ ! empty($rule['enabled']) ? 'is-on' : 'is-off' }}">
-                                        ● {{ ! empty($rule['enabled']) ? 'Bật' : 'Tắt' }}
-                                    </span>
-                                </td>
-                                <td class="td-num">
+                                <td class="td-num rules-col-act">
                                     @if ($hasDemo)
                                         <button type="button" class="log-read-btn" onclick="event.stopPropagation(); openRuleDemoModal(@js($rule['demo']))">Xem chat</button>
                                     @else
-                                        <span class="rules-cell-sub">—</span>
+                                        <span class="rules-status-txt is-on">● Bật</span>
                                     @endif
                                 </td>
                             </tr>
@@ -328,7 +307,7 @@
     {{-- ================= TAB 6: CẤM LƯU CACHE ================= --}}
     <div class="rules-subpanel" data-const-panel="cache_excl" hidden>
         <section class="card">
-            <div class="card-head" style="padding:12px 18px;">
+            <div class="card-head" style="padding:12px 16px;">
                 <h2>6. 6 quy tắc cấm lưu vào FAQ Cache</h2>
                 <span class="pill pill-neutral">Chống trả sai ngữ cảnh</span>
             </div>
@@ -337,11 +316,9 @@
                     <thead>
                         <tr>
                             <th class="rules-col-idx">#</th>
-                            <th style="width:240px;">Hằng số / Luật chặn</th>
-                            <th style="width:165px;">Điều kiện</th>
+                            <th class="rules-col-key">Hằng số &amp; Điều kiện</th>
                             <th>Mô tả</th>
-                            <th class="th-num" style="width:82px;">Trạng thái</th>
-                            <th class="th-num" style="width:104px;">Ví dụ</th>
+                            <th class="th-num rules-col-act">Ví dụ</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -349,22 +326,21 @@
                             @php $hasDemo = ! empty($rule['demo']); @endphp
                             <tr @if ($hasDemo) class="is-row-clickable" onclick="openRuleDemoModal(@js($rule['demo']))" @endif>
                                 <td class="rules-col-idx num">{{ $idx + 1 }}</td>
-                                <td>
+                                <td class="rules-col-key">
                                     <div class="rules-cell-name">{{ $rule['title'] }}</div>
-                                    <div class="mono rules-cell-sub">{{ $rule['key'] }}</div>
+                                    <div class="rules-cell-meta-row">
+                                        <span class="rules-metric-pill num">{{ $rule['value'] }}</span>
+                                        <span class="mono rules-cell-sub">{{ $rule['key'] }}</span>
+                                    </div>
                                 </td>
-                                <td class="rules-cell-metric num">{{ $rule['value'] }}</td>
                                 <td class="rules-cell-desc">{{ $rule['desc'] }}</td>
-                                <td class="td-num">
-                                    <span class="rules-status-txt {{ ! empty($rule['enabled']) ? 'is-on' : 'is-off' }}">
-                                        ● {{ ! empty($rule['enabled']) ? 'Bật' : 'Tắt' }}
-                                    </span>
-                                </td>
-                                <td class="td-num">
+                                <td class="td-num rules-col-act">
                                     @if ($hasDemo)
                                         <button type="button" class="log-read-btn" onclick="event.stopPropagation(); openRuleDemoModal(@js($rule['demo']))">Xem chat</button>
                                     @else
-                                        <span class="rules-cell-sub">—</span>
+                                        <span class="rules-status-txt {{ ! empty($rule['enabled']) ? 'is-on' : 'is-off' }}">
+                                            ● {{ ! empty($rule['enabled']) ? 'Bật' : 'Tắt' }}
+                                        </span>
                                     @endif
                                 </td>
                             </tr>

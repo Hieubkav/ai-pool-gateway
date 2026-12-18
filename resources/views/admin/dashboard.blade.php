@@ -176,11 +176,11 @@
                 @if ($lunaKeysCount > 0)
                     <div class="sq-metric {{ $isProdMode ? '' : 'sq-is-dim' }}" id="sq-luna-block" style="gap:5px">
                         <div class="sq-head" style="align-items:center">
-                            <span style="display:inline-flex;align-items:center;gap:5px">
-                                <span style="font-size:12px;font-weight:700;color:var(--grey-900)">Chi phí Luna</span>
-                                <span class="sq-badge {{ $isProdMode ? 'sq-badge-live' : 'sq-badge-idle' }}">{{ $isProdMode ? 'Đang chạy' : 'Tạm nghỉ' }}</span>
+                            <span style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;">
+                                <span style="font-size:11.5px;font-weight:700;color:var(--grey-900)">Chi phí Luna</span>
+                                <span class="sq-badge {{ $isProdMode ? 'sq-badge-live' : 'sq-badge-idle' }}">{{ $isProdMode ? 'Chạy' : 'Nghỉ' }}</span>
                             </span>
-                            <span style="font-size:11px;color:var(--grey-500)">Chi tiết ›</span>
+                            <span style="font-size:10.5px;color:var(--grey-500);white-space:nowrap;">Chi tiết ›</span>
                         </div>
 
                         <div class="sq-hero-row">
@@ -224,14 +224,14 @@
                 <div class="sq-rows">
                     @if ($lunaKeysCount > 0)
                         <div class="sq-sub-row" style="margin-bottom:2px">
-                            <span style="font-weight:700;color:var(--grey-700)">Miễn phí (0đ · UTC)</span>
+                            <span style="font-weight:700;color:var(--grey-700)">Miễn phí (0đ)</span>
                             <span class="num" id="sq-overall-pct" style="color:var(--grey-500)">Reset 07:00 VN</span>
                         </div>
                     @endif
                     @if ($poolUsage['cloudflare_keys'] > 0)
                         <div class="sq-metric">
                             <div class="sq-metric-top">
-                                <span style="color:var(--grey-800);font-weight:600">CF Neurons <span style="font-weight:400;color:var(--grey-500)">· {{ $isProdMode ? 'Reranker + bge-m3' : 'LLM + Reranker + bge-m3' }}</span></span>
+                                <span style="color:var(--grey-800);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">CF Neurons <span style="font-weight:400;color:var(--grey-500)">· {{ $isProdMode ? 'Reranker + m3' : 'LLM + Reranker' }}</span></span>
                                 <span class="num" style="font-weight:700;color:var(--cf-fg)" id="sq-cf-pct">{{ $cfPctVal }}%</span>
                             </div>
                             <div class="sq-mini-track" aria-hidden="true">
