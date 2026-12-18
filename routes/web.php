@@ -74,5 +74,7 @@ Route::prefix('admin')->name('admin.')->group(function () {
         Route::post('/rag/test', [RagLabAdminController::class, 'test'])->name('rag.test');
         Route::post('/rag/benchmark', [RagLabAdminController::class, 'benchmark'])->name('rag.benchmark');
         Route::post('/settings/luna-billing', [SettingsAdminController::class, 'updateLunaBilling'])->name('settings.luna');
+        Route::post('/settings/tone-warmth', [SettingsAdminController::class, 'updateToneWarmth'])->name('settings.tone_warmth');
+        Route::post('/settings/tone-warmth/compare', [SettingsAdminController::class, 'compareToneWarmth'])->name('settings.tone_warmth.compare');
     });
 });

@@ -31,7 +31,7 @@ class FaqCacheStage
         $startedAt = hrtime(true);
 
         // 1. 0ms Deterministic Fast-Path (greeting / thanks / handoff / lead-only) BEFORE 20B normalization
-        if ($context->isSatek()) {
+        if ($context->isSatek() && empty($context->satekCtx['force_llm'])) {
             $det = $this->fastRouter->evaluateDeterministic($context->payload, $context->satekCtx);
             if ($det !== null && ! empty($det['handled']) && is_array($det['body'] ?? null)) {
                 $durationMs = max(1, GatewayContext::elapsedMs($startedAt));
@@ -69,6 +69,15 @@ class FaqCacheStage
 
         // 2. 0ms Local FAQ Cache (Exact Hash + Alias Pointer + Strict Token Match; supports both Satek & CDN Widgets)
         // If FastRouter (F4) is explicitly disabled, allow standalone semantic reranker fallback here.
+        if (! empty($context->satekCtx['bypass_faq_cache'])) {
+            $context->addTrace('F2', 'Tầng 1', 'Chào·SĐT & Exact/Alias Hash (trước 20B)', 'skipped', GatewayContext::elapsedMs($startedAt), 0, 0.0, 'Bypass Cache (A/B Test)', 'Bỏ qua Cache để so sánh trực tiếp bằng token thật', [
+                'cache_checked' => false,
+                'bypass_faq_cache' => true,
+            ]);
+
+            return null;
+        }
+
         $allowStandaloneRerank = ! config('cloudflare.fast_router_enabled', true);
         $cached = $allowStandaloneRerank
             ? $this->faqCache->lookup($context->satekCtx, $context->payload, allowSemanticRerank: true)

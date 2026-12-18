@@ -162,7 +162,9 @@ class SatekFastRouterService
         $responseStyle = (string) ($parsed['response_style'] ?? 'friendly');
         $isConsultativeAdvisory = $responseStyle === 'consultative'
             && (bool) preg_match('/(?:tư\s+vấn|nên\s+chọn|so\s+sánh|khác\s+nhau|tối\s+ưu|phù\s+hợp|phân\s+tích|gợi\s+ý)/ui', $latest);
+        $bypassCache = ! empty($ctx['bypass_faq_cache']);
         $canFastRouteQna = (bool) config('cloudflare.fast_router_qna_direct_enabled', true)
+            && ! $bypassCache
             && mb_strlen($latest, 'UTF-8') <= 180
             && ! $hasComplexClause
             && ! $isMultiTopic
@@ -174,7 +176,7 @@ class SatekFastRouterService
 
         $faqCandidates = [];
         $maxFaqSlots = max(0, (int) config('cloudflare.fast_router_max_batch_cache', 10));
-        if ($maxFaqSlots > 0 && config('cloudflare.faq_cache_enabled', true) && config('cloudflare.faq_cache_reranker_enabled', true)) {
+        if (! $bypassCache && $maxFaqSlots > 0 && config('cloudflare.faq_cache_enabled', true) && config('cloudflare.faq_cache_reranker_enabled', true)) {
             $faqService = $this->faqCache ?? app(SatekFaqCacheService::class);
             $faqCandidates = $faqService->collectSemanticCandidates($ctx, $payload, $maxFaqSlots);
         }

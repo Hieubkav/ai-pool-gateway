@@ -330,7 +330,8 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         $constPage->assertSee('2. Trí nhớ 7 ô (9)');
         $constPage->assertSee('3. Đồng nghĩa');
         $constPage->assertSee('4. Hậu kiểm F7a (11)');
-        $constPage->assertSee('5. Làm sạch F7b (4)');
+        $constPage->assertSee('5. Làm sạch F7b (5)');
+        $constPage->assertSee('ToneWarmthGuardProcessor');
         $constPage->assertSee('6. Cấm lưu Cache (6)');
         $constPage->assertSee('LEGACY_MOBILE_PREFIX_MAP');
         $constPage->assertSee('FAKE_TEST_PHONES');

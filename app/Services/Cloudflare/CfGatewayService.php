@@ -41,6 +41,7 @@ class CfGatewayService
      *  - F5-F8: UpstreamExecutionStage (Scope-based Context & Tier Routing + Unified Audit + Post-Processors + defer)
      *
      * @param  array<string, mixed>  $payload
+     * @param  array<string, mixed>  $options
      * @return array{ok: bool, status: int, data: array<string, mixed>, key_name?: string}
      */
     public function chatCompletions(
@@ -50,9 +51,16 @@ class CfGatewayService
         ?WidgetClient $widgetClient = null,
         ?string $sessionKey = null,
         bool $withTrace = false,
+        array $options = [],
     ): array {
         $f0Start = hrtime(true);
-        $satekCtx = $this->satekGuard->analyze($payload);
+        $satekCtx = $this->satekGuard->analyze($payload, $options);
+        if (! empty($options['bypass_faq_cache'])) {
+            $satekCtx['bypass_faq_cache'] = true;
+        }
+        if (! empty($options['force_llm'])) {
+            $satekCtx['force_llm'] = true;
+        }
         $collectTrace = $withTrace || (bool) config('cloudflare.log_requests', true);
 
         $context = new GatewayContext(

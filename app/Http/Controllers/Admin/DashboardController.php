@@ -11,6 +11,8 @@ use App\Services\Cloudflare\LunaBillingSettingsService;
 use App\Services\Cloudflare\PoolKey;
 use App\Services\Gateway\GatewayConstantsInspectorService;
 use App\Services\Gateway\GatewayRulesInspectorService;
+use App\Services\Satek\ReplyPostProcessors\ToneWarmthGuardProcessor;
+use App\Services\Satek\ToneWarmthSettingsService;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -26,6 +28,7 @@ class DashboardController extends Controller
         GatewayRulesInspectorService $rulesInspector,
         GatewayConstantsInspectorService $constantsInspector,
         LunaBillingSettingsService $lunaBilling,
+        ToneWarmthSettingsService $toneWarmthSettings,
     ): View
     {
         $poolKeys = $pool->allKeys()->map(function (PoolKey $key) use ($pool): array {
@@ -197,6 +200,9 @@ class DashboardController extends Controller
             'rulesSnapshot' => $rulesInspector->snapshot($pool),
             'constantsSnapshot' => $constantsInspector->snapshot(),
             'lunaSettings' => $lunaBilling->get(),
+            'toneWarmthSettings' => $toneWarmthSettings->get(),
+            'toneWarmthRules' => ToneWarmthGuardProcessor::describeRules(),
+            'toneWarmthSamples' => ToneWarmthGuardProcessor::sampleComparisons(),
         ]);
     }
 }

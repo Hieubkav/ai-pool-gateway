@@ -646,20 +646,24 @@ class UpstreamExecutionStage
             }
         }
 
-        // F7b: 4 ReplyPostProcessors + Lead/Phone/Summary reconciliation
+        // F7b: 5 ReplyPostProcessors (Format/CTA/Recall/Style/ToneWarmth) + Lead/Phone/Summary reconciliation
         $body = $this->satekGuard->postProcessResponseBody($body, $context->satekCtx);
+        $warmthEnabled = ! empty($context->satekCtx['tone_warmth_enabled']);
+        $warmthChanges = $this->satekGuard->getLastToneWarmthChanges();
+        $warmthLabel = $warmthEnabled ? ($warmthChanges !== [] ? ' · Ngoan: '.implode(', ', $warmthChanges) : ' · Ngoan: Bật') : ' · Ngoan: Tắt';
 
         $f7Status = $auditNote !== null ? 'repaired' : 'passed';
-        $f7Summary = $auditNote !== null
-            ? $auditNote.' + 4 Post-Processors (Format/CTA/Recall/Style)'
-            : 'Sạch (0 giá/URL bịa · 0 lấp lửng · 0 hứa ảnh ảo) + 4 Post-Processors + Trí nhớ 7 ô';
-        $context->addTrace('F7', 'Tầng 3', 'Hậu kiểm gộp (F7a Audit + F7b 4 Post-Processors)', $f7Status, GatewayContext::elapsedMs($f7Start), $repairTokensUsed, 0.0, $repairTokensUsed > 0 ? 'Audit + 1-pass Auto-Repair' : '0ms Deterministic', $f7Summary, [
+        $f7Summary = ($auditNote !== null ? $auditNote.' + 5 Post-Processors' : 'Sạch (0 giá/URL bịa · 0 lấp lửng) + 5 Post-Processors + Trí nhớ 7 ô').$warmthLabel;
+        $context->addTrace('F7', 'Tầng 3', 'Hậu kiểm gộp (F7a Audit + F7b 5 Post-Processors)', $f7Status, GatewayContext::elapsedMs($f7Start), $repairTokensUsed, 0.0, $repairTokensUsed > 0 ? 'Audit + 1-pass Auto-Repair' : '0ms Deterministic', $f7Summary, [
             'hallucination_ok' => ! $hasHalDefects,
             'quality_defects' => $hasQualityDefects ? $qualityAudit['defects'] : [],
             'repair_tokens' => $repairTokensUsed,
+            'tone_warmth_enabled' => $warmthEnabled,
+            'tone_warmth_changes' => $warmthChanges,
         ]);
 
-        // F8: Deferred FAQ Cache store (never blocks user HTTP response)
+        // F8: Deferred FAQ Cache store (never blocks user HTTP response; skipped on A/B cache bypass)
+        $safeToCache = $safeToCache && empty($context->satekCtx['bypass_faq_cache']);
         if ($safeToCache) {
             $satekCtx = $context->satekCtx;
             $payload = $context->payload;

@@ -9,6 +9,7 @@ use App\Services\Satek\ReplyPostProcessors\ChatboxFormattingProcessor;
 use App\Services\Satek\ReplyPostProcessors\ContactCtaGuardProcessor;
 use App\Services\Satek\ReplyPostProcessors\MemoryRecallUxProcessor;
 use App\Services\Satek\ReplyPostProcessors\StyleAndRegisterProcessor;
+use App\Services\Satek\ReplyPostProcessors\ToneWarmthGuardProcessor;
 use Illuminate\Support\Facades\Cache;
 
 /**
@@ -18,7 +19,7 @@ use Illuminate\Support\Facades\Cache;
 class SatekChatGuardService
 {
     /** Bump whenever chunking/RAG/cache logic changes so stale FAQ cache rows auto-invalidate without manual truncate */
-    public const KB_HASH_ALGO_VERSION = 'v17';
+    public const KB_HASH_ALGO_VERSION = 'v18';
 
     private readonly ChatboxFormattingProcessor $formattingProcessor;
 
@@ -27,6 +28,13 @@ class SatekChatGuardService
     private readonly MemoryRecallUxProcessor $memoryRecallProcessor;
 
     private readonly StyleAndRegisterProcessor $styleRegisterProcessor;
+
+    private readonly ToneWarmthGuardProcessor $toneWarmthProcessor;
+
+    private readonly ToneWarmthSettingsService $toneWarmthSettings;
+
+    /** @var list<string> */
+    private array $lastToneWarmthChanges = [];
 
     private readonly SecurityGuardrailPatterns $securityPatterns;
 
@@ -45,11 +53,15 @@ class SatekChatGuardService
         ?SecurityGuardrailPatterns $securityPatterns = null,
         ?FastPathRefusalBuilder $refusalBuilder = null,
         ?GuardPromptDirectiveBuilder $directiveBuilder = null,
+        ?ToneWarmthGuardProcessor $toneWarmthProcessor = null,
+        ?ToneWarmthSettingsService $toneWarmthSettings = null,
     ) {
         $this->formattingProcessor = $formattingProcessor ?? new ChatboxFormattingProcessor();
         $this->ctaGuardProcessor = $ctaGuardProcessor ?? new ContactCtaGuardProcessor();
         $this->memoryRecallProcessor = $memoryRecallProcessor ?? new MemoryRecallUxProcessor($this->lead, $this->text);
         $this->styleRegisterProcessor = $styleRegisterProcessor ?? new StyleAndRegisterProcessor($this->ctaGuardProcessor);
+        $this->toneWarmthSettings = $toneWarmthSettings ?? app(ToneWarmthSettingsService::class);
+        $this->toneWarmthProcessor = $toneWarmthProcessor ?? new ToneWarmthGuardProcessor($this->toneWarmthSettings);
         $this->securityPatterns = $securityPatterns ?? new SecurityGuardrailPatterns($this->text);
         $this->refusalBuilder = $refusalBuilder ?? new FastPathRefusalBuilder();
         $this->directiveBuilder = $directiveBuilder ?? new GuardPromptDirectiveBuilder($this->lead);
@@ -59,9 +71,10 @@ class SatekChatGuardService
      * Analyze incoming OpenAI-compatible payload to detect Satek CRM context and customer lead state.
      *
      * @param  array<string, mixed>  $payload
+     * @param  array<string, mixed>  $options
      * @return array<string, mixed>
      */
-    public function analyze(array $payload): array
+    public function analyze(array $payload, array $options = []): array
     {
         $messages = is_array($payload['messages'] ?? null) ? $payload['messages'] : [];
         $parsed = $this->parser->parse($messages);
@@ -132,7 +145,13 @@ class SatekChatGuardService
         $language = $this->detectLanguage($latestUser);
         $hasMedia = $this->latestUserHasMedia($messages);
         $isMediaOnly = $hasMedia && $this->isMediaOnlyMessage($latestUser);
-        $kbHash = $this->computeKnowledgeHash($parsed, $language);
+        $toneWarmthEnabled = array_key_exists('tone_warmth_enabled', $options)
+            ? (bool) $options['tone_warmth_enabled']
+            : $this->toneWarmthSettings->isEnabled();
+        $toneWarmthMode = is_string($options['tone_warmth_mode'] ?? null)
+            ? (string) $options['tone_warmth_mode']
+            : $this->toneWarmthSettings->mode();
+        $kbHash = $this->computeKnowledgeHash($parsed, $language, $toneWarmthEnabled, $toneWarmthMode);
 
         return [
             'is_satek' => $isSatek,
@@ -154,6 +173,8 @@ class SatekChatGuardService
             'has_media' => $hasMedia,
             'is_media_only' => $isMediaOnly,
             'kb_hash' => $kbHash,
+            'tone_warmth_enabled' => $toneWarmthEnabled,
+            'tone_warmth_mode' => $toneWarmthMode,
             'parsed' => $parsed,
         ];
     }
@@ -253,6 +274,7 @@ class SatekChatGuardService
             return $body;
         }
 
+        $this->lastToneWarmthChanges = [];
         $changed = false;
         $reply = is_string($decoded['reply']) ? $decoded['reply'] : (string) $decoded['reply'];
 
@@ -299,7 +321,16 @@ class SatekChatGuardService
             $changed = true;
         }
 
-        // Stage 5: Lead phone/name/summary integrity guard
+        // Stage 5: Tone Warmth Guard ("Hiệu đính sự Ngoan" — 0ms deterministic, toggleable in Settings)
+        $warmthOutcome = $this->toneWarmthProcessor->inspectAndProcess($reply, $ctx);
+        $this->lastToneWarmthChanges = $warmthOutcome['changes'];
+        if ($warmthOutcome['reply'] !== $reply) {
+            $reply = $warmthOutcome['reply'];
+            $decoded['reply'] = $reply;
+            $changed = true;
+        }
+
+        // Stage 6: Lead phone/name/summary integrity guard
         if ($this->reconcileLeadAndSummary($decoded, $reply, $ctx)) {
             $changed = true;
         }
@@ -650,9 +681,17 @@ class SatekChatGuardService
     }
 
     /**
+     * @return list<string>
+     */
+    public function getLastToneWarmthChanges(): array
+    {
+        return $this->lastToneWarmthChanges;
+    }
+
+    /**
      * @param  array<string, mixed>  $parsed
      */
-    private function computeKnowledgeHash(array $parsed, string $language): string
+    private function computeKnowledgeHash(array $parsed, string $language, bool $toneWarmthEnabled = true, string $toneWarmthMode = 'balanced'): string
     {
         $systemPrompt = (string) ($parsed['system_prompt'] ?? '');
         $qnaRaw = '';
@@ -677,6 +716,7 @@ class SatekChatGuardService
             $kbRaw,
             $plainPromptFallback,
             $language,
+            $toneWarmthEnabled ? 'tw1:'.$toneWarmthMode : 'tw0',
         ]);
 
         return hash('sha256', $fingerprint);

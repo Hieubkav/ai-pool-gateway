@@ -1807,3 +1807,228 @@
                 btn.textContent = prevTxt;
             });
         }
+
+        var TONE_WARMTH_STATE = @json($toneWarmthSettings ?? ['enabled' => true, 'mode' => 'balanced']);
+        var TONE_WARMTH_SAMPLES = @json($toneWarmthSamples ?? []);
+
+        function switchWarmthTab(tab) {
+            document.querySelectorAll('[data-tw-tab]').forEach(function (b) {
+                b.setAttribute('aria-selected', b.getAttribute('data-tw-tab') === tab ? 'true' : 'false');
+            });
+            document.querySelectorAll('[data-tw-panel]').forEach(function (p) {
+                if (p.getAttribute('data-tw-panel') === tab) {
+                    p.removeAttribute('hidden');
+                } else {
+                    p.setAttribute('hidden', '');
+                }
+            });
+        }
+
+        function saveToneWarmthState(nextEnabled, nextMode) {
+            var hint = document.getElementById('tw-save-hint');
+            var pill = document.getElementById('tw-status-pill');
+            var swText = document.getElementById('tw-switch-text');
+            var swInput = document.getElementById('tw-enabled-switch');
+            if (hint) hint.textContent = 'Đang lưu...';
+
+            fetch(@json(route('admin.settings.tone_warmth')), {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-CSRF-TOKEN': @json(csrf_token())
+                },
+                body: JSON.stringify({ enabled: !!nextEnabled, mode: nextMode })
+            })
+            .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+            .then(function (res) {
+                if (!res.ok || !res.data || !res.data.ok) {
+                    if (hint) hint.textContent = 'Lỗi lưu cài đặt';
+                    return;
+                }
+                var s = res.data.settings || { enabled: !!nextEnabled, mode: nextMode };
+                TONE_WARMTH_STATE = s;
+                if (swInput) {
+                    swInput.checked = !!s.enabled;
+                    swInput.setAttribute('aria-checked', s.enabled ? 'true' : 'false');
+                }
+                if (swText) swText.textContent = s.enabled ? 'Bật F7' : 'Tắt F7';
+                if (pill) {
+                    pill.textContent = s.enabled ? 'Đang bật' : 'Đang tắt';
+                    pill.className = 'pill ' + (s.enabled ? 'pill-ok' : 'pill-neutral');
+                }
+                document.querySelectorAll('[data-tw-mode]').forEach(function (btn) {
+                    btn.setAttribute('aria-pressed', btn.getAttribute('data-tw-mode') === s.mode ? 'true' : 'false');
+                });
+                if (hint) {
+                    hint.textContent = 'Đã lưu ✓';
+                    setTimeout(function () { if (hint.textContent === 'Đã lưu ✓') hint.textContent = ''; }, 1800);
+                }
+            })
+            .catch(function () {
+                if (hint) hint.textContent = 'Lỗi kết nối';
+            });
+        }
+
+        function toggleToneWarmth(checked) {
+            saveToneWarmthState(!!checked, TONE_WARMTH_STATE.mode || 'balanced');
+        }
+
+        function setToneWarmthMode(mode) {
+            saveToneWarmthState(!!TONE_WARMTH_STATE.enabled, mode);
+        }
+
+        function fillWarmthPrompt(text) {
+            var input = document.getElementById('tw-ab-message');
+            if (input) {
+                input.value = text;
+                input.focus();
+            }
+        }
+
+        function selectWarmthSample(idx) {
+            var sample = TONE_WARMTH_SAMPLES[idx];
+            if (!sample) return;
+            document.querySelectorAll('[data-tw-sample-idx]').forEach(function (btn) {
+                var active = Number(btn.getAttribute('data-tw-sample-idx')) === idx;
+                btn.classList.toggle('is-active', active);
+            });
+            var u = document.getElementById('tw-sample-user-text');
+            var c = document.getElementById('tw-sample-cold');
+            var w = document.getElementById('tw-sample-warm');
+            var g = document.getElementById('tw-sample-gpt');
+            var tags = document.getElementById('tw-sample-tags');
+            if (u) u.textContent = sample.user || '';
+            if (c) c.textContent = sample.cold || '';
+            if (w) w.textContent = sample.warm || '';
+            if (g) g.textContent = sample.gpt_bad || '';
+            if (tags) {
+                tags.innerHTML = (sample.tags || []).map(function (t) {
+                    return '<span class="warmth-tag">' + ragEsc(t) + '</span>';
+                }).join('');
+            }
+        }
+
+        function formatWarmthText(raw) {
+            var esc = ragEsc(String(raw || ''));
+            return esc.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+        }
+
+        function renderWarmthMetrics(v) {
+            if (!v || !v.ok) {
+                return '<span style="color:var(--err-fg);">Lỗi: ' + ragEsc((v && v.error) || 'Upstream error') + '</span>';
+            }
+            var parts = [];
+            parts.push('<span>In: <strong>' + Number(v.prompt_tokens || 0).toLocaleString('vi-VN') + '</strong></span>');
+            if (Number(v.cached_tokens || 0) > 0) {
+                parts.push('<span style="color:#15803d;">Cached: <strong>' + Number(v.cached_tokens).toLocaleString('vi-VN') + '</strong></span>');
+            }
+            parts.push('<span>Out: <strong>' + Number(v.completion_tokens || 0).toLocaleString('vi-VN') + '</strong></span>');
+            if (v.is_luna) {
+                parts.push('<span>Chi phí: <strong>~' + Number(v.cost_vnd || 0).toLocaleString('vi-VN', { maximumFractionDigits: 2 }) + 'đ</strong></span>');
+            } else {
+                parts.push('<span>Chi phí: <strong>0đ</strong></span>');
+            }
+            return parts.join('');
+        }
+
+        function runToneWarmthCompare() {
+            var input = document.getElementById('tw-ab-message');
+            var btn = document.getElementById('tw-ab-run-btn');
+            var errBox = document.getElementById('tw-ab-error');
+            var emptyBox = document.getElementById('tw-ab-empty');
+            var loadBox = document.getElementById('tw-ab-loading');
+            var resBox = document.getElementById('tw-ab-result');
+            if (!input || !btn) return;
+
+            var msg = String(input.value || '').trim();
+            if (msg.length < 2) {
+                if (errBox) { errBox.textContent = 'Vui lòng nhập câu hỏi (tối thiểu 2 ký tự).'; errBox.hidden = false; }
+                return;
+            }
+
+            if (errBox) { errBox.hidden = true; errBox.textContent = ''; }
+            if (emptyBox) emptyBox.hidden = true;
+            if (resBox) resBox.hidden = true;
+            if (loadBox) loadBox.hidden = false;
+
+            btn.disabled = true;
+            var prevTxt = btn.textContent;
+            btn.textContent = 'Đang chạy 2 lượt AI thật...';
+
+            var profileSel = document.getElementById('tw-ab-profile');
+            var pronounSel = document.getElementById('tw-ab-pronoun');
+
+            fetch(@json(route('admin.settings.tone_warmth.compare')), {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-CSRF-TOKEN': @json(csrf_token())
+                },
+                body: JSON.stringify({
+                    message: msg,
+                    profile_id: profileSel && profileSel.value ? Number(profileSel.value) : null,
+                    pronoun_override: pronounSel ? pronounSel.value : 'keep',
+                    mode: TONE_WARMTH_STATE.mode || 'balanced'
+                })
+            })
+            .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+            .then(function (res) {
+                if (loadBox) loadBox.hidden = true;
+                if (!res.data || (!res.data.off && !res.data.on)) {
+                    if (errBox) {
+                        errBox.textContent = (res.data && res.data.message) ? res.data.message : 'Không thể chạy so sánh A/B lúc này.';
+                        errBox.hidden = false;
+                    }
+                    if (emptyBox) emptyBox.hidden = false;
+                    return;
+                }
+
+                var d = res.data;
+                var off = d.off || {};
+                var on = d.on || {};
+
+                document.getElementById('tw-off-meta').textContent = (off.key_name || '—') + ' · ' + Number(off.duration_ms || 0) + ' ms';
+                document.getElementById('tw-off-reply').innerHTML = off.ok ? formatWarmthText(off.reply) : ('<span style="color:var(--err-fg);">' + ragEsc(off.error || 'Lỗi') + '</span>');
+                document.getElementById('tw-off-metrics').innerHTML = renderWarmthMetrics(off);
+
+                document.getElementById('tw-on-meta').textContent = (on.key_name || '—') + ' · ' + Number(on.duration_ms || 0) + ' ms';
+                document.getElementById('tw-on-reply').innerHTML = on.ok ? formatWarmthText(on.reply) : ('<span style="color:var(--err-fg);">' + ragEsc(on.error || 'Lỗi') + '</span>');
+                document.getElementById('tw-on-metrics').innerHTML = renderWarmthMetrics(on);
+
+                var chBox = document.getElementById('tw-on-changes');
+                var changes = Array.isArray(on.f7b_changes) ? on.f7b_changes : [];
+                if (changes.length) {
+                    chBox.innerHTML = changes.map(function (c) {
+                        return '<span class="warmth-tag">✓ F7b: ' + ragEsc(c) + '</span>';
+                    }).join('');
+                } else if (on.ok) {
+                    chBox.innerHTML = '<span class="warmth-tag">✓ F6 Prompt đã viết mềm tự nhiên (0 lỗi F7b)</span>';
+                } else {
+                    chBox.innerHTML = '';
+                }
+
+                var totTok = Number(off.total_tokens || 0) + Number(on.total_tokens || 0);
+                var totVnd = Number(off.cost_vnd || 0) + Number(on.cost_vnd || 0);
+                var sumEl = document.getElementById('tw-ab-summary');
+                if (sumEl) {
+                    sumEl.innerHTML = '<span>Hồ sơ: <strong>' + ragEsc(d.profile_name || '') + '</strong> · Xưng hô: <strong>' + ragEsc(d.pronoun_used || '') + '</strong></span>'
+                        + '<span>Tổng A/B thực: <strong>' + totTok.toLocaleString('vi-VN') + ' tok</strong> · <strong>~' + totVnd.toLocaleString('vi-VN', { maximumFractionDigits: 2 }) + 'đ</strong></span>';
+                }
+
+                if (d.pool_usage && typeof updatePoolQuotaWidgets === 'function') {
+                    updatePoolQuotaWidgets(d.pool_usage);
+                }
+                if (resBox) resBox.hidden = false;
+            })
+            .catch(function () {
+                if (loadBox) loadBox.hidden = true;
+                if (errBox) { errBox.textContent = 'Lỗi kết nối khi chạy so sánh A/B.'; errBox.hidden = false; }
+                if (emptyBox) emptyBox.hidden = false;
+            })
+            .finally(function () {
+                btn.disabled = false;
+                btn.textContent = prevTxt;
+            });
+        }

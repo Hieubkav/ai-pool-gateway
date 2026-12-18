@@ -149,6 +149,10 @@ return [
 
     'satek_guard_enabled' => filter_var(env('CF_AI_SATEK_GUARD_ENABLED', true), FILTER_VALIDATE_BOOL),
 
+    'tone_warmth_enabled' => filter_var(env('CF_AI_TONE_WARMTH_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    'tone_warmth_mode' => env('CF_AI_TONE_WARMTH_MODE', 'balanced'),
+
     'cloud_rag_enabled' => filter_var(env('CF_AI_CLOUD_RAG_ENABLED', true), FILTER_VALIDATE_BOOL),
 
     'cloud_rag_min_tokens' => (int) env('CF_AI_CLOUD_RAG_MIN_TOKENS', 2800),

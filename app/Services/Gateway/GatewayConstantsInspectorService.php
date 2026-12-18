@@ -3,6 +3,8 @@
 namespace App\Services\Gateway;
 
 use App\Services\Nlp\LeadAndSummaryExtractor;
+use App\Services\Satek\ReplyPostProcessors\ToneWarmthGuardProcessor;
+use App\Services\Satek\ToneWarmthSettingsService;
 
 /**
  * Single Source of Truth (SSOT) inspector for all domain-agnostic gateway constants & filters
@@ -54,6 +56,7 @@ class GatewayConstantsInspectorService
         $qualityOn = (bool) config('cloudflare.output_quality_guard_enabled', true);
         $faqCacheOn = (bool) config('cloudflare.faq_cache_enabled', true);
         $maxHistory = (int) config('cloudflare.max_history_messages', 6);
+        $toneWarmthOn = app(ToneWarmthSettingsService::class)->isEnabled();
 
         return [
             'counts' => [
@@ -62,7 +65,7 @@ class GatewayConstantsInspectorService
                 'synonyms' => count($synonymRows),
                 'synonym_terms' => $synonymTermCount,
                 'f7a' => 11,
-                'f7b' => 4,
+                'f7b' => 5,
                 'cache_exclusions' => 6,
             ],
             'lead_rules' => [
@@ -579,6 +582,28 @@ class GatewayConstantsInspectorService
                         'messages' => [
                             ['role' => 'system', 'tone' => 'warn', 'text' => 'Cấu hình FE: Xưng hô "Chúng tôi / Quý khách" · Phong cách "Trực diện"'],
                             ['role' => 'bot', 'meta' => 'Sau khi chuẩn hóa', 'text' => 'Tự đổi "Dạ bên em có gói A ạ" → "Chúng tôi có gói A."'],
+                        ],
+                    ],
+                ],
+                [
+                    'key' => 'ToneWarmthGuardProcessor',
+                    'source' => 'ReplyPostProcessors/ToneWarmthGuardProcessor.php',
+                    'title' => '5. Hiệu đính sự "Ngoan" (Bật/Tắt ở Cài đặt)',
+                    'value' => '0ms · F6 + F7b',
+                    'desc' => 'Khử văn robot/luật sư ("chưa có dữ liệu xác nhận", "trong tài liệu hiện có"), mềm hóa lời từ chối, sửa viết hoa "Bạn" và lọc nịnh lố kiểu GPT.',
+                    'why' => 'Giúp câu trả lời lễ phép, tự nhiên như chuyên viên CSKH người Việt (đúng tầng xưng hô FE) mà không nịnh lố, vẫn giữ 0% bịa đặt. Bật/tắt & test A/B trực tiếp tại tab Cài đặt.',
+                    'items_type' => 'bullets',
+                    'items' => array_map(
+                        static fn (array $r): string => $r['title'].': '.$r['desc'],
+                        ToneWarmthGuardProcessor::describeRules(),
+                    ),
+                    'enabled' => $toneWarmthOn,
+                    'demo' => [
+                        'badge' => 'F7b · Sự "Ngoan" 0ms',
+                        'tone' => 'ok',
+                        'messages' => [
+                            ['role' => 'system', 'tone' => 'warn', 'text' => 'Trước (khô khan): "Tôi chưa có dữ liệu xác nhận dịch vụ này trong tài liệu hiện có."'],
+                            ['role' => 'bot', 'meta' => 'Sau hiệu đính (ngoan có duyên)', 'text' => 'Rất tiếc, hiện tôi chưa có số liệu cụ thể để xác nhận dịch vụ này.'],
                         ],
                     ],
                 ],
