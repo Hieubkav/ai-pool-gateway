@@ -95,6 +95,11 @@
             if (updateUrl !== false && window.history && window.history.replaceState) {
                 var url = new URL(window.location.href);
                 url.searchParams.set('tab', tab);
+                if (tab !== 'logs') {
+                    ['range', 'date_from', 'date_to', 'q', 'status', 'per_page', 'page'].forEach(function (k) {
+                        url.searchParams.delete(k);
+                    });
+                }
                 window.history.replaceState({}, '', url.toString());
             }
         }

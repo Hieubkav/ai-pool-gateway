@@ -2214,6 +2214,57 @@
         .rules-subpanel[hidden] {
             display: none !important;
         }
+        table.rules-table td {
+            padding: 10px 14px;
+            vertical-align: top;
+        }
+        table.rules-table thead th {
+            padding: 8px 14px;
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+        }
+        .rules-col-idx {
+            width: 46px;
+            color: var(--grey-400);
+            font-weight: 700;
+            text-align: center !important;
+        }
+        .rules-cell-name {
+            font-weight: 600;
+            color: var(--grey-900);
+            font-size: 13.5px;
+        }
+        .rules-cell-metric {
+            font-weight: 700;
+            color: var(--primary-700);
+            white-space: nowrap;
+            font-size: 13px;
+        }
+        .rules-cell-desc {
+            font-size: 13px;
+            color: var(--grey-700);
+            line-height: 1.45;
+        }
+        .rules-cell-sub {
+            font-size: 12px;
+            color: var(--grey-500);
+            margin-top: 2px;
+        }
+        .rules-cell-ex {
+            font-size: 12px;
+            color: var(--grey-500);
+            line-height: 1.45;
+        }
+        .rules-compact-ul {
+            margin: 0;
+            padding-left: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            font-size: 12.5px;
+            color: var(--grey-700);
+        }
 
         /* 4 Clean F1 KPI Cards */
         .rules-kpi-grid {

@@ -314,9 +314,12 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         $page->assertSee('An ninh &amp; Quy tắc', false);
         $page->assertSee('Thử kiểm tra 1 câu hỏi ngay (0đ · không gọi AI)');
         $page->assertSee('6 tin / 10s');
-        $page->assertSee('1. Bảo vệ &amp; Chống Spam', false);
-        $page->assertSee('2. Nơi lưu trữ &amp; Tự dọn', false);
-        $page->assertSee('3. Quy tắc AI trả lời', false);
+        $page->assertSee('1. Chống Spam (4)');
+        $page->assertSee('2. Chặn tấn công');
+        $page->assertSee('3. Quy tắc AI');
+        $page->assertSee('4. Lưu trữ DB');
+        $page->assertSee('5. Bộ nhớ đệm');
+        $page->assertSee('6. Kiểm thử 0đ');
         $page->assertSee('ai_faq_caches');
         $page->assertSee('ai_chunk_embeddings');
         $page->assertSee('cf_request_logs');
