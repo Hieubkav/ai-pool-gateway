@@ -174,24 +174,18 @@
             @endphp
             <button type="button" class="sidebar-quota" onclick="switchTab('pool')">
                 @if ($lunaKeysCount > 0)
-                    <div class="sq-metric {{ $isProdMode ? '' : 'sq-is-dim' }}" id="sq-luna-block" style="gap:5px">
-                        <div class="sq-head" style="align-items:center">
-                            <span style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;">
-                                <span style="font-size:11.5px;font-weight:700;color:var(--grey-900)">Chi phí Luna</span>
-                                <span class="sq-badge {{ $isProdMode ? 'sq-badge-live' : 'sq-badge-idle' }}">{{ $isProdMode ? 'Chạy' : 'Nghỉ' }}</span>
-                            </span>
-                            <span style="font-size:10.5px;color:var(--grey-500);white-space:nowrap;">Chi tiết ›</span>
+                    <div class="sq-metric {{ $isProdMode ? '' : 'sq-is-dim' }}" id="sq-luna-block" style="gap:7px">
+                        <div class="sq-head">
+                            <span class="sq-label">Chi phí Luna (${{ $lunaBudgetUsdFmt }})</span>
+                            <span class="sq-pill-luna num" id="sq-luna-pct">{{ $lunaPctVal }}%</span>
                         </div>
 
-                        <div class="sq-hero-row">
-                            <div class="num">
-                                <span class="sq-hero-vnd" id="sq-luna-vnd">~{{ number_format($lunaCostVnd, 0, ',', '.') }}đ</span>
-                                <span class="sq-hero-usd" id="sq-luna-usd">(${{ $lunaCostUsdFmt }})</span>
-                            </div>
-                            <span class="num" style="font-size:12px;font-weight:700;color:var(--luna-fg)" id="sq-luna-pct">{{ $lunaPctVal }}%</span>
+                        <div class="sq-hero-row num">
+                            <span class="sq-hero-vnd" id="sq-luna-vnd">~{{ number_format($lunaCostVnd, 0, ',', '.') }}đ</span>
+                            <span class="sq-hero-cap" id="sq-luna-cap">/ {{ number_format($lunaBudgetVnd, 0, ',', '.') }}đ</span>
                         </div>
 
-                        <div class="prog-track" style="margin-top:0" aria-hidden="true">
+                        <div class="prog-track" style="margin-top:0;height:4px;" aria-hidden="true">
                             <div
                                 id="sq-luna-bar"
                                 class="prog-fill {{ $lunaPctVal >= 100 ? 'is-full' : ($lunaPctVal >= 75 ? 'is-warn' : '') }}"
@@ -200,19 +194,16 @@
                         </div>
 
                         <div class="sq-sub-row num">
-                            <span id="sq-luna-remain">Còn ~{{ number_format($lunaRemainVnd, 0, ',', '.') }}đ / {{ number_format($lunaBudgetVnd, 0, ',', '.') }}đ (${{ $lunaBudgetUsdFmt }})</span>
-                        </div>
-                        <div class="sq-sub-row num" id="sq-luna-tok">
-                            <span>{{ number_format($poolUsage['luna_used'] ?? 0) }} lượt · {{ number_format($poolUsage['luna_tokens_used'] ?? 0) }} tok</span>
-                            <span>{{ $lunaVndPerReq > 0 ? ('~'.number_format($lunaVndPerReq, 0, ',', '.').'đ/lượt') : '0đ' }}</span>
+                            <span id="sq-luna-remain">Còn ~{{ number_format($lunaRemainVnd, 0, ',', '.') }}đ</span>
+                            <span class="sq-detail-link" id="sq-overall-pct">Chi tiết ›</span>
                         </div>
                     </div>
                 @else
                     <div class="sq-head">
-                        <span class="sq-title">Hạn mức Miễn phí (UTC)</span>
-                        <span class="sq-pct num" id="sq-overall-pct">{{ $freePctVal }}%</span>
+                        <span class="sq-label">Hạn mức Miễn phí (UTC)</span>
+                        <span class="sq-pill-cf num" id="sq-overall-pct">{{ $freePctVal }}%</span>
                     </div>
-                    <div class="prog-track" style="margin-top:0" aria-hidden="true">
+                    <div class="prog-track" style="margin-top:0;height:4px;" aria-hidden="true">
                         <div
                             id="sq-overall-bar"
                             class="prog-fill {{ $freePctVal >= 100 ? 'is-full' : ($freePctVal >= 75 ? 'is-warn' : '') }}"
@@ -221,42 +212,24 @@
                     </div>
                 @endif
 
-                <div class="sq-rows">
-                    @if ($lunaKeysCount > 0)
-                        <div class="sq-sub-row" style="margin-bottom:2px">
-                            <span style="font-weight:700;color:var(--grey-700)">Miễn phí (0đ)</span>
-                            <span class="num" id="sq-overall-pct" style="color:var(--grey-500)">Reset 07:00 VN</span>
-                        </div>
-                    @endif
-                    @if ($poolUsage['cloudflare_keys'] > 0)
-                        <div class="sq-metric">
-                            <div class="sq-metric-top">
-                                <span style="color:var(--grey-800);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">CF Neurons <span style="font-weight:400;color:var(--grey-500)">· {{ $isProdMode ? 'Reranker + m3' : 'LLM + Reranker' }}</span></span>
-                                <span class="num" style="font-weight:700;color:var(--cf-fg)" id="sq-cf-pct">{{ $cfPctVal }}%</span>
-                            </div>
-                            <div class="sq-mini-track" aria-hidden="true">
-                                <div id="sq-cf-bar" class="sq-mini-fill" style="width:{{ max(0, min(100, $cfPctVal)) }}%;background:var(--primary-500)"></div>
-                            </div>
-                            <div class="sq-metric-val num" id="sq-cf-neu" style="font-size:11px;margin-top:2px">
-                                <strong>{{ number_format($poolUsage['neurons_used'], 1) }}</strong> / {{ number_format($poolUsage['neurons_limit']) }} neu
-                            </div>
-                        </div>
-                    @endif
-                    @if ($poolUsage['groq_keys'] > 0)
-                        <div class="sq-metric {{ $isProdMode ? 'sq-is-dim' : '' }}">
-                            <div class="sq-metric-top">
-                                <span style="color:var(--grey-800);font-weight:600">Groq <span style="font-weight:400;color:var(--grey-500)">· {{ $isProdMode ? 'Dự phòng' : 'LLM chính' }}</span></span>
-                                <span class="num" style="font-weight:700;color:var(--groq-fg)" id="sq-groq-pct">{{ $groqPctVal }}%</span>
-                            </div>
-                            <div class="sq-mini-track" aria-hidden="true">
-                                <div id="sq-groq-bar" class="sq-mini-fill" style="width:{{ max(0, min(100, $groqPctVal)) }}%;background:var(--warn-dot)"></div>
-                            </div>
-                            <div class="sq-metric-val num" id="sq-groq-tok" style="font-size:11px;margin-top:2px">
-                                <strong>{{ number_format($poolUsage['groq_tokens_used']) }}</strong> / {{ number_format($poolUsage['groq_tokens_limit']) }} tok · {{ number_format($poolUsage['groq_used']) }} req
-                            </div>
-                        </div>
-                    @endif
-                </div>
+                @if ($poolUsage['cloudflare_keys'] > 0 || $poolUsage['groq_keys'] > 0)
+                    <div class="sq-free-strip num">
+                        @if ($poolUsage['cloudflare_keys'] > 0)
+                            <span class="sq-free-item" title="Cloudflare Neurons miễn phí (reset 07:00 VN)">
+                                <span class="sq-dot sq-dot-cf" aria-hidden="true"></span>
+                                <span>CF Neurons</span>
+                                <strong id="sq-cf-pct">{{ $cfPctVal }}%</strong>
+                            </span>
+                        @endif
+                        @if ($poolUsage['groq_keys'] > 0)
+                            <span class="sq-free-item" title="Groq miễn phí (reset 07:00 VN)">
+                                <span class="sq-dot sq-dot-groq" aria-hidden="true"></span>
+                                <span>Groq</span>
+                                <strong id="sq-groq-pct">{{ $groqPctVal }}%</strong>
+                            </span>
+                        @endif
+                    </div>
+                @endif
             </button>
 
             <div class="sidebar-footer">

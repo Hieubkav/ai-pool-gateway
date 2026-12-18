@@ -746,20 +746,14 @@
 
                 var sqLunaVnd = document.getElementById('sq-luna-vnd');
                 if (sqLunaVnd) sqLunaVnd.textContent = '~' + fmtVnd(lunaCostVnd);
-                var sqLunaUsd = document.getElementById('sq-luna-usd');
-                if (sqLunaUsd) sqLunaUsd.textContent = '($' + lunaUsdStr + ')';
+                var sqLunaCap = document.getElementById('sq-luna-cap');
+                if (sqLunaCap) sqLunaCap.textContent = '/ ' + fmtVnd(lunaBudgetVnd);
                 var sqLunaPct = document.getElementById('sq-luna-pct');
                 if (sqLunaPct) sqLunaPct.textContent = lunaPct + '%';
                 var sqLunaBar = document.getElementById('sq-luna-bar');
                 if (sqLunaBar) { sqLunaBar.style.width = lunaClamped + '%'; sqLunaBar.className = lunaBarClass; }
                 var sqLunaRemain = document.getElementById('sq-luna-remain');
-                if (sqLunaRemain) sqLunaRemain.textContent = 'Còn ~' + fmtVnd(lunaRemainVnd) + ' / ' + fmtVnd(lunaBudgetVnd) + ' ($' + lunaBudgetUsd + ')';
-                var sqLunaTok = document.getElementById('sq-luna-tok');
-                if (sqLunaTok) {
-                    var reqLabel = Number(usage.luna_used || 0).toLocaleString('en-US') + ' lượt · ' + Number(usage.luna_tokens_used || 0).toLocaleString('en-US') + ' tok';
-                    var perReqLabel = lunaVndPerReq > 0 ? ('~' + fmtVnd(lunaVndPerReq) + '/lượt') : '0đ';
-                    sqLunaTok.innerHTML = '<span>' + reqLabel + '</span><span>' + perReqLabel + '</span>';
-                }
+                if (sqLunaRemain) sqLunaRemain.textContent = 'Còn ~' + fmtVnd(lunaRemainVnd);
             }
 
             var kpiPct = document.getElementById('kpi-pool-pct');
