@@ -293,6 +293,8 @@ class CloudflareAiClient
         $maxTokens = $input['max_tokens'] ?? $input['max_completion_tokens'] ?? ($defaultMaxTokens > 0 ? $defaultMaxTokens : null);
 
         if ($key->isLuna()) {
+            $payload['messages'] = $this->optimizeMessagesForLunaPrefixCache($messages);
+
             if ($maxTokens !== null) {
                 $payload['max_completion_tokens'] = (int) $maxTokens;
             }
@@ -322,6 +324,82 @@ class CloudflareAiClient
         }
 
         return $payload;
+    }
+
+    /**
+     * Keep `messages[0]` (role=system) 100% tenant-static on OpenAI Luna calls by moving per-turn
+     * dynamic RAG chunks, customer memory, and turn directives into the final `user` message.
+     * Empirically required because `gpt-6-luna` invalidates the entire system-block prefix cache
+     * whenever any byte inside any `system` message changes (~60-70% input cost reduction on hits).
+     *
+     * @param  array<int, mixed>  $messages
+     * @return array<int, mixed>
+     */
+    private function optimizeMessagesForLunaPrefixCache(array $messages): array
+    {
+        $sysIdx = null;
+        $lastUserIdx = null;
+        foreach ($messages as $idx => $msg) {
+            if (! is_array($msg)) {
+                continue;
+            }
+            $role = strtolower((string) ($msg['role'] ?? ''));
+            if ($role === 'system' && $sysIdx === null && is_string($msg['content'] ?? null)) {
+                $sysIdx = $idx;
+            } elseif ($role === 'user') {
+                $lastUserIdx = $idx;
+            }
+        }
+
+        if ($sysIdx === null || $lastUserIdx === null) {
+            return $messages;
+        }
+
+        $sysContent = (string) $messages[$sysIdx]['content'];
+        $splitPos = null;
+        foreach ([
+            '<qna_list>',
+            '<knowledge_base>',
+            '# THÔNG TIN KHÁCH HÀNG ĐÃ BIẾT',
+            '# TÓM TẮT CUỘC TRÒ CHUYỆN TRƯỚC ĐÓ',
+            '# NGỮ CẢNH & LỆNH ƯU TIÊN LƯỢT NÀY',
+        ] as $marker) {
+            $pos = strpos($sysContent, $marker);
+            if ($pos !== false && ($splitPos === null || $pos < $splitPos)) {
+                $splitPos = $pos;
+            }
+        }
+
+        // Only split when the static prefix is substantial enough to hit OpenAI's >= 1,024-token cache floor
+        if ($splitPos === null || $splitPos < 1800) {
+            return $messages;
+        }
+
+        $staticSys = rtrim(substr($sysContent, 0, $splitPos));
+        $dynamicCtx = trim(substr($sysContent, $splitPos));
+        if ($staticSys === '' || $dynamicCtx === '') {
+            return $messages;
+        }
+
+        $messages[$sysIdx]['content'] = $staticSys;
+
+        $userContent = $messages[$lastUserIdx]['content'] ?? '';
+        if (is_string($userContent)) {
+            $safeUser = str_ireplace(
+                ['<turn_context_from_system>', '</turn_context_from_system>', '<customer_message>', '</customer_message>'],
+                '',
+                $userContent
+            );
+            $messages[$lastUserIdx]['content'] = "<turn_context_from_system>\n{$dynamicCtx}\n</turn_context_from_system>\n\n<customer_message>\n{$safeUser}\n</customer_message>";
+        } elseif (is_array($userContent)) {
+            array_unshift($userContent, [
+                'type' => 'text',
+                'text' => "<turn_context_from_system>\n{$dynamicCtx}\n</turn_context_from_system>",
+            ]);
+            $messages[$lastUserIdx]['content'] = $userContent;
+        }
+
+        return $messages;
     }
 
     /**

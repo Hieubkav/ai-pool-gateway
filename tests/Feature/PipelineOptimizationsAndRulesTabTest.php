@@ -1075,9 +1075,11 @@ TXT;
         app(CfKeyPoolService::class)->setStrategy('prod');
 
         $capturedCacheKey = null;
-        Http::fake(function (HttpClientRequest $request) use (&$capturedCacheKey) {
+        $capturedMessages = null;
+        Http::fake(function (HttpClientRequest $request) use (&$capturedCacheKey, &$capturedMessages) {
             if (str_contains($request->url(), 'api.openai.com/v1/chat/completions')) {
                 $capturedCacheKey = $request->data()['prompt_cache_key'] ?? null;
+                $capturedMessages = $request->data()['messages'] ?? null;
 
                 return Http::response([
                     'id' => 'chatcmpl-cachekey',
@@ -1102,11 +1104,12 @@ TXT;
             return Http::response([], 404);
         });
 
+        $longStaticConfigPrompt = str_repeat("- Quy tắc tư vấn tiêu chuẩn phòng khám nha khoa minh bạch và chính xác.\n", 26).$basePromptInScope;
         Sanctum::actingAs(User::factory()->create());
         $this->postJson('/api/v1/chat/completions', [
             'model' => 'default',
             'messages' => [
-                ['role' => 'system', 'content' => $basePromptInScope],
+                ['role' => 'system', 'content' => $longStaticConfigPrompt],
                 ['role' => 'user', 'content' => 'Giá niềng răng mắc cài bao nhiêu ạ?'],
             ],
             'response_format' => [
@@ -1128,5 +1131,10 @@ TXT;
 
         $this->assertIsString($capturedCacheKey);
         $this->assertStringStartsWith('gw_', $capturedCacheKey);
+        $this->assertIsArray($capturedMessages);
+        $this->assertStringNotContainsString('<knowledge_base>', (string) ($capturedMessages[0]['content'] ?? ''));
+        $this->assertStringContainsString('<turn_context_from_system>', (string) ($capturedMessages[1]['content'] ?? ''));
+        $this->assertStringContainsString('<knowledge_base>', (string) ($capturedMessages[1]['content'] ?? ''));
+        $this->assertStringContainsString('<customer_message>', (string) ($capturedMessages[1]['content'] ?? ''));
     }
 }
