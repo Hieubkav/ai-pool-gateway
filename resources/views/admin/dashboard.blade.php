@@ -51,6 +51,7 @@
             <button type="button" class="mobile-tab" role="tab" data-tab-btn="tokens" aria-selected="{{ $currentTab === 'tokens' ? 'true' : 'false' }}">Mã API ({{ $apiTokens->count() }})</button>
             <button type="button" class="mobile-tab" role="tab" data-tab-btn="simulator" aria-selected="{{ $currentTab === 'simulator' ? 'true' : 'false' }}">Thử Bot</button>
             <button type="button" class="mobile-tab" role="tab" data-tab-btn="rules" aria-selected="{{ $currentTab === 'rules' ? 'true' : 'false' }}">An ninh &amp; Quy tắc</button>
+            <button type="button" class="mobile-tab" role="tab" data-tab-btn="constants" aria-selected="{{ $currentTab === 'constants' ? 'true' : 'false' }}">Hằng số &amp; Bộ lọc</button>
             <button type="button" class="mobile-tab" role="tab" data-tab-btn="rag" aria-selected="{{ $currentTab === 'rag' ? 'true' : 'false' }}">Tra cứu kiến thức</button>
             <button type="button" class="mobile-tab" role="tab" data-tab-btn="settings" aria-selected="{{ $currentTab === 'settings' ? 'true' : 'false' }}">Cài đặt</button>
         </nav>
@@ -126,6 +127,14 @@
                         <span>An ninh &amp; Quy tắc</span>
                     </span>
                     <span class="nav-count num">F0–F8</span>
+                </button>
+
+                <button type="button" class="nav-item" role="tab" data-tab-btn="constants" aria-selected="{{ $currentTab === 'constants' ? 'true' : 'false' }}">
+                    <span class="nav-item-left">
+                        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+                        <span>Hằng số &amp; Bộ lọc</span>
+                    </span>
+                    <span class="nav-count num">6 nhóm</span>
                 </button>
 
                 <button type="button" class="nav-item" role="tab" data-tab-btn="rag" aria-selected="{{ $currentTab === 'rag' ? 'true' : 'false' }}">
@@ -282,7 +291,7 @@
                             <p id="page-desc">Theo dõi hạn mức Cloudflare, Groq &amp; Luna từ <code class="inline-code">.env</code>, cấp mã nhúng CDN và kiểm tra nhật ký.</p>
                         </div>
                     </div>
-                    <button type="button" id="page-primary-cta" class="btn btn-primary btn-md" onclick="openCreateModal()" @if (in_array($currentTab, ['simulator', 'rules', 'rag', 'settings'], true)) hidden @endif>
+                    <button type="button" id="page-primary-cta" class="btn btn-primary btn-md" onclick="openCreateModal()" @if (in_array($currentTab, ['simulator', 'rules', 'constants', 'rag', 'settings'], true)) hidden @endif>
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
                         Tạo Key CDN
                     </button>
@@ -309,7 +318,7 @@
                 @endif
 
                 {{-- 4 Balanced KPI Cards (ẩn trên FE Simulator / Rules / RAG / Settings để ưu tiên tối đa không gian workbench) --}}
-                <section class="kpi-grid" id="global-kpi-strip" aria-label="Thống kê nhanh" @if (in_array($currentTab, ['simulator', 'rules', 'rag', 'settings'], true)) hidden @endif>
+                <section class="kpi-grid" id="global-kpi-strip" aria-label="Thống kê nhanh" @if (in_array($currentTab, ['simulator', 'rules', 'constants', 'rag', 'settings'], true)) hidden @endif>
                     <button type="button" class="kpi-card is-clickable" onclick="switchTab('pool')">
                         <div class="kpi-head">
                             <span class="kpi-label">Nguồn AI hoạt động</span>
@@ -429,6 +438,10 @@
                     @include('admin.partials.rules')
                 </div>
 
+                <div data-tab-panel="constants" @if ($currentTab !== 'constants') hidden @endif>
+                    @include('admin.partials.constants')
+                </div>
+
                 <div data-tab-panel="rag" @if ($currentTab !== 'rag') hidden @endif>
                     @include('admin.partials.rag')
                 </div>
@@ -439,6 +452,33 @@
             </div>
         </main>
     </div>
+
+    {{-- Popup xem ví dụ đoạn chat minh họa cho từng quy tắc / hằng số --}}
+    <dialog class="modal rule-demo-modal" id="rule-demo-modal" aria-labelledby="rule-demo-title">
+        <div class="rule-demo-shell">
+            <div class="rule-demo-head">
+                <div style="min-width:0;">
+                    <span id="rule-demo-badge" class="pill pill-err" style="font-size:11px;margin-bottom:5px;">F1 · Chặn 0ms</span>
+                    <h3 id="rule-demo-title">Ví dụ đoạn chat</h3>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('rule-demo-modal').close()">Đóng</button>
+            </div>
+
+            <div class="rule-demo-body">
+                <div class="rule-chat-stage" id="rule-demo-chat"></div>
+                <div class="rule-demo-note" id="rule-demo-note"></div>
+            </div>
+
+            <div class="rule-demo-foot">
+                <button type="button" class="btn btn-secondary btn-sm" id="rule-demo-try-btn" onclick="runRuleDemoInTester()" hidden>
+                    Thử trực tiếp ở Tab 6 →
+                </button>
+                <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('rule-demo-modal').close()" style="margin-left:auto;padding:6px 14px;">
+                    Đã hiểu
+                </button>
+            </div>
+        </div>
+    </dialog>
 
     {{-- Create / Edit Widget Modal --}}
     <dialog class="modal" id="widget-modal" aria-labelledby="modal-title">

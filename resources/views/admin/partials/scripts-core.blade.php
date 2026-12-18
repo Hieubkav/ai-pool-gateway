@@ -45,6 +45,10 @@
                 title: 'An ninh & Quy tắc',
                 desc: 'Xem và kiểm thử các lớp chống spam, lọc bảo mật và quy trình xử lý F0–F8.'
             },
+            constants: {
+                title: 'Hằng số & Bộ lọc',
+                desc: 'Toàn bộ hằng số SĐT, họ tên, trí nhớ 7 ô, từ điển đồng nghĩa, hậu kiểm F7 và cấm lưu Cache.'
+            },
             rag: {
                 title: 'Tra cứu kiến thức',
                 desc: 'Nhập thử câu hỏi để xem bộ lọc tìm đúng đoạn tài liệu nào trong kho.'
@@ -84,11 +88,11 @@
             var kpiStrip = document.getElementById('global-kpi-strip');
             var primaryCta = document.getElementById('page-primary-cta');
             if (kpiStrip) {
-                if (tab === 'simulator' || tab === 'rules' || tab === 'rag' || tab === 'settings') kpiStrip.setAttribute('hidden', '');
+                if (tab === 'simulator' || tab === 'rules' || tab === 'constants' || tab === 'rag' || tab === 'settings') kpiStrip.setAttribute('hidden', '');
                 else kpiStrip.removeAttribute('hidden');
             }
             if (primaryCta) {
-                if (tab === 'simulator' || tab === 'rules' || tab === 'rag' || tab === 'settings') primaryCta.setAttribute('hidden', '');
+                if (tab === 'simulator' || tab === 'rules' || tab === 'constants' || tab === 'rag' || tab === 'settings') primaryCta.setAttribute('hidden', '');
                 else primaryCta.removeAttribute('hidden');
             }
 
@@ -869,6 +873,37 @@
                     panel.setAttribute('hidden', '');
                 }
             });
+        }
+
+        function switchConstantsSubTab(sub) {
+            document.querySelectorAll('[data-const-sub]').forEach(function (btn) {
+                var active = btn.getAttribute('data-const-sub') === sub;
+                btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+                btn.setAttribute('aria-selected', active ? 'true' : 'false');
+            });
+            document.querySelectorAll('[data-const-panel]').forEach(function (panel) {
+                if (panel.getAttribute('data-const-panel') === sub) {
+                    panel.removeAttribute('hidden');
+                } else {
+                    panel.setAttribute('hidden', '');
+                }
+            });
+        }
+
+        function filterSynonymTable(query) {
+            var q = String(query || '').trim().toLowerCase();
+            var rows = document.querySelectorAll('#const-syn-tbody tr[data-syn-row]');
+            var shown = 0;
+            rows.forEach(function (tr) {
+                var hay = tr.getAttribute('data-syn-row') || '';
+                var match = q === '' || hay.indexOf(q) !== -1;
+                tr.style.display = match ? '' : 'none';
+                if (match) shown++;
+            });
+            var cnt = document.getElementById('const-syn-count');
+            if (cnt) {
+                cnt.textContent = shown + ' / ' + rows.length + ' nhóm';
+            }
         }
 
         (function initRulesTester() {

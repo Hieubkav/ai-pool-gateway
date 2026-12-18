@@ -144,6 +144,30 @@ class LeadAndSummaryExtractor
 
     public function __construct(private readonly VietnameseTextHelper $text) {}
 
+    /**
+     * Single Source of Truth export of live phone/name filtering constants for Admin inspection.
+     *
+     * @return array{
+     *     legacy_mobile_prefix_map: array<string, string>,
+     *     fake_test_phones: list<string>,
+     *     invalid_name_keywords: list<string>,
+     *     exact_diacritic_invalid_phrases: list<string>,
+     *     standalone_exact_invalid_words: list<string>,
+     *     exact_diacritic_invalid_words: list<string>
+     * }
+     */
+    public static function describeConstants(): array
+    {
+        return [
+            'legacy_mobile_prefix_map' => self::LEGACY_MOBILE_PREFIX_MAP,
+            'fake_test_phones' => self::FAKE_TEST_PHONES,
+            'invalid_name_keywords' => self::INVALID_NAME_KEYWORDS,
+            'exact_diacritic_invalid_phrases' => self::EXACT_DIACRITIC_INVALID_PHRASES,
+            'standalone_exact_invalid_words' => self::STANDALONE_EXACT_INVALID_WORDS,
+            'exact_diacritic_invalid_words' => self::EXACT_DIACRITIC_INVALID_WORDS,
+        ];
+    }
+
     public function extractPhone(string $latestUserMessage, string $systemPromptDigits = ''): ?string
     {
         if (trim($latestUserMessage) === '') {

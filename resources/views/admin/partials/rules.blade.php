@@ -610,31 +610,4 @@
             </div>
         </section>
     </div>
-
-    {{-- Popup xem ví dụ đoạn chat minh họa cho từng quy tắc --}}
-    <dialog class="modal rule-demo-modal" id="rule-demo-modal" aria-labelledby="rule-demo-title">
-        <div class="rule-demo-shell">
-            <div class="rule-demo-head">
-                <div style="min-width:0;">
-                    <span id="rule-demo-badge" class="pill pill-err" style="font-size:11px;margin-bottom:5px;">F1 · Chặn 0ms</span>
-                    <h3 id="rule-demo-title">Ví dụ đoạn chat</h3>
-                </div>
-                <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('rule-demo-modal').close()">Đóng</button>
-            </div>
-
-            <div class="rule-demo-body">
-                <div class="rule-chat-stage" id="rule-demo-chat"></div>
-                <div class="rule-demo-note" id="rule-demo-note"></div>
-            </div>
-
-            <div class="rule-demo-foot">
-                <button type="button" class="btn btn-secondary btn-sm" id="rule-demo-try-btn" onclick="runRuleDemoInTester()" hidden>
-                    Thử trực tiếp ở Tab 6 →
-                </button>
-                <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('rule-demo-modal').close()" style="margin-left:auto;padding:6px 14px;">
-                    Đã hiểu
-                </button>
-            </div>
-        </div>
-    </dialog>
 </div>

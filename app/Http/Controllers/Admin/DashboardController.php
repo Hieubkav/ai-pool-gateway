@@ -9,6 +9,7 @@ use App\Models\WidgetClient;
 use App\Services\Cloudflare\CfKeyPoolService;
 use App\Services\Cloudflare\LunaBillingSettingsService;
 use App\Services\Cloudflare\PoolKey;
+use App\Services\Gateway\GatewayConstantsInspectorService;
 use App\Services\Gateway\GatewayRulesInspectorService;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
@@ -23,6 +24,7 @@ class DashboardController extends Controller
         Request $request,
         CfKeyPoolService $pool,
         GatewayRulesInspectorService $rulesInspector,
+        GatewayConstantsInspectorService $constantsInspector,
         LunaBillingSettingsService $lunaBilling,
     ): View
     {
@@ -155,7 +157,7 @@ class DashboardController extends Controller
         $totalLogsCount = CfRequestLog::query()->count();
         $recentLogs = $logsQuery->paginate($pageSize)->withQueryString();
 
-        $allowedTabs = ['pool', 'logs', 'widgets', 'tokens', 'simulator', 'rules', 'rag', 'settings'];
+        $allowedTabs = ['pool', 'logs', 'widgets', 'tokens', 'simulator', 'rules', 'constants', 'rag', 'settings'];
         $requestedTab = (string) ($request->query('tab') ?: session('active_tab', ''));
         if (! in_array($requestedTab, $allowedTabs, true)) {
             $hasLogQuery = $request->hasAny(['q', 'status', 'per_page', 'page', 'range', 'date_from', 'date_to']);
@@ -193,6 +195,7 @@ class DashboardController extends Controller
             'defaultModel' => config('cloudflare.default_model'),
             'poolStrategy' => $pool->activeStrategy(),
             'rulesSnapshot' => $rulesInspector->snapshot($pool),
+            'constantsSnapshot' => $constantsInspector->snapshot(),
             'lunaSettings' => $lunaBilling->get(),
         ]);
     }

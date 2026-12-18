@@ -322,6 +322,22 @@ class PipelineOptimizationsAndRulesTabTest extends TestCase
         $page->assertSee('6. Kiểm thử 0đ');
         $page->assertSee('Xem chat');
         $page->assertSee('id="rule-demo-modal"', false);
+
+        // New SSOT "Hằng số & Bộ lọc" (?tab=constants) 6-tab view renders live constants
+        $constPage = $this->withSession($session)->get('/admin?tab=constants')->assertOk();
+        $constPage->assertSee('Hằng số &amp; Bộ lọc', false);
+        $constPage->assertSee('1. SĐT &amp; Họ tên (8)', false);
+        $constPage->assertSee('2. Trí nhớ 7 ô (9)');
+        $constPage->assertSee('3. Đồng nghĩa');
+        $constPage->assertSee('4. Hậu kiểm F7a (11)');
+        $constPage->assertSee('5. Làm sạch F7b (4)');
+        $constPage->assertSee('6. Cấm lưu Cache (6)');
+        $constPage->assertSee('LEGACY_MOBILE_PREFIX_MAP');
+        $constPage->assertSee('FAKE_TEST_PHONES');
+        $constPage->assertSee('UNGROUNDED_PRICE');
+        $constPage->assertSee('ChatboxFormattingProcessor');
+        $constPage->assertSee('EPHEMERAL_REALTIME_GUARD');
+        $constPage->assertSee('luu tru website');
         $page->assertSee('ai_faq_caches');
         $page->assertSee('ai_chunk_embeddings');
         $page->assertSee('cf_request_logs');
