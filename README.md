@@ -1,56 +1,106 @@
-# Cloudflare Workers AI Pool Gateway + CDN Widget (Laravel 12)
+# AI Pool Gateway + CDN Chat Widget (Laravel 12)
 
-API backend chuẩn OpenAI (`POST /api/chat/completions`), trang quản trị `/admin` để cấp key nhúng CDN cho website, và file JS widget nhúng trực tiếp từ `public/cdn/ai-chat.js` dùng mặc định model **`@cf/openai/gpt-oss-120b`**.
+Multi-tenant SaaS AI Chatbot Gateway tương thích chuẩn OpenAI (`POST /api/chat/completions`, `/api/v1/chat/completions`), hỗ trợ xoay vòng pool key **OpenAI Luna + Cloudflare Workers AI + Groq**, pipeline **F0 → F8** (Chống spam 0ms, Semantic FAQ Cache, Hybrid CloudRAG BM25 + `bge-m3` + `bge-reranker-base`, Hallucination Guard, Hiệu đính sự "Ngoan" F6 + F7b), và trang quản trị `/admin` + CDN Chat Widget nhúng website.
 
-## 1. Cấu hình Cloudflare Keys & Tài khoản Admin trong `.env`
+---
 
-Thêm từng cặp `ACCOUNT_ID|API_TOKEN` trực tiếp vào `.env` (hệ thống tự đọc toàn bộ biến `KEY1`, `KEY2`... hoặc `CF_KEY_1`, `CF_KEY_2`... và xoay vòng Round-Robin), cùng tài khoản đăng nhập `/admin`:
+## 1. Cài đặt nhanh khi mới Clone (PHP >= 8.2, MySQL/MariaDB)
 
-```env
-KEY1=42cf92bde947db29e0b63850e808f19e|cfut_xxxxxxxxxxxx
-KEY2=account_id_2|api_token_2
+```bash
+# 1. Cài dependencies PHP
+composer install
 
-ADMIN1="admin@admin.com"
-ADMIN1_PASSWORD="admin"
+# 2. Tạo file .env từ mẫu và sinh APP_KEY
+cp .env.example .env
+php artisan key:generate
+
+# 3. Cấu hình DB_*, ADMIN1/ADMIN1_PASSWORD và ít nhất 1 AI key trong .env (xem mục 2)
+
+# 4. Tạo bảng cơ sở dữ liệu
+php artisan migrate
+
+# 5. Chạy server local (trên Windows thêm --no-reload)
+php artisan serve --no-reload
 ```
 
-## 2. Chạy Local (PHP 8.3 + MySQL XAMPP)
+Mở trình duyệt:
+- **Admin Dashboard:** `http://127.0.0.1:8000/admin` (đăng nhập bằng `ADMIN1` / `ADMIN1_PASSWORD`)
+- **Trang test CDN Widget:** `http://127.0.0.1:8000/demo`
 
-1. Chạy migrate:
-   ```bash
-   php artisan migrate
-   ```
-2. Chạy server local (trên Windows dùng thêm `--no-reload`):
-   ```bash
-   php artisan serve --no-reload
-   ```
-3. Mở trình duyệt:
-   - Quản trị tạo key CDN & API token: `http://127.0.0.1:8000/admin` (đăng nhập bằng `ADMIN1` / `ADMIN1_PASSWORD` trong `.env`)
-   - Trang test CDN Widget: `http://127.0.0.1:8000/demo`
+---
 
-## 3. Nhúng CDN Chat AI vào Website bất kỳ
+## 2. Cấu hình Provider Keys & Tài khoản Admin trong `.env`
 
-Vào `/admin`, tạo một **Widget Site Key** (ví dụ cho `shopa.vn`), sau đó copy đoạn `<script>` dán trước thẻ `</body>` trên website đó:
+Hệ thống tự động quét toàn bộ key theo tiền tố đặt tên — không cần khai báo vào database:
+
+```env
+# Tài khoản đăng nhập /admin (hỗ trợ ADMIN1, ADMIN2...)
+ADMIN1="admin@example.com"
+ADMIN1_PASSWORD="change-me-strong-password"
+
+# Cloudflare Workers AI (định dạng ACCOUNT_ID|API_TOKEN; hỗ trợ KEY1..KEYn hoặc CF_KEY_1..n)
+KEY1=your_cloudflare_account_id|your_cloudflare_workers_ai_token
+KEY2=your_cloudflare_account_id_2|your_cloudflare_workers_ai_token_2
+
+# Groq dự phòng (hỗ trợ GROQ1..GROQn)
+GROQ1=gsk_your_groq_api_key
+
+# OpenAI Luna (hỗ trợ LUNA1..LUNAn; đặt CF_AI_POOL_STRATEGY=prod để chạy chế độ Prod Luna + CF)
+LUNA1=sk-your_openai_luna_api_key
+CF_AI_POOL_STRATEGY=prod
+```
+
+*(Lưu ý: bọc mật khẩu/giá trị trong ngoặc kép `"..."` nếu có ký tự đặc biệt như `#` hoặc `'`.)*
+
+---
+
+## 3. Kiểm thử & Chuẩn kiến trúc (Trước khi commit)
+
+```bash
+# Kiểm tra kiến trúc, SSOT & chống hardcode đa ngành (VietLint)
+php artisan vietlint:check --preset=strict
+
+# Chạy toàn bộ bộ test PHPUnit
+php artisan test
+```
+
+---
+
+## 4. Kiến trúc Pipeline F0 → F8 & Endpoints chính
+
+- **Pipeline (`app/Services/Gateway/Stages/`):**
+  - `F0–F1` (`SecurityAndMediaStage`): Phân tích header FE, chặn injection/spam/media-only 0ms, rate-limit theo phiên khách.
+  - `F2` (`FaqCacheStage`): Chào hỏi/cảm ơn/lead-only 0ms + Exact/Alias FAQ Cache.
+  - `F3` (`QueryNormalizationStage`): Chuẩn hóa lỗi gõ tiếng Việt chọn lọc.
+  - `F4` (`FastRouterStage`): 1-Call Batch Reranker (`@cf/baai/bge-reranker-base`) cho Q&A + Semantic Cache + File Scope.
+  - `F5–F8` (`UpstreamExecutionStage`): Hybrid CloudRAG (`BM25 + bge-m3`), OpenAI Luna Prompt Caching (`~70–88%` hit), F7a Hallucination & Output Quality Audit, F7b 5 ReplyPostProcessors (gồm `ToneWarmthGuardProcessor` bật/tắt tại `/admin?tab=settings`), F8 `defer()` ghi log + cache + tự dọn DB mỗi 6 giờ.
+- **Endpoints:**
+  - `POST /api/chat/completions` & `POST /api/v1/chat/completions` (Bearer token tạo từ `/admin` hoặc `php artisan api:create-token`)
+  - `GET /api/models` & `GET /api/v1/models`
+  - `GET /api/pool/status` · `GET /api/health`
+  - `GET/POST /v1/shared/chats/...` & `POST /v1/media` (CDN Chat Widget)
+
+---
+
+## 5. Nhúng CDN Chat AI vào Website bất kỳ
+
+Vào `/admin?tab=widgets`, tạo một **Widget Site Key**, rồi dán thẻ `<script>` trước `</body>`:
 
 ```html
 <script src="https://api-cua-ban.com/cdn/widget.iife.js" data-code="cw_live_xxxxxxxx" async></script>
 ```
 
-Có thể điều khiển bằng JavaScript API: `window.AIChatWidget.open()`, `.close()`, `.toggle()`, `.reset()`.
+JavaScript API: `window.AIChatWidget.open()`, `.close()`, `.toggle()`, `.reset()`.
 
-## 4. Kiến trúc & API Chuẩn OpenAI (Server-to-Server)
+---
 
-- **Gateway Pipeline (`app/Services/Gateway/`)**: `SecurityAndMediaStage` → `FaqCacheStage` → `AbuseBurstStage` → `FastRouterStage` → `UpstreamExecutionStage` (Cloud RAG + Pool Failover + Hallucination Guard), kèm ghi log & lưu FAQ cache bất đồng bộ sau khi trả HTTP response (`afterResponse`).
-- `POST /api/chat/completions` & `POST /api/v1/chat/completions` (Bearer token từ `/admin` hoặc `php artisan api:create-token`)
-- `GET /api/models` & `GET /api/v1/models`
-- `GET /api/pool/status`
-- `GET /api/health`
-- `GET/POST /v1/shared/chats/...` & `POST /v1/media` (CDN Chat Widget)
+## 6. Triển khai Production (PHP 8.2/8.3 + Redis)
 
-## 5. Khi đẩy lên Hosting Vietnix (có Redis cổng 6379)
+Trên hosting có Redis cổng `6379`, cập nhật `.env`:
 
-Trong `.env` trên hosting, đổi 3 dòng sau sang `redis` và bật extension `phpredis` trong PHP 8.3:
 ```env
+APP_ENV=production
+APP_DEBUG=false
 CACHE_STORE=redis
 SESSION_DRIVER=redis
 QUEUE_CONNECTION=redis
@@ -59,23 +109,12 @@ REDIS_HOST=127.0.0.1
 REDIS_PORT=6379
 ```
 
-## 6. Đóng gói Zip Deploy lên Hosting (PHP 8.3)
+Sau khi kéo code mới trên server:
 
-### Đóng gói kèm sẵn `vendor/` bản production (`--no-dev`)
-Chạy tại thư mục gốc dự án trên Windows PowerShell. Lệnh dùng `git archive HEAD` tách sang thư mục tạm để cài `--no-dev`, không dính `.env` local, `node_modules/`, `storage/logs`, hay ảnh test trong `public/uploads/`, và không làm ảnh hưởng `vendor/` dev ở local:
-
-```powershell
-$stage = "$env:TEMP\cf_deploy"; $tmp = "$env:TEMP\cf_src.zip"; $out = "..\api_olama_cloudflare-prod.zip"; Remove-Item $stage, $tmp, $out -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $stage | Out-Null; git archive --format=zip -o $tmp HEAD; tar -xf $tmp -C $stage; Push-Location $stage; composer install --no-dev --optimize-autoloader --no-interaction; $compExit = $LASTEXITCODE; Pop-Location; if ($compExit -eq 0) { tar -a -cf $out -C $stage . }; Remove-Item $stage, $tmp -Recurse -Force; if (Test-Path $out) { Resolve-Path $out }
+```bash
+composer install --no-dev --optimize-autoloader --no-interaction
+php artisan migrate --force
+php artisan optimize:clear
+php artisan config:cache
+php artisan view:cache
 ```
-
-*(Nếu chỉ cần zip mã nguồn sạch để lên hosting tự chạy `composer install --no-dev`: `git archive --format=zip --output=..\api_olama_cloudflare-src.zip HEAD`)*
-
-### Các bước chạy trên hosting sau khi giải nén
-1. Upload & giải nén `api_olama_cloudflare-prod.zip`, chọn **PHP 8.3** và trỏ **Document Root** của domain/subdomain vào thư mục `public/`.
-2. Tạo file `.env` ngang hàng `artisan` (từ `.env.example`), điền `APP_URL`, `APP_KEY`, thông tin `DB_*`, `KEY1..KEYn` / `GROQ1..GROQn`, `ADMIN1` / `ADMIN1_PASSWORD` *(lưu ý bọc mật khẩu trong ngoặc kép `"..."` nếu có ký tự đặc biệt như `'`)*.
-3. Cấp quyền ghi cho `storage/` và `bootstrap/cache/`, rồi chạy trong Terminal của hosting:
-   ```bash
-   php artisan migrate --force
-   php artisan config:cache
-   ```
-4. Tích hợp với backend OpenAI-compatible (ví dụ Satek CRM): cấu hình endpoint `https://<domain-của-bạn>/api/v1` và dán **Server API Token** tạo từ `/admin` vào làm API key (với model `default` hoặc `@cf/openai/gpt-oss-120b`).
