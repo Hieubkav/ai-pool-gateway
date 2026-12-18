@@ -802,6 +802,33 @@
         }
         .log-col-meta { width: 184px; }
         .log-col-perf { width: 118px; }
+        .log-col-act { width: 82px; }
+        .log-read-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 5px 12px;
+            border-radius: var(--radius-sm);
+            border: 1px solid hsl(228, 72%, 86%);
+            background: var(--primary-100);
+            color: var(--primary-700);
+            font-family: inherit;
+            font-size: 12px;
+            font-weight: 600;
+            line-height: 1.2;
+            cursor: pointer;
+            transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+        }
+        .log-read-btn:hover,
+        tr.is-row-clickable:hover .log-read-btn {
+            background: var(--primary-500);
+            border-color: var(--primary-500);
+            color: #ffffff;
+        }
+        .log-read-btn:focus-visible {
+            outline: 2px solid var(--primary-500);
+            outline-offset: 2px;
+        }
         .log-meta-top {
             font-size: 12.5px;
             font-weight: 600;
@@ -1042,6 +1069,7 @@
         }
         .log-preview {
             width: 100%;
+            max-width: 460px;
             min-width: 0;
             display: flex;
             flex-direction: column;

@@ -127,6 +127,7 @@
                         <th class="log-col-meta">Thời gian · Nhánh</th>
                         <th>Hội thoại (Hỏi → Đáp)</th>
                         <th class="th-num log-col-perf">Độ trễ · Tok</th>
+                        <th class="th-num log-col-act">Thao tác</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -236,6 +237,13 @@
                                         · {{ number_format($log->neurons, 2) }} n
                                     @endif
                                 </div>
+                            </td>
+                            <td class="td-num log-col-act">
+                                <button
+                                    type="button"
+                                    class="log-read-btn"
+                                    onclick="event.stopPropagation(); openLogModal(@js($logPayload))"
+                                >Đọc</button>
                             </td>
                         </tr>
                     @endforeach
