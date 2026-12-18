@@ -576,6 +576,7 @@
         <div class="log-modal-tabs">
             <div class="seg-group" role="tablist" aria-label="Chi tiết Hội thoại">
                 <button type="button" class="seg-btn" role="tab" data-log-tab="summary" aria-pressed="true" aria-selected="true" onclick="switchLogModalTab('summary')">Kết quả &amp; Summary</button>
+                <button type="button" class="seg-btn" role="tab" data-log-tab="chat" aria-pressed="false" aria-selected="false" onclick="switchLogModalTab('chat')">Đoạn chat (<span id="log-tab-chat-count" class="num">0</span>)</button>
                 <button type="button" class="seg-btn" role="tab" data-log-tab="flow" aria-pressed="false" aria-selected="false" onclick="switchLogModalTab('flow')">Sơ đồ F0 → F8</button>
                 <button type="button" class="seg-btn" role="tab" data-log-tab="context" aria-pressed="false" aria-selected="false" onclick="switchLogModalTab('context')">Ngữ cảnh AI</button>
                 <button type="button" class="seg-btn" role="tab" data-log-tab="messages" aria-pressed="false" aria-selected="false" onclick="switchLogModalTab('messages')">Messages gửi lên (<span id="log-tab-msg-count" class="num">0</span>)</button>
@@ -633,6 +634,15 @@
                     <div class="preview-label">Chẩn đoán Gateway (RAG / Guard / Cache)</div>
                     <div class="log-diag-row" id="log-diag-summary-pills"></div>
                 </div>
+            </div>
+
+            {{-- Tab 1b: Đoạn chat đầy đủ (Hiển thị trực quan toàn bộ hội thoại Khách ↔ Bot) --}}
+            <div class="log-tab-panel" data-log-panel="chat" hidden>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                    <span class="f-hint" id="log-chat-summary-hint">Toàn bộ diễn biến hội thoại gửi lên kèm câu trả lời mới nhất của Bot.</span>
+                    <button type="button" class="btn btn-secondary btn-sm" id="log-copy-full-chat">Copy đoạn chat</button>
+                </div>
+                <div class="rule-chat-stage" id="log-chat-stage"></div>
             </div>
 
             {{-- Tab 2: Sơ đồ luồng xử lý F0 -> F8 (Shared 3-Tier ISO SVG · Trace thật hoặc dựng lại từ log cũ) --}}

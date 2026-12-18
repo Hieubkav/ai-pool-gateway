@@ -618,6 +618,7 @@ class SatekCloudRagService
             'tôi', 'mình', 'em', 'anh', 'chị', 'bạn', 'quý', 'khách', 'shop', 'bên', 'hỏi', 'xem',
             'biết', 'cần', 'muốn', 'làm', 'hướng', 'dẫn', 'cách', 'hôm', 'nay', 'ngày', 'mai', 'qua',
             'con', 'cái', 'chiếc', 'bộ', 'món', 'người', 'việc', 'trong', 'ngoài', 'trên', 'dưới',
+            'thành', 'phố', 'tỉnh', 'quận', 'huyện', 'phường', 'nước', 'quốc', 'gia', 'thế', 'giới', 'thủ', 'đô', 'năm', 'tháng', 'giờ',
             'hà', 'nội', 'hồ', 'chí', 'minh', 'đà', 'nẵng', 'việt', 'nam', 'sài', 'gòn',
             'the', 'and', 'for', 'with', 'from', 'that', 'this', 'what', 'how', 'much', 'does',
             'your', 'about', 'have', 'need', 'want', 'can', 'you', 'please', 'help', 'info',
@@ -679,8 +680,13 @@ class SatekCloudRagService
             if ($rerankerScore >= 0.08) {
                 return true;
             }
-            // At near-zero reranker score (< 0.08), require BOTH words non-stopword AND at least one genuinely rare in KB
+            // At near-zero reranker score (< 0.08), require BOTH words non-stopword AND at least one genuinely rare in KB.
+            // When neural Reranker actually ran and was >98% confident OOS (0 < score < 0.02), also require a heading/title term
+            // so stray body/address bigrams never override a 0.001 neural rejection.
             if (! isset($stopSet[$w1]) && ! isset($stopSet[$w2])) {
+                if ($rerankerScore > 0.0 && $rerankerScore < 0.02 && ! isset($exactTitleTokens[$w1]) && ! isset($exactTitleTokens[$w2])) {
+                    continue;
+                }
                 $r1 = ($exactDf[$w1] ?? $docTotal) / $docTotal;
                 $r2 = ($exactDf[$w2] ?? $docTotal) / $docTotal;
                 if ($docTotal <= 4 || min($r1, $r2) <= 0.35) {

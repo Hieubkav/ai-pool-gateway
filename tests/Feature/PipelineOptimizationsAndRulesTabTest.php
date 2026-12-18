@@ -1136,5 +1136,32 @@ TXT;
         $this->assertStringContainsString('<turn_context_from_system>', (string) ($capturedMessages[1]['content'] ?? ''));
         $this->assertStringContainsString('<knowledge_base>', (string) ($capturedMessages[1]['content'] ?? ''));
         $this->assertStringContainsString('<customer_message>', (string) ($capturedMessages[1]['content'] ?? ''));
+
+        // 4. Out-of-Scope geography ("thành phố", "thủ đô", "nhật bản") must NEVER false-positive `hasExactScopeEntityMatch`
+        //    even when the tenant KB address contains "Thành phố Hồ Chí Minh" and Reranker scored 0.001!
+        $addressKb = implode("\n", [
+            'Vai trò: Tư vấn Nha khoa SmileCare',
+            '<knowledge_base>',
+            '<file name="lien_he.txt">Địa chỉ phòng khám: 123 Nguyễn Huệ, Thành phố Hồ Chí Minh.</file>',
+            "<file name=\"nieng_rang.txt\"># Bảng giá Niềng răng\nNiềng răng mắc cài 25.000.000đ.</file>",
+            "<file name=\"boc_su.txt\"># Bọc răng sứ\nRăng sứ toàn phần 6.000.000đ.</file>",
+            "<file name=\"implant.txt\"># Trồng răng Implant\nImplant trụ Hàn Quốc 14.000.000đ.</file>",
+            "<file name=\"tay_trang.txt\"># Tẩy trắng răng\nTẩy trắng laser 1.500.000đ.</file>",
+            '</knowledge_base>',
+        ]);
+        $guardSvc = app(SatekChatGuardService::class);
+        $ragSvc = app(SatekCloudRagService::class);
+        $oosCtx = $guardSvc->analyze(['messages' => [['role' => 'system', 'content' => $addressKb], ['role' => 'user', 'content' => 'Thủ đô nước Nhật Bản là thành phố nào vậy bạn?']]]);
+        $addrIdx = $ragSvc->getCorpusIndex($oosCtx, $addressKb);
+        $this->assertFalse($ragSvc->hasExactScopeEntityMatch('Thủ đô nước Nhật Bản là thành phố nào vậy bạn?', $addrIdx, 0.001));
+        $this->assertTrue($ragSvc->hasExactScopeEntityMatch('Giá niềng răng mắc cài bao nhiêu?', $addrIdx, 0.01));
+
+        // 5. Admin Logs modal includes the new Full Chat Transcript tab (`data-log-tab="chat"`)
+        config(['app.admin_email' => 'admin@admin.com', 'app.admin_password' => 'secret123']);
+        $this->withSession(['admin_authenticated' => true, 'admin_email' => 'admin@admin.com'])
+            ->get('/admin?tab=logs')
+            ->assertOk()
+            ->assertSee('data-log-tab="chat"', false)
+            ->assertSee('id="log-chat-stage"', false);
     }
 }

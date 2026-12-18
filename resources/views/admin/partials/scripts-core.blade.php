@@ -573,6 +573,73 @@
             var copyReplyBtn = document.getElementById('log-copy-reply');
             copyReplyBtn.onclick = function () { copyText(cleanReply, copyReplyBtn); };
 
+            // Tab 1b: Đoạn chat đầy đủ (Full visual messenger thread: lịch sử User/Bot + câu trả lời lượt này)
+            var chatStage = document.getElementById('log-chat-stage');
+            var chatCountEl = document.getElementById('log-tab-chat-count');
+            var chatCopyBtn = document.getElementById('log-copy-full-chat');
+            var chatHintEl = document.getElementById('log-chat-summary-hint');
+            if (chatStage) {
+                var escChat = function (s) {
+                    return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                };
+                var chatBubbles = [];
+                var plainTranscript = [];
+                var turnCounter = 0;
+
+                convoMsgs.forEach(function (item, idx) {
+                    var isLastUserTurn = item.role === 'user' && idx === convoMsgs.length - 1;
+                    var parsedTurn = item.role === 'assistant' ? parseSatekJsonString(item.text) : null;
+                    var txt = (parsedTurn && parsedTurn.reply) ? parsedTurn.reply : item.text;
+                    turnCounter++;
+
+                    if (item.role === 'user') {
+                        var uLabel = isLastUserTurn ? 'Khách · Lượt này' : ('Khách · Lượt ' + Math.ceil(turnCounter / 2));
+                        chatBubbles.push('<div class="rule-chat-row is-user">'
+                            + '<div class="rule-chat-meta">' + escChat(uLabel) + '</div>'
+                            + '<div class="rule-chat-bubble">' + escChat(txt) + '</div>'
+                            + '</div>');
+                        plainTranscript.push('Khách: ' + txt);
+                    } else {
+                        chatBubbles.push('<div class="rule-chat-row is-bot">'
+                            + '<div class="rule-chat-meta">Bot · Lượt trước</div>'
+                            + '<div class="rule-chat-bubble">' + escChat(txt) + '</div>'
+                            + '</div>');
+                        plainTranscript.push('Bot: ' + txt);
+                    }
+                });
+
+                var f6StepChat = (log.pipeline_trace && Array.isArray(log.pipeline_trace.steps))
+                    ? log.pipeline_trace.steps.find(function (s) { return s && s.id === 'F6'; })
+                    : null;
+                var f6Det = (f6StepChat && f6StepChat.details) ? f6StepChat.details : {};
+                var cachedChip = Number(f6Det.cached_tokens || 0) > 0 ? (' · Cached ' + Number(f6Det.cached_tokens).toLocaleString('en-US')) : '';
+                var sysTone = Number(log.status_code || 200) !== 200 ? 'err' : (/^(?:shield|cache|router):/i.test(String(log.cf_key || '')) ? 'ok' : 'cf');
+                var sysLabel = Number(log.status_code || 200) !== 200
+                    ? ('✕ Lỗi HTTP ' + log.status_code + ' · ' + Number(log.duration_ms || 0).toLocaleString('en-US') + ' ms')
+                    : ((log.cf_key || 'AI') + ' · ' + Number(log.duration_ms || 0).toLocaleString('en-US') + ' ms · ' + Number(log.total_tokens || 0).toLocaleString('en-US') + ' tok' + cachedChip);
+                chatBubbles.push('<div class="rule-chat-sys tone-' + sysTone + '">' + escChat(sysLabel) + '</div>');
+
+                var finalBotText = log.error_message && !log.response_text ? ('Lỗi: ' + log.error_message) : cleanReply;
+                chatBubbles.push('<div class="rule-chat-row is-bot">'
+                    + '<div class="rule-chat-meta">Bot trả lời · ' + escChat(log.time_vn || '') + '</div>'
+                    + '<div class="rule-chat-bubble">' + escChat(finalBotText) + '</div>'
+                    + '</div>');
+                plainTranscript.push('Bot: ' + finalBotText);
+
+                chatStage.innerHTML = chatBubbles.join('');
+                if (chatCountEl) chatCountEl.textContent = String(convoMsgs.length + 1);
+                if (chatHintEl) {
+                    var leadInfo = (satek && (satek.name || satek.phone))
+                        ? (' · Lead: ' + [satek.name, satek.phone].filter(Boolean).join(' · '))
+                        : '';
+                    chatHintEl.textContent = 'Tổng ' + (convoMsgs.length + 1) + ' tin nhắn trong phiên hội thoại' + leadInfo;
+                }
+                if (chatCopyBtn) {
+                    var fullTextToCopy = plainTranscript.join('\n\n');
+                    chatCopyBtn.onclick = function () { copyText(fullTextToCopy, chatCopyBtn); };
+                }
+            }
+
             // Tab 2: Messages (User/Assistant first, System Prompt collapsed)
             document.getElementById('log-tab-msg-count').textContent = String(msgs.length);
 
