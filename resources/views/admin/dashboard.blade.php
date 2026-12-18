@@ -3,10 +3,17 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Admin · Workers AI Gateway</title>
+    <title>Admin · Satek Pool Gateway</title>
     @include('admin.partials.styles')
 </head>
 <body>
+    <script>
+        try {
+            if (localStorage.getItem('satek_admin_sidebar_collapsed') === '1') {
+                document.body.classList.add('sidebar-collapsed');
+            }
+        } catch (e) {}
+    </script>
     @php
         $totalPool = $poolKeys->count();
         $activePool = $poolKeys->where('status', 'active')->count();
@@ -21,10 +28,8 @@
     <header class="mobile-header">
         <div class="mobile-top">
             <div class="brand" style="padding:0">
-                <div class="brand-mark" aria-hidden="true">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
-                </div>
-                <span class="brand-title">AI Gateway</span>
+                <img src="{{ asset('images/satek-logo.png') }}" alt="Satek" class="brand-logo-img brand-logo-mobile">
+                <span class="brand-title">Pool Gateway</span>
             </div>
             <div class="actions">
                 <button type="button" class="pill pill-neutral num" style="border:0;cursor:pointer" onclick="switchTab('pool')" id="mobile-pool-pill" title="Hạn mức Pool (UTC)">Pool {{ $poolUsage['percent'] }}%</button>
@@ -47,16 +52,24 @@
     </header>
 
     <div class="app-shell">
-        {{-- Desktop Fixed Sidebar (236px, RUI-039) --}}
-        <aside class="sidebar" aria-label="Menu quản trị">
-            <div class="brand">
-                <div class="brand-mark" aria-hidden="true">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+        {{-- Desktop Fixed Sidebar (236px, collapsible) --}}
+        <aside class="sidebar" id="admin-sidebar" aria-label="Menu quản trị">
+            <div class="brand brand-sidebar-head">
+                <div class="brand-lockup">
+                    <img src="{{ asset('images/satek-logo.png') }}" alt="Satek" class="brand-logo-img">
+                    <span class="brand-title brand-subtitle-line">Satek Pool Gateway</span>
                 </div>
-                <div class="brand-meta">
-                    <span class="brand-title">AI Pool Gateway</span>
-                    <span class="brand-model mono" title="{{ $defaultModel }}">{{ \Illuminate\Support\Str::afterLast($defaultModel, '/') }}</span>
-                </div>
+                <button
+                    type="button"
+                    class="sidebar-toggle-btn"
+                    id="sidebar-collapse-btn"
+                    onclick="toggleAdminSidebar()"
+                    title="Ẩn thanh bên (Ctrl+B)"
+                    aria-label="Ẩn thanh bên"
+                    aria-expanded="true"
+                >
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><polyline points="15 9 12 12 15 15"/></svg>
+                </button>
             </div>
 
             <nav class="nav-group" role="tablist" aria-orientation="vertical">
@@ -240,9 +253,21 @@
         <main class="main-wrap">
             <div class="main-inner">
                 <div class="page-head">
-                    <div>
-                        <h1 id="page-title">AI Pool Gateway</h1>
-                        <p id="page-desc">Theo dõi hạn mức Cloudflare, Groq &amp; Luna từ <code class="inline-code">.env</code>, cấp mã nhúng CDN và kiểm tra nhật ký.</p>
+                    <div class="page-head-left">
+                        <button
+                            type="button"
+                            class="sidebar-reopen-btn"
+                            id="sidebar-expand-btn"
+                            onclick="toggleAdminSidebar()"
+                            title="Hiện thanh bên (Ctrl+B)"
+                            aria-label="Hiện thanh bên"
+                        >
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><polyline points="13 9 16 12 13 15"/></svg>
+                        </button>
+                        <div>
+                            <h1 id="page-title">Satek Pool Gateway</h1>
+                            <p id="page-desc">Theo dõi hạn mức Cloudflare, Groq &amp; Luna từ <code class="inline-code">.env</code>, cấp mã nhúng CDN và kiểm tra nhật ký.</p>
+                        </div>
                     </div>
                     <button type="button" id="page-primary-cta" class="btn btn-primary btn-md" onclick="openCreateModal()" @if (in_array($currentTab, ['simulator', 'rules'], true)) hidden @endif>
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>

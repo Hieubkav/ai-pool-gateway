@@ -2,6 +2,24 @@
         var logModal = document.getElementById('log-detail-modal');
         var form = document.getElementById('widget-form');
 
+        function toggleAdminSidebar() {
+            var collapsed = document.body.classList.toggle('sidebar-collapsed');
+            var btn = document.getElementById('sidebar-collapse-btn');
+            if (btn) btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+            try {
+                localStorage.setItem('satek_admin_sidebar_collapsed', collapsed ? '1' : '0');
+            } catch (e) {}
+        }
+
+        document.addEventListener('keydown', function (e) {
+            if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && String(e.key || '').toLowerCase() === 'b') {
+                var tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+                if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+                e.preventDefault();
+                toggleAdminSidebar();
+            }
+        });
+
         var TAB_META = {
             pool: {
                 title: 'AI Key Pool',

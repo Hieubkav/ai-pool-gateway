@@ -77,12 +77,16 @@
             z-index: 40;
         }
 
-        /* App Shell: Fixed 236px Sidebar + Fluid Main (RUI-039) */
+        /* App Shell: Fixed 236px Sidebar + Fluid Main (collapsible) */
         .app-shell {
             display: grid;
             grid-template-columns: 236px minmax(0, 1fr);
             min-height: 100vh;
             padding-top: 3px;
+            transition: grid-template-columns 180ms ease;
+        }
+        body.sidebar-collapsed .app-shell {
+            grid-template-columns: 0px minmax(0, 1fr);
         }
 
         .sidebar {
@@ -96,6 +100,15 @@
             top: 3px;
             height: calc(100vh - 3px);
             overflow-y: auto;
+            min-width: 0;
+            transition: opacity 150ms ease, padding 180ms ease;
+        }
+        body.sidebar-collapsed .sidebar {
+            opacity: 0;
+            padding: 0;
+            border-right-width: 0;
+            overflow: hidden;
+            pointer-events: none;
         }
 
         .brand {
@@ -103,6 +116,81 @@
             align-items: center;
             gap: 10px;
             padding: 4px 10px;
+        }
+        .brand-sidebar-head {
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 2px 6px 4px 10px;
+        }
+        .brand-lockup {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 4px;
+            min-width: 0;
+        }
+        .brand-logo-img {
+            height: 22px;
+            width: auto;
+            max-width: 112px;
+            object-fit: contain;
+            display: block;
+        }
+        .brand-logo-mobile {
+            height: 18px;
+            max-width: 88px;
+        }
+        .brand-subtitle-line {
+            font-size: 12.5px;
+            font-weight: 700;
+            color: var(--grey-700);
+            letter-spacing: -0.01em;
+            line-height: 1.2;
+            white-space: nowrap;
+        }
+        .sidebar-toggle-btn,
+        .sidebar-reopen-btn {
+            width: 30px;
+            height: 30px;
+            border-radius: var(--radius-sm);
+            border: 1px solid transparent;
+            background: transparent;
+            color: var(--grey-500);
+            display: inline-grid;
+            place-items: center;
+            cursor: pointer;
+            flex-shrink: 0;
+            transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+        }
+        .sidebar-toggle-btn:hover,
+        .sidebar-reopen-btn:hover {
+            background: var(--surface);
+            color: var(--grey-900);
+            border-color: var(--grey-200);
+            box-shadow: 0 1px 2px hsla(215, 25%, 15%, 0.05);
+        }
+        .sidebar-toggle-btn:focus-visible,
+        .sidebar-reopen-btn:focus-visible {
+            outline: 2px solid var(--primary-500);
+            outline-offset: 1px;
+        }
+        .page-head-left {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            min-width: 0;
+        }
+        .sidebar-reopen-btn {
+            display: none;
+            margin-top: 2px;
+            background: var(--surface);
+            border-color: var(--grey-200);
+            color: var(--grey-700);
+            box-shadow: 0 1px 2px hsla(215, 25%, 15%, 0.05);
+        }
+        body.sidebar-collapsed .sidebar-reopen-btn {
+            display: inline-grid;
         }
         .brand-mark {
             width: 32px;
@@ -421,8 +509,11 @@
         }
 
         @media (max-width: 960px) {
-            .app-shell { grid-template-columns: 1fr; }
+            .app-shell,
+            body.sidebar-collapsed .app-shell { grid-template-columns: 1fr; }
             .sidebar { display: none; }
+            .sidebar-reopen-btn,
+            body.sidebar-collapsed .sidebar-reopen-btn { display: none; }
             .mobile-header { display: block; }
             .main-wrap { padding: 20px 16px 48px; }
         }

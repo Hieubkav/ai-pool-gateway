@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Đăng nhập Admin · Cloudflare AI Gateway</title>
+    <title>Đăng nhập Admin · Satek Pool Gateway</title>
     <style>
         *, *::before, *::after { box-sizing: border-box; }
         :root {
@@ -38,10 +38,17 @@
         }
         .brand {
             display: flex;
+            flex-direction: column;
             align-items: center;
             justify-content: center;
-            gap: 12px;
+            gap: 8px;
             margin-bottom: 24px;
+        }
+        .brand-logo-img {
+            height: 28px;
+            width: auto;
+            object-fit: contain;
+            display: block;
         }
         .brand-mark {
             width: 36px;
@@ -182,10 +189,8 @@
 <body>
     <div class="shell">
         <div class="brand">
-            <div class="brand-mark" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
-            </div>
-            <span class="brand-name">Workers AI Gateway</span>
+            <img src="{{ asset('images/satek-logo.png') }}" alt="Satek" class="brand-logo-img">
+            <span class="brand-name">Satek Pool Gateway</span>
         </div>
 
         <form class="card" method="POST" action="{{ route('admin.login.submit') }}">
