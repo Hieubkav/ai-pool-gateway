@@ -204,7 +204,6 @@ class SatekChatGuardService
             }
         }
 
-        $overrideBlock = $this->buildOverrideDirective($ctx);
         $systemIndex = null;
         foreach ($messages as $idx => $message) {
             if (is_array($message) && strtolower((string) ($message['role'] ?? '')) === 'system') {
@@ -214,11 +213,14 @@ class SatekChatGuardService
         }
 
         if ($systemIndex !== null && is_string($messages[$systemIndex]['content'] ?? null)) {
-            $messages[$systemIndex]['content'] = rtrim($messages[$systemIndex]['content'])."\n\n".$overrideBlock;
+            $messages[$systemIndex]['content'] = $this->directiveBuilder->assembleSystemPrompt(
+                $messages[$systemIndex]['content'],
+                $ctx,
+            );
         } elseif ($systemIndex === null) {
             array_unshift($messages, [
                 'role' => 'system',
-                'content' => $overrideBlock,
+                'content' => $this->directiveBuilder->build($ctx),
             ]);
         }
 

@@ -129,26 +129,26 @@ class UpstreamExecutionStage
         $isProdLuna = $this->pool->isProdLunaMode();
         $targetModel = $routing['model'];
         if ($routing['tier'] !== 'custom' && $targetModel !== '') {
-            $context->upstreamPayload['model'] = $isProdLuna
-                ? (string) config('cloudflare.luna_default_model', 'gpt-6-luna')
-                : $targetModel;
+            $context->upstreamPayload['model'] = $isProdLuna ? (string) config('cloudflare.luna_default_model', 'gpt-6-luna') : $targetModel;
 
             if ($isProdLuna) {
-                $lunaFastEffort = (string) config('cloudflare.luna_fast_reasoning_effort', 'none');
-                $lunaMainEffort = (string) config('cloudflare.luna_main_reasoning_effort', 'low');
-                $forcedEffort = is_string($routing['force_effort'] ?? null) && $routing['force_effort'] !== ''
-                    ? $routing['force_effort']
-                    : null;
+                $forcedEffort = is_string($routing['force_effort'] ?? null) && $routing['force_effort'] !== '' ? $routing['force_effort'] : null;
                 $context->upstreamPayload['reasoning_effort'] = $forcedEffort
-                    ?? ($routing['tier'] === 'system1' ? $lunaFastEffort : $lunaMainEffort);
+                    ?? ($routing['tier'] === 'system1'
+                        ? (string) config('cloudflare.luna_fast_reasoning_effort', 'none')
+                        : (string) config('cloudflare.luna_main_reasoning_effort', 'low'));
             } elseif ($routing['tier'] === 'system1') {
-                // Model nhẹ (System-1 / 20B) always runs at low reasoning effort
                 $context->upstreamPayload['reasoning_effort'] = 'low';
             } elseif ($originalEffort !== null && $originalEffort !== '') {
                 $context->upstreamPayload['reasoning_effort'] = $originalEffort;
             } else {
                 unset($context->upstreamPayload['reasoning_effort']);
             }
+        }
+
+        $kbHash = $isProdLuna ? trim((string) ($context->satekCtx['kb_hash'] ?? '')) : '';
+        if ($kbHash !== '') {
+            $context->upstreamPayload['prompt_cache_key'] = 'gw_'.substr($kbHash, 0, 24);
         }
 
         $isEscalation = ($routing['reason'] ?? null) === 'fallback_system2';
@@ -175,15 +175,7 @@ class UpstreamExecutionStage
         }
 
         if ($candidates->isEmpty()) {
-            $this->logger->record(
-                context: $context,
-                keyLabel: null,
-                model: $targetModel !== '' ? $targetModel : $context->resolvedModel,
-                statusCode: 503,
-                usage: null,
-                durationMs: 0,
-                errorMessage: 'No active AI pool keys available',
-            );
+            $this->logger->record($context, null, $targetModel !== '' ? $targetModel : $context->resolvedModel, 503, null, 0, 'No active AI pool keys available');
 
             return [
                 'ok' => false,
@@ -267,6 +259,7 @@ class UpstreamExecutionStage
                 $compTok = (int) ($usage['completion_tokens'] ?? 0);
                 $totalTok = (int) ($usage['total_tokens'] ?? ($promptTok + $compTok));
                 $cachedTok = (int) ($usage['prompt_tokens_details']['cached_tokens'] ?? 0);
+                $cacheWriteTok = (int) ($usage['prompt_tokens_details']['cache_write_tokens'] ?? 0);
                 $usedEffort = (string) ($context->upstreamPayload['reasoning_effort'] ?? '');
                 $isRerankerFallback = str_contains((string) ($routing['reason'] ?? ''), 'reranker-fallback-none');
                 $tierTitle = $key->isLuna()
@@ -278,7 +271,9 @@ class UpstreamExecutionStage
                     : ($routing['tier'] === 'system1'
                         ? 'Model nhẹ (20B / Luna fast · Ngoài Scope)'
                         : ($routing['tier'] === 'system2' ? 'Model chính (120B / Luna medium · Trong Scope)' : 'Custom Model'));
-                $cachedNote = $cachedTok > 0 ? " (cached {$cachedTok})" : '';
+                $cachedNote = $cachedTok > 0
+                    ? " (cached {$cachedTok}".($cacheWriteTok > 0 ? " · write {$cacheWriteTok}" : '').')'
+                    : ($cacheWriteTok > 0 ? " (cache_write {$cacheWriteTok})" : '');
                 $context->addTrace('F6', 'Tầng 3', 'Định tuyến & Gọi não AI theo Scope', 'executed', $durationMs, $totalTok, 0.0, "{$key->name} · {$keyModel}", "{$tierTitle} · {$promptTok} in{$cachedNote} + {$compTok} out = {$totalTok} tok", [
                     'tier' => $routing['tier'],
                     'reason' => $routing['reason'],
@@ -287,6 +282,7 @@ class UpstreamExecutionStage
                     'reasoning_effort' => $usedEffort !== '' ? $usedEffort : null,
                     'prompt_tokens' => $promptTok,
                     'cached_tokens' => $cachedTok,
+                    'cache_write_tokens' => $cacheWriteTok,
                     'completion_tokens' => $compTok,
                     'total_tokens' => $totalTok,
                 ]);

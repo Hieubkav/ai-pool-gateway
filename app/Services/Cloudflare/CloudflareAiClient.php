@@ -297,6 +297,10 @@ class CloudflareAiClient
                 $payload['max_completion_tokens'] = (int) $maxTokens;
             }
 
+            if (is_string($input['prompt_cache_key'] ?? null) && trim($input['prompt_cache_key']) !== '') {
+                $payload['prompt_cache_key'] = trim($input['prompt_cache_key']);
+            }
+
             $effort = $input['reasoning_effort'] ?? $modelEffort ?? config('cloudflare.luna_main_reasoning_effort', 'low');
             if ($effort !== null && $effort !== '') {
                 $payload['reasoning_effort'] = strtolower((string) $effort);

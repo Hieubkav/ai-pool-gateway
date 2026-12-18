@@ -979,4 +979,154 @@ TXT;
         $this->assertFalse($rag->hasSpecificQnaOverlap('dịch vụ chỉnh nha', $implantQna));
         $this->assertTrue($rag->hasSpecificQnaOverlap('dịch vụ chỉnh nha', $bracesQna));
     }
+
+    public function test_luna_prompt_cache_maximizes_static_prefix_sends_cache_key_and_bills_cache_writes_accurately(): void
+    {
+        // 1. Static prefix (FE Config + Static Guard Rules + <catalog_index>) sits BEFORE dynamic <qna_list>/<knowledge_base>
+        //    and stays byte-for-byte identical across different customers & In-Scope vs Out-of-Scope turns.
+        $builder = app(GuardPromptDirectiveBuilder::class);
+        $basePromptInScope = implode("\n", [
+            '# VAI TRÒ VÀ ĐỊNH DANH',
+            'Bạn là Chuyên viên tư vấn Nha khoa SmileCare.',
+            '# QUY TẮC VÀ ĐỊNH DẠNG PHẢN HỒI',
+            '- Giới hạn phạm vi hỗ trợ: chỉ tư vấn dịch vụ phòng khám.',
+            '<qna_list>',
+            '- Q: Giá niềng răng?',
+            '  A: Từ 25.000.000đ.',
+            '</qna_list>',
+            '<knowledge_base>',
+            "<catalog_index>\n- bang_gia.txt: Niềng răng; Bọc sứ\n</catalog_index>",
+            '<file name="bang_gia.txt">Niềng răng mắc cài 25.000.000đ.</file>',
+            '</knowledge_base>',
+        ]);
+        $basePromptOos = implode("\n", [
+            '# VAI TRÒ VÀ ĐỊNH DANH',
+            'Bạn là Chuyên viên tư vấn Nha khoa SmileCare.',
+            '# QUY TẮC VÀ ĐỊNH DẠNG PHẢN HỒI',
+            '- Giới hạn phạm vi hỗ trợ: chỉ tư vấn dịch vụ phòng khám.',
+            '<qna_list>',
+            '(Không có mục Q&A liên quan)',
+            '</qna_list>',
+            '<knowledge_base>',
+            "<catalog_index>\n- bang_gia.txt: Niềng răng; Bọc sứ\n</catalog_index>",
+            '</knowledge_base>',
+        ]);
+
+        $assembledInScope = $builder->assembleSystemPrompt($basePromptInScope, [
+            'effective_name' => 'Lan',
+            'effective_phone' => '0911222333',
+            'language' => 'vi',
+            'parsed' => ['bot_pronoun' => 'em', 'pronoun_register' => 'warm', 'response_style' => 'friendly', 'response_length' => '4'],
+        ]);
+        $assembledOos = $builder->assembleSystemPrompt($basePromptOos, [
+            'effective_name' => 'Hùng',
+            'is_out_of_scope' => true,
+            'language' => 'vi',
+            'parsed' => ['bot_pronoun' => 'em', 'pronoun_register' => 'warm', 'response_style' => 'friendly', 'response_length' => '4'],
+        ]);
+
+        $staticPos = strpos($assembledInScope, '# QUY TẮC AN TOÀN');
+        $catalogPos = strpos($assembledInScope, '<catalog_index>');
+        $qnaPos = strpos($assembledInScope, '<qna_list>');
+        $kbPos = strpos($assembledInScope, '<knowledge_base>');
+        $dynamicPos = strpos($assembledInScope, 'KHÁCH ĐÃ BIẾT');
+        $this->assertNotFalse($staticPos);
+        $this->assertNotFalse($catalogPos);
+        $this->assertNotFalse($qnaPos);
+        $this->assertNotFalse($kbPos);
+        $this->assertNotFalse($dynamicPos);
+        $this->assertLessThan($catalogPos, $staticPos);
+        $this->assertLessThan($qnaPos, $catalogPos);
+        $this->assertLessThan($kbPos, $qnaPos);
+        $this->assertLessThan($dynamicPos, $kbPos);
+
+        // Byte-for-byte identical static prefix before <qna_list> across In-Scope (Customer A) & Out-of-Scope (Customer B)!
+        $prefixInScope = strstr($assembledInScope, '<qna_list>', true);
+        $prefixOos = strstr($assembledOos, '<qna_list>', true);
+        $this->assertSame($prefixInScope, $prefixOos);
+
+        // 2. PoolUsageTracker accurately bills cache_write_tokens (1.25x = $0.125/1M) and cached_tokens ($0.01/1M)
+        config([
+            'cloudflare.luna_price_input_per_1m' => 0.10,
+            'cloudflare.luna_price_cached_input_per_1m' => 0.01,
+            'cloudflare.luna_price_output_per_1m' => 0.50,
+        ]);
+        $tracker = app(\App\Services\Cloudflare\PoolUsageTracker::class);
+        // 2,500 cached ($0.01/1M = 25 microUSD) + 1,500 cache_write ($0.125/1M = 187.5) + 200 out ($0.50/1M = 100) = 312.5 -> 313 microUSD
+        $microUsd = $tracker->computeLunaCostMicroUsd([
+            'prompt_tokens' => 4000,
+            'completion_tokens' => 200,
+            'prompt_tokens_details' => [
+                'cached_tokens' => 2500,
+                'cache_write_tokens' => 1500,
+            ],
+        ]);
+        $this->assertSame(313, $microUsd);
+
+        // 3. Prod Luna request attaches per-tenant `prompt_cache_key`
+        config([
+            'cloudflare.env_keys' => [
+                ['provider' => 'cloudflare', 'name' => 'KEY1', 'account_id' => 'acc-1', 'api_token' => 'cf-tok-1'],
+                ['provider' => 'luna', 'name' => 'LUNA1', 'account_id' => 'luna', 'api_token' => 'sk-proj-test'],
+            ],
+            'cloudflare.pool_strategy' => 'prod',
+            'cloudflare.reranker_enabled' => false,
+        ]);
+        app(CfKeyPoolService::class)->setStrategy('prod');
+
+        $capturedCacheKey = null;
+        Http::fake(function (HttpClientRequest $request) use (&$capturedCacheKey) {
+            if (str_contains($request->url(), 'api.openai.com/v1/chat/completions')) {
+                $capturedCacheKey = $request->data()['prompt_cache_key'] ?? null;
+
+                return Http::response([
+                    'id' => 'chatcmpl-cachekey',
+                    'model' => 'gpt-6-luna',
+                    'choices' => [[
+                        'index' => 0,
+                        'message' => [
+                            'role' => 'assistant',
+                            'content' => json_encode(['reply' => 'Niềng răng mắc cài có giá 25.000.000đ ạ.', 'name' => null, 'phone' => null, 'summary' => 'Hỏi giá niềng răng'], JSON_UNESCAPED_UNICODE),
+                        ],
+                        'finish_reason' => 'stop',
+                    ]],
+                    'usage' => [
+                        'prompt_tokens' => 3000,
+                        'completion_tokens' => 50,
+                        'total_tokens' => 3050,
+                        'prompt_tokens_details' => ['cached_tokens' => 2300, 'cache_write_tokens' => 700],
+                    ],
+                ], 200);
+            }
+
+            return Http::response([], 404);
+        });
+
+        Sanctum::actingAs(User::factory()->create());
+        $this->postJson('/api/v1/chat/completions', [
+            'model' => 'default',
+            'messages' => [
+                ['role' => 'system', 'content' => $basePromptInScope],
+                ['role' => 'user', 'content' => 'Giá niềng răng mắc cài bao nhiêu ạ?'],
+            ],
+            'response_format' => [
+                'type' => 'json_schema',
+                'json_schema' => [
+                    'name' => 'satek_response',
+                    'schema' => [
+                        'type' => 'object',
+                        'properties' => [
+                            'reply' => ['type' => 'string'],
+                            'name' => ['type' => ['string', 'null']],
+                            'phone' => ['type' => ['string', 'null']],
+                            'summary' => ['type' => ['string', 'null']],
+                        ],
+                    ],
+                ],
+            ],
+        ])->assertOk();
+
+        $this->assertIsString($capturedCacheKey);
+        $this->assertStringStartsWith('gw_', $capturedCacheKey);
+    }
 }

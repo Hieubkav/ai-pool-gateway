@@ -450,19 +450,24 @@ class PoolUsageTracker
 
         $prompt = max(0, (int) ($usage['prompt_tokens'] ?? 0));
         $cached = max(0, min($prompt, (int) ($usage['prompt_tokens_details']['cached_tokens'] ?? 0)));
-        $billablePrompt = max(0, $prompt - $cached);
+        $cacheWrite = max(0, min(max(0, $prompt - $cached), (int) ($usage['prompt_tokens_details']['cache_write_tokens'] ?? 0)));
+        $regularPrompt = max(0, $prompt - $cached - $cacheWrite);
         $completion = max(0, (int) ($usage['completion_tokens'] ?? 0));
 
         if ($prompt === 0 && $completion === 0) {
-            $billablePrompt = max(0, (int) ($usage['total_tokens'] ?? 0));
+            $regularPrompt = max(0, (int) ($usage['total_tokens'] ?? 0));
         }
 
         $lunaCfg = $this->lunaBilling->get();
         $inRate = $lunaCfg['price_input_per_1m'];
+        $cacheWriteRate = $inRate * 1.25;
         $cachedRate = $lunaCfg['price_cached_input_per_1m'];
         $outRate = $lunaCfg['price_output_per_1m'];
 
-        $microUsd = ($billablePrompt * $inRate) + ($cached * $cachedRate) + ($completion * $outRate);
+        $microUsd = ($regularPrompt * $inRate)
+            + ($cacheWrite * $cacheWriteRate)
+            + ($cached * $cachedRate)
+            + ($completion * $outRate);
 
         return (int) round($microUsd);
     }
